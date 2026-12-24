@@ -1,0 +1,34 @@
+[package]
+name = "tig"
+version = "2.6.1"
+edition = "2021"
+build = "build.rs"
+description = "Rust port of tig, the text-mode interface for Git"
+license = "GPL-2.0-or-later"
+default-run = "tig"
+
+[lib]
+name = "tig"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tig"
+path = "src/main.rs"
+
+[[bin]]
+name = "test-graph"
+path = "src/bin/test-graph.rs"
+
+[dependencies]
+libc = "0.2"
+bstr = { version = "1", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,92 @@
+//! tig — text-mode interface for git, Rust port.
+//!
+//! Function-by-function port of upstream tig (C); see `PORTING.md` for the conventions and
+//! its "Skeleton API notes" section for the cross-module API cheat sheet.  One module per C
+//! source file.
+
+#![allow(
+    dead_code,
+    unused_variables,
+    unused_imports,
+    unused_mut,
+    unused_macros,
+    non_upper_case_globals,
+    non_snake_case,
+    clippy::too_many_arguments,
+    clippy::missing_safety_doc,
+    clippy::new_without_default,
+    clippy::len_without_is_empty,
+    clippy::needless_range_loop,
+    clippy::collapsible_if,
+    clippy::collapsible_else_if,
+    clippy::mut_from_ref,
+    clippy::not_unsafe_ptr_arg_deref,
+    clippy::type_complexity
+)]
+
+/* printf-like macros, `argv!`, `c_flags!`.  Must come first. */
+#[macro_use]
+mod macros;
+/* The git command templates (`GIT_MAIN_LOG!` ...). */
+#[macro_use]
+pub mod git;
+
+/* base */
+#[macro_use]
+pub mod string;
+pub mod map;
+pub mod parse;
+pub mod request;
+pub mod types;
+pub mod utf8data;
+pub mod util;
+
+/* io */
+pub mod apps;
+pub mod argv;
+pub mod io;
+pub mod repo;
+pub mod watch;
+
+/* config */
+pub mod keys;
+pub mod line;
+pub mod options;
+
+/* ui */
+pub mod curses;
+pub mod display;
+pub mod prompt;
+pub mod search;
+pub mod ui;
+
+/* viewcore */
+pub mod draw;
+pub mod view;
+
+/* app */
+pub mod blob;
+pub mod help;
+pub mod log;
+pub mod pager;
+pub mod refdb;
+pub mod reflog;
+pub mod refs;
+pub mod stash;
+pub mod tig;
+
+/* maingraph */
+pub mod graph;
+pub mod graph_v1;
+pub mod graph_v2;
+pub mod main_view;
+
+/* difflike */
+pub mod diff;
+pub mod stage;
+pub mod status;
+
+/* misc */
+pub mod blame;
+pub mod grep;
+pub mod tree;

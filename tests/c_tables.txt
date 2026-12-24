@@ -1,0 +1,279 @@
+enum author 5: NO=0(2) FULL=1(4) ABBREVIATED=2(11) EMAIL=3(5) EMAIL_USER=4(10)
+enum commit_order 6: AUTO=0(4) DEFAULT=1(7) TOPO=2(4) DATE=3(4) AUTHOR_DATE=4(11) REVERSE=5(7)
+enum date 5: NO=0(2) DEFAULT=1(7) RELATIVE=2(8) RELATIVE_COMPACT=3(16) CUSTOM=4(6)
+enum file_size 3: NO=0(2) DEFAULT=1(7) UNITS=2(5)
+enum filename 3: NO=0(2) AUTO=1(4) ALWAYS=2(6)
+enum graphic 3: ASCII=0(5) DEFAULT=1(7) UTF_8=2(5)
+enum graph_display 3: NO=0(2) V2=1(2) V1=2(2)
+enum ignore_case 3: NO=0(2) YES=1(3) SMART_CASE=2(10)
+enum ignore_space 4: NO=0(2) ALL=1(3) SOME=2(4) AT_EOL=3(6)
+enum vertical_split 3: HORIZONTAL=0(10) VERTICAL=1(8) AUTO=2(4)
+enum view_column_type 13: AUTHOR=0(6) COMMITTER=1(9) COMMIT_TITLE=2(12) DATE=3(4) FILE_NAME=4(9) FILE_SIZE=5(9) ID=6(2) LINE_NUMBER=7(11) MODE=8(4) REF=9(3) SECTION=10(7) STATUS=11(6) TEXT=12(4)
+enum reference_type 11: HEAD=0(4) BRANCH=1(6) TRACKED_REMOTE=2(14) REMOTE=3(6) TAG=4(3) LOCAL_TAG=5(9) REPLACE=6(7) STASH=7(5) NOTE=8(4) PREFETCH=9(8) OTHER=10(5)
+enum refresh_mode 4: MANUAL=0(6) AUTO=1(4) AFTER_COMMAND=2(13) PERIODIC=3(8)
+enum status_label 3: NO=0(2) SHORT=1(5) LONG=2(4)
+req 514|VIEW_MAIN|Show main view|View switching
+req 515|VIEW_DIFF|Show diff view|View switching
+req 516|VIEW_LOG|Show log view|View switching
+req 517|VIEW_REFLOG|Show reflog view|View switching
+req 518|VIEW_TREE|Show tree view|View switching
+req 519|VIEW_BLOB|Show blob view|View switching
+req 520|VIEW_BLAME|Show blame view|View switching
+req 521|VIEW_REFS|Show refs view|View switching
+req 522|VIEW_STATUS|Show status view|View switching
+req 523|VIEW_STAGE|Show stage view|View switching
+req 524|VIEW_STASH|Show stash view|View switching
+req 525|VIEW_GREP|Show grep view|View switching
+req 526|VIEW_PAGER|Show pager view|View switching
+req 527|VIEW_HELP|Show help view|View switching
+req 528|ENTER|Enter and open selected line|View manipulation
+req 529|BACK|Go back to the previous view state|View manipulation
+req 530|NEXT|Move to next|View manipulation
+req 531|PREVIOUS|Move to previous|View manipulation
+req 532|PARENT|Move to parent|View manipulation
+req 533|VIEW_NEXT|Move focus to the next view|View manipulation
+req 534|REFRESH|Reload and refresh view|View manipulation
+req 535|MAXIMIZE|Maximize the current view|View manipulation
+req 536|VIEW_CLOSE|Close the current view|View manipulation
+req 537|VIEW_CLOSE_NO_QUIT|Close the current view without quitting|View manipulation
+req 538|QUIT|Close all views and quit|View manipulation
+req 539|STATUS_UPDATE|Stage/unstage chunk or file changes|View-specific actions
+req 540|STATUS_REVERT|Revert chunk or file changes|View-specific actions
+req 541|STATUS_MERGE|Merge file using external tool|View-specific actions
+req 542|STAGE_UPDATE_LINE|Stage/unstage single line|View-specific actions
+req 543|STAGE_UPDATE_PART|Stage/unstage part of a chunk|View-specific actions
+req 544|STAGE_SPLIT_CHUNK|Split current diff chunk|View-specific actions
+req 545|MOVE_UP|Move cursor one line up|Cursor navigation
+req 546|MOVE_DOWN|Move cursor one line down|Cursor navigation
+req 547|MOVE_PAGE_UP|Move cursor one page up|Cursor navigation
+req 548|MOVE_PAGE_DOWN|Move cursor one page down|Cursor navigation
+req 549|MOVE_HALF_PAGE_UP|Move cursor half a page up|Cursor navigation
+req 550|MOVE_HALF_PAGE_DOWN|Move cursor half a page down|Cursor navigation
+req 551|MOVE_FIRST_LINE|Move cursor to first line|Cursor navigation
+req 552|MOVE_LAST_LINE|Move cursor to last line|Cursor navigation
+req 553|MOVE_NEXT_MERGE|Move cursor to next merge commit|Cursor navigation
+req 554|MOVE_PREV_MERGE|Move cursor to previous merge commit|Cursor navigation
+req 555|SCROLL_LINE_UP|Scroll one line up|Scrolling
+req 556|SCROLL_LINE_DOWN|Scroll one line down|Scrolling
+req 557|SCROLL_PAGE_UP|Scroll one page up|Scrolling
+req 558|SCROLL_PAGE_DOWN|Scroll one page down|Scrolling
+req 559|SCROLL_HALF_PAGE_UP|Scroll half a page up|Scrolling
+req 560|SCROLL_HALF_PAGE_DOWN|Scroll half a page down|Scrolling
+req 561|SCROLL_FIRST_COL|Scroll to the first line columns|Scrolling
+req 562|SCROLL_LEFT|Scroll two columns left|Scrolling
+req 563|SCROLL_RIGHT|Scroll two columns right|Scrolling
+req 564|SEARCH|Search the view|Searching
+req 565|SEARCH_BACK|Search backwards in the view|Searching
+req 566|FIND_NEXT|Find next search match|Searching
+req 567|FIND_PREV|Find previous search match|Searching
+req 568|EDIT|Open in editor|Misc
+req 569|PROMPT|Open the prompt|Misc
+req 570|OPTIONS|Open the options menu|Misc
+req 571|SCREEN_REDRAW|Redraw the screen|Misc
+req 572|STOP_LOADING|Stop all loading views|Misc
+req 573|SHOW_VERSION|Show version information|Misc
+req 574|NONE|Do nothing|Misc
+req consts 512 513 574 579
+rule 0|DIFF_HEADER|diff --
+rule 1|DIFF_DEL_FILE|--- 
+rule 2|DIFF_ADD_FILE|+++ 
+rule 3|DIFF_START|---
+rule 4|DIFF_CHUNK|@@
+rule 5|DIFF_ADD|+
+rule 6|DIFF_ADD2| +
+rule 7|DIFF_DEL|-
+rule 8|DIFF_DEL2| -
+rule 9|DIFF_INDEX|index 
+rule 10|DIFF_OLDMODE|old mode 
+rule 11|DIFF_NEWMODE|new mode 
+rule 12|DIFF_NEWFMODE|new file mode 
+rule 13|DIFF_DELFMODE|deleted file mode 
+rule 14|DIFF_RENAME_FROM|rename from 
+rule 15|DIFF_RENAME_TO|rename to 
+rule 16|DIFF_SIMILARITY|similarity 
+rule 17|DIFF_NO_NEWLINE|\ No newline at end of file
+rule 18|DIFF_ADD_HIGHLIGHT|
+rule 19|DIFF_DEL_HIGHLIGHT|
+rule 20|PP_MERGE|Merge: 
+rule 21|PP_REFS|Refs: 
+rule 22|PP_REFLOG|Reflog: 
+rule 23|PP_REFLOGMSG|Reflog message: 
+rule 24|COMMIT|commit 
+rule 25|PARENT|parent 
+rule 26|TREE|tree 
+rule 27|AUTHOR|author 
+rule 28|COMMITTER|committer 
+rule 29|DEFAULT|
+rule 30|CURSOR|
+rule 31|CURSOR_BLUR|
+rule 32|STATUS|
+rule 33|DELIMITER|
+rule 34|DATE|
+rule 35|MODE|
+rule 36|ID|
+rule 37|OVERFLOW|
+rule 38|DIRECTORY|
+rule 39|FILE|
+rule 40|FILE_SIZE|
+rule 41|LINE_NUMBER|
+rule 42|TITLE_BLUR|
+rule 43|TITLE_FOCUS|
+rule 44|HEADER|
+rule 45|SECTION|
+rule 46|MAIN_COMMIT|
+rule 47|MAIN_ANNOTATED|
+rule 48|MAIN_TAG|
+rule 49|MAIN_LOCAL_TAG|
+rule 50|MAIN_REMOTE|
+rule 51|MAIN_STASH|
+rule 52|MAIN_NOTE|
+rule 53|MAIN_PREFETCH|
+rule 54|MAIN_OTHER|
+rule 55|MAIN_REPLACE|
+rule 56|MAIN_TRACKED|
+rule 57|MAIN_REF|
+rule 58|MAIN_HEAD|
+rule 59|STAT_NONE|
+rule 60|STAT_STAGED|
+rule 61|STAT_UNSTAGED|
+rule 62|STAT_UNTRACKED|
+rule 63|HELP_GROUP|
+rule 64|HELP_ACTION|
+rule 65|HELP_TOGGLE|
+rule 66|DIFF_STAT|
+rule 67|PALETTE_0|
+rule 68|PALETTE_1|
+rule 69|PALETTE_2|
+rule 70|PALETTE_3|
+rule 71|PALETTE_4|
+rule 72|PALETTE_5|
+rule 73|PALETTE_6|
+rule 74|PALETTE_7|
+rule 75|PALETTE_8|
+rule 76|PALETTE_9|
+rule 77|PALETTE_10|
+rule 78|PALETTE_11|
+rule 79|PALETTE_12|
+rule 80|PALETTE_13|
+rule 81|GRAPH_COMMIT|
+rule 82|SEARCH_RESULT|
+LINE_NONE 83
+opt blame_options|const char **|256
+opt blame_view|view_settings|0
+opt blob_view|view_settings|0
+opt commit_order|enum commit_order|4096
+opt diff_context|int|128
+opt diff_indicator|bool|128
+opt diff_noprefix|bool|0
+opt diff_options|const char **|128
+opt diff_highlight|const char *|128
+opt word_diff|bool|128
+opt diff_view|view_settings|0
+opt editor_line_number|bool|0
+opt file_args|const char **|1024
+opt file_filter|bool|1024
+opt focus_child|bool|0
+opt git_colors|const char **|0
+opt grep_view|view_settings|0
+opt history_size|int|0
+opt horizontal_scroll|double|0
+opt id_width|int|4096
+opt ignore_case|enum ignore_case|0
+opt ignore_space|enum ignore_space|128
+opt line_graphics|enum graphic|262144
+opt log_options|const char **|4096
+opt log_view|view_settings|0
+opt reflog_view|view_settings|0
+opt mailmap|bool|4224
+opt main_options|const char **|4096
+opt main_view|view_settings|0
+opt mouse|bool|0
+opt mouse_scroll|int|0
+opt mouse_wheel_cursor|bool|0
+opt pager_autoscroll|bool|0
+opt pager_view|view_settings|0
+opt pgrp|bool|0
+opt recurse_tree|bool|524288
+opt reference_format|struct ref_format **|4096
+opt refresh_interval|int|0
+opt refresh_mode|enum refresh_mode|0
+opt refs_view|view_settings|0
+opt rev_args|const char **|2048
+opt rev_filter|bool|2048
+opt send_child_enter|bool|0
+opt show_changes|bool|4096
+opt show_notes|bool|4224
+opt show_untracked|bool|4096
+opt split_view_height|double|262144
+opt split_view_width|double|262144
+opt stage_view|view_settings|0
+opt start_on_head|bool|0
+opt stash_view|view_settings|0
+opt status_show_untracked_dirs|bool|8192
+opt status_show_untracked_files|bool|8192
+opt status_view|view_settings|0
+opt tab_size|int|0
+opt tree_view|view_settings|0
+opt truncation_delimiter|const char *|0
+opt vertical_split|enum vertical_split|262272
+opt wrap_lines|bool|128
+opt wrap_search|bool|0
+col author 0: display|enum author|0 width|int|0 maxwidth|int|0
+col committer 1: display|enum author|0 width|int|0 maxwidth|int|0
+col commit_title 2: display|bool|0 graph|enum graph_display|4096 refs|bool|0 overflow|int|0
+col date 3: display|enum date|0 use_author|bool|0 local|bool|0 format|const char *|0 width|int|0
+col file_name 4: display|enum filename|33024 width|int|0 maxwidth|int|0
+col file_size 5: display|enum file_size|0 width|int|0
+col id 6: display|bool|0 color|bool|0 width|int|0
+col line_number 7: display|bool|0 interval|int|0 width|int|0
+col mode 8: display|bool|0 width|int|0
+col ref 9: display|bool|0 width|int|0 maxwidth|int|0
+col section 10: type|enum line_type|0 text|const char *|0
+col status 11: display|enum status_label|0
+col text 12: display|bool|0 commit_title_overflow|int|0
+view 0 main type=commit id=head flags=24064 private=1 read=1 done=1 gcd=1 bits=207
+view 1 diff type=line id=commit flags=148620 private=1 read=1 done=0 gcd=1 bits=4224
+view 2 log type=line id=head flags=155160 private=1 read=1 done=0 gcd=1 bits=4224
+view 3 reflog type=reference id=head flags=20480 private=1 read=1 done=1 gcd=1 bits=207
+view 4 tree type=file id=commit flags=606720 private=1 read=1 done=0 gcd=1 bits=507
+view 5 blob type=line id=blob flags=16384 private=1 read=1 done=0 gcd=1 bits=4224
+view 6 blame type=line id=commit flags=17152 private=1 read=1 done=0 gcd=1 bits=4315
+view 7 refs type=reference id=head flags=86016 private=0 read=1 done=0 gcd=1 bits=719
+view 8 status type=file id= flags=26114 private=0 read=0 done=0 gcd=1 bits=2192
+view 9 stage type=line id=status flags=147584 private=1 read=1 done=0 gcd=1 bits=4224
+view 10 stash type=stash id= flags=16896 private=1 read=1 done=1 gcd=1 bits=205
+view 11 grep type=line id= flags=49152 private=1 read=1 done=0 gcd=1 bits=4240
+view 12 pager type=line id= flags=112 private=1 read=1 done=0 gcd=1 bits=4224
+view 13 help type=line id= flags=16448 private=1 read=0 done=0 gcd=0 bits=0
+flags 524288 262144 123 3 63 256
+argv_env commit=HEAD head=HEAD
+sizes 1024 256 41 32
+toggle .|line numbers|line-number
+toggle D|dates|date
+toggle A|author|author
+toggle T|committer|committer
+toggle ~|graphics|line-graphics
+toggle g|revision graph|commit-title-graph
+toggle #|file names|file-name
+toggle *|file sizes|file-size
+toggle W|space changes|ignore-space
+toggle l|commit order|commit-order
+toggle F|reference display|commit-title-refs
+toggle C|local change display|show-changes
+toggle X|commit ID display|id
+toggle %|file filtering|file-filter
+toggle ^|revision filtering|rev-filter
+toggle $|commit title overflow display|commit-title-overflow
+toggle d|untracked directory info|status-show-untracked-dirs
+toggle ||view split|vertical-split
+git DIFF_INITIAL: [git] [diff] [E] [--no-color] [--patch-with-stat] [C] [X] [S] [--] [old] [new]
+git DIFF_STAGED_INITIAL: [git] [diff] [E] [--no-color] [--patch-with-stat] [--cached] [X] [S] [--] [] [new]
+git DIFF_STAGED: [git] [diff-index] [E] [--textconv] [--patch-with-stat] [-C] [--cached] [--diff-filter=ACDMRTXB] [%(diffargs)] [%(cmdlineargs)] [X] [P] [S] [W] [HEAD] [--] [old] [new]
+git DIFF_UNSTAGED: [git] [diff-files] [E] [--textconv] [--patch-with-stat] [-C] [%(diffargs)] [%(cmdlineargs)] [X] [P] [S] [W] [--] [old] [new]
+git DIFF_STAGED_FILES: [git] [diff-index] [O] [%(cmdlineargs)] [--diff-filter=ACDMRTXB] [-C] [--cached] [HEAD] [--] [%(fileargs)]
+git DIFF_UNSTAGED_FILES: [git] [diff-files] [O] [%(cmdlineargs)] [--] [%(fileargs)]
+git DIFF_BLAME: [git] [diff-files] [E] [--textconv] [--patch-with-stat] [-C] [X] [P] [S] [W] [--] [new]
+git DIFF_BLAME_NO_PARENT: [git] [diff] [E] [--no-color] [--patch-with-stat] [] [X] [S] [--] [/dev/null] [new]
+git MAIN_LOG: [git] [log] [E] [O] [M] [D] [R] [--date=raw] [--parents] [--no-color] [N] [P] [--] [F]
+git MAIN_LOG_RAW: [git] [log] [E] [O] [M] [D] [R] [--date=raw] [--parents] [--no-color] [N] [--pretty=raw] [--] [F]
+encoding_arg --encoding=UTF-8

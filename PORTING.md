@@ -39,8 +39,9 @@ Everything read from git, files, the terminal or the user is `&[u8]` / `Vec<u8>`
 be lossily converted. `&str` is fine for compile-time constants (names, messages, formats).
 Use the `bstr` crate (`ByteSlice`) for searching/trimming. NUL-terminated C strings exist
 only at FFI boundaries. `printf`-style formatting: `bformat!(...)`/`bwrite!(buf, ...)` in
-`src/string.rs` (byte-exact, arguments may be `&[u8]`, `&str`, integers, `char`), plus
-explicit helpers for the few `%-*s`/`%*d`/`%.3s` style conversions.
+`src/string.rs` (byte-exact, arguments may be `&[u8]`, `&str`, integers, `char`).
+*(Corrected by the skeleton: the macros take the **C format string verbatim**, including
+`%-*s`/`%*d`/`%.3s`/`%06o`, so no separate helpers exist — see "Skeleton API notes".)*
 
 ### Global state
 
@@ -69,10 +70,12 @@ tig is single-threaded and built on global state; the port keeps that.
     `append_line_format`, i.e. pager/diff/stage/log/blob/help-ish views — live in the view's
     built-in `BoxStore` (`view.boxes`): one contiguous text buffer plus compact cell records.
   * views with their own row type (main `Commit`, blame, tree, refs, status, grep, ...)
-    keep a typed `Vec<Row>` (+ a byte arena for variable-length text) in their private
-    state and store the row index in `Line.data`.
-  * `reset_view()` must drop all line data: it clears `view.boxes` and calls the private
-    state's reset hook.
+    keep a typed `Vec<Row>` (+ a byte arena for variable-length text) and store the row
+    index in `Line.data`. *(Corrected by the skeleton: the rows live in the view's
+    `RowStore<Row>` — `view.rows::<Row>()` — next to, not inside, the private state.)*
+  * `reset_view()` must drop all line data: it calls `View::reset_line_data()`, which clears
+    `view.line`, `view.boxes` and the row store. *(Corrected by the skeleton: there is no
+    per-view reset hook.)*
 * `view->private` -> typed private state owned by the view, accessed with
   `view.private::<T>()`.
 * `struct view_ops` -> `ViewOps`, a `static` struct of `fn` pointers, same members as C.
@@ -127,3 +130,242 @@ it in your final report under "cross-module changes".
 | maingraph | main_view (main.c), graph, graph_v1, graph_v2, bin/test-graph |
 | difflike | diff, stage, status |
 | misc | blame, tree, grep |
+
+## Skeleton API notes
+
+Cheat sheet for the crate skeleton. Every signature in `src/` is final unless your port
+proves it wrong (then: smallest change + "cross-module changes" in your report). Bodies are
+`todo!("c_function_name")` except the foundation listed at the end. `cargo test` runs the unit
+tests plus `tests/tables.rs`, which compares the generated tables with a dump made from the
+C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep it green.
+
+### Deviations from the sections above (and why)
+
+* **Rows are not in the private state.** `view.private` holds the per-view *state* struct
+  (C `view->private`); per-line rows live in `view.rows` (`RowStore<T>`). Reason: `reset_view`
+  can clear line data generically (`View::reset_line_data()`) without a per-view hook, and
+  `load_view` can re-zero the private state (as C does) without touching rows.
+* **`printf` formatting uses the C format string itself** (`bformat!("%-*s %06o", w, s, m)`),
+  not Rust `{}` syntax and no special helpers. Reason: formats can be copied from C verbatim.
+* **`Request` is an `i32` newtype** (like `LineType`), not an enum: run requests are
+  `REQ_RUN_REQUESTS + n` and key codes share the number space. Both `REQ_QUIT` and
+  `Request::QUIT` (`LINE_DIFF_ADD` / `LineType::DIFF_ADD`) spellings exist.
+* **`void *data` + callback pairs are closures** (`foreach_request`, `foreach_key`,
+  `foreach_ref`, `foreach_line_rule`, `io_load`, `string_map_foreach`, graph `foreach_symbol`,
+  prompt input handlers). `struct input` therefore has no `handler`/`data` fields.
+* **`union view_column_options` is a struct** (`ViewColumnOptions`, all members side by side):
+  C never puns between members, and option parsing needs stable field addresses.
+* **`encoding_convert()`** returns the converted bytes *without* the trailing NUL that C
+  counts in `buf->size`.
+* `view->pipe` is a `bool` ("an update is in progress"); the reader is always `view.io`.
+* `struct key`'s union is two fields (`value`, `bytes`), the unused one zeroed.
+* Not ported because the Rust design replaces them: `chunk_allocator`/`DEFINE_ALLOCATOR`
+  (`Vec`), `box_sizeof`/`box_text_copy`/`add_line_alloc_` (`BoxStore`/`RowStore`),
+  `string_add` (unused in C), `string_map_key_t`.
+
+### Strings and formatting (`string.rs`, `macros.rs`)
+
+* `BString = Vec<u8>`. C `char buf[SIZE]` that is filled by a helper -> `let mut buf =
+  BString::new()` and pass the C size explicitly where C used `sizeof`:
+  `string_ncopy(&mut dst, SIZEOF_REF, src)` (keeps <= size-1 bytes, stops at NUL in `src`),
+  `string_format!(buf, SIZEOF_STR, "%s:%d", name, n) -> bool`,
+  `string_format_from!(buf, SIZE, &mut pos, fmt, ...)`. Unlimited: `bformat!(fmt, ...) ->
+  BString`, `bwrite!(&mut vec, fmt, ...)` (appends). All of these overwrite/append, they never
+  write a NUL terminator.
+* Format strings are C `printf` strings (`&str` or `&[u8]`): `%s %d %i %u %x %X %o %c %f %%`
+  with flags, width, precision, `*`; length modifiers (`l`, `ll`, `z`, `h`) are accepted and
+  ignored (the argument's own type decides). `%s` takes `&[u8]`, `&str`, `BString`, `Rev`,
+  `CStr`, ... and **stops at the first NUL**, `Option<..>` prints `(null)` for `None`; `%d` /
+  `%u`/`%c` take any integer (`%u` of a negative `i32` wraps like C). Differentially tested
+  against libc `snprintf`.
+* Every variadic C function is a plain fn taking the **formatted message** plus a macro of the
+  same name taking `(fmt, args...)`: `error!() -> StatusCode`, `success!()`, `die!() -> !`,
+  `warn!()`, `report!()`, `update_status!()`, `update_status_with_context!(ctx, ..)`,
+  `io_open!(io, ..)`, `io_printf!(io, ..)`, `io_fprintf!(file, ..)`, `io_trace!()`,
+  `draw_formatted!(view, type, ..)`, `add_line_format!(view, type, ..)`,
+  `append_line_format!(view, line, ..)`. No ncurses `wprintw`: format, then `waddstr`.
+* `Rev`: inline 40-byte commit id (`Copy`, derefs to `&[u8]`, no heap) for `char id[SIZEOF_REV]`
+  fields; `string_copy_rev(&mut rev_or_vec, src)`, `Rev::from_bytes`, `rev.is_empty()`.
+* C-string semantics helpers: `cstr(bytes)` cuts at the first NUL (**use it wherever C called
+  `strlen`/treated io data as a C string — lines from `io_get` may contain NULs**);
+  `strcmp`/`strncmp`/`strcasecmp`/`strncasecmp`/`prefixcmp`/`suffixcmp` return C-style ints and
+  treat end-of-slice as NUL; `strchr`/`strrchr`/`strstr` return offsets; `atoi`, `strtoul`,
+  `isspace`/`isdigit`/... (C locale, on `u8`), `ascii_toupper/tolower`, `string_trim*` (NB
+  `string_trim_end` never shortens below one byte, like C), `string_expand`, `strcmp_numeric`,
+  `iscommit`, `string_isnumber`, `getenv(name) -> Option<&'static [u8]>`, `to_cstring()` for FFI.
+* Still `todo!()` in string.rs (base owner; need the utf8proc tables in `utf8data.rs`):
+  `unicode_width`, `utf8_char_length`, `utf8_to_unicode`, `utf8_length`, `utf8_width_of`,
+  `utf8_string_contains_uppercase`. `utf8_length(string, &mut start, skip, &mut width,
+  max_width, &mut trimmed, reserve, tab_size)` takes the text slice (slice it for C's
+  `max_chars`) and keeps C's `*start` as a byte offset into it.
+
+### Globals, errors (`util.rs`)
+
+* `static X: Global<T> = Global::new(..)`; `X.get() -> &'static mut T`. Most C globals also
+  have an accessor fn: `opt()`, `argv_env()`, `repo()`, `display()`, `current_view()`,
+  `status_win()`, `main_view()` ... `diff_view()` etc.
+* `detach(&x)` / `detach_mut(&mut x)` turn a borrow into `'static` — the Rust spelling of "C
+  pointer into long-lived data". This is how `ViewColumnData` fields, `box_text()` and static
+  result buffers (`mkdate`, `mkauthor`, `get_path`, `encoding_convert` ...) are produced.
+  `'static` there means "valid until the owning store is modified/reset", exactly like in C.
+* `StatusCode` variants are in scope by their C names (`SUCCESS`, `ERROR_OUT_OF_MEMORY`, ...).
+  `error!("...")` stores the message and returns `ERROR_CUSTOM_MESSAGE`;
+  `get_status_message(code) -> &'static [u8]`. `die!` runs `DIE_CALLBACK` and `exit(1)`.
+* `Time { sec, tz }`, `Ident { key, name, email }` (interned, passed as `&'static Ident`).
+
+### Views (`view.rs`)
+
+* `V` is `Copy`; views are statics: `MAIN_VIEW: Global<View>` + `main_view() -> V` in each view
+  module, `get_view(i)` / `foreach_view()` (order of `VIEW_INFO`), `view.name`, `view.ops`.
+  `view.lines()` = C `view->lines`; `view.line[i]`; `view.env()`; `view.ref_`, `view.vid`
+  (`BString`, limit `SIZEOF_REF`); `view.parent`/`view.prev: Option<V>`; `view.argv: Argv`;
+  `view.dir: Option<BString>`; `view.columns: *mut ViewColumn` (linked list:
+  `foreach_view_column(view.columns)`, `get_view_column(view, type)`; `column.opt.<kind>.<field>`).
+* Flags are newtypes generated by `c_flags!` with the C constant names:
+  `view_has_flags(view, VIEW_NO_FLAGS)`, `flags.has(OPEN_SPLIT)` (C `flags & X`),
+  `OPEN_SPLIT | OPEN_RELOAD`, `.bits()`. Same for `WATCH_*` (`WatchTrigger`).
+* `Line` (12 bytes, size asserted): `line.type_`, `line.data` (store index or `NO_DATA`),
+  `line.lineno()`/`set_lineno()`, flag bits via `line.dirty()`/`set_dirty(bool)` (same for
+  `selected`, `cleareol`, `wrapped`, `commit_title`, `no_commit_refs`, `graph_indent`,
+  `search_result`). A C `struct line *` is a `usize` index everywhere (`ViewOps` fns included).
+* **Private state**: declare `#[derive(Default)] struct FooState {..}`, put
+  `private_new: Some(new_private::<FooState>)` in the `ViewOps` (already wired), access with
+  `view.private::<FooState>()` (panics on a type mismatch; `try_private` for views that may be
+  of another kind). `load_view` must do what C does: call `ops.done`, then
+  `view.reset_private()` (fresh `Default` state = C's `memset(0)`). Shared states are embedded
+  like in C (`StageState { diff: DiffState, .. }`, pager/log use the diff helpers by passing
+  the `DiffState` explicitly); nothing relies on reinterpreting another view's private state.
+* **Typed rows** (main, blame, tree, refs, status, grep, stash, reflog...):
+  `add_line_alloc(view, Row {..}, type, custom) -> Option<usize>` pushes the row into
+  `view.rows::<Row>()` and a `Line` whose `data` is the row index; read/modify with
+  `view.row::<Row>(line_index)`. Variable-length text goes into the store's byte arena:
+  `let title = view.rows::<Commit>().add_text(bytes)` -> `TextRef` (8 bytes, `Copy`) and back
+  with `view.rows::<Commit>().text(title)`. Rows must be plain data: **no `String`/`Vec`/`Box`
+  per row** (use `TextRef`, `Rev`, `&'static Ident`, `&'static Ref`, `GraphCanvas`). One row
+  type per view. Lines without data: `add_line_nodata(view, type)`.
+* **Box (text) lines** (pager/diff/stage/log/blob/help and section headers of other views):
+  `add_line_text(view, text, type)`, `add_line_text_at(view, pos, text, type, cells)`,
+  `add_line_format!`, `append_line_format!` -> text is copied into `view.boxes` (`BoxStore`),
+  `line.data` = box id. Read: `box_text(view, line) -> &[u8]`, `line_box(view, line) ->
+  BoxRef` (`.text`, `.cells(): &[BoxCell { type_, length }]`); change the cell list (diff
+  highlighting, `diff_common_add_line`, stage chunk rewriting) with
+  `view.boxes.set_cells(id, &cells)`, extend the text with `view.boxes.append_text(id, extra)`.
+  A box may have zero cells (then nothing is drawn, as in C). Never keep a `box_text` slice
+  across a call that adds lines or text.
+* `ViewOps` (same members as C, statics named `MAIN_OPS` ...): `open(view, flags) ->
+  StatusCode`; `read: Option<fn(view, Option<&mut [u8]>, force_stop) -> bool>` (`None` buffer =
+  C `buf == NULL`, end of data); `draw(view, line, lineno)`; `request(view, request, line) ->
+  Request`; `grep(view, line)`; `select(view, line)`; `done: Option<fn(view)>`;
+  `get_column_data: Option<fn(view, line, &mut ViewColumnData) -> bool>`; `id: OpsId` replaces
+  the `const char *id` pointing into `argv_env` (`ops.id.get()`); `column_bits`.
+* `ViewColumnData` is `Copy` and holds borrowed (`'static`, see `detach`) values exactly like
+  the C struct holds pointers: `author`/`committer: Option<&Ident>`, `commit_title`/`file_name`/
+  `id`/`text: Option<&[u8]>`, `date: Option<Time>`, `file_size`/`line_number: Option<u64>`,
+  `mode: Option<mode_t>`, `ref_`/`refs: Option<&Ref>`, `status: Option<u8>`, `graph:
+  Option<&Graph>` + `graph_canvas: Option<GraphCanvas>`, `box_: Option<BoxRef>`, `section:
+  *mut ViewColumn`. `None` = C `NULL`. Filling it must not allocate.
+* History: `ViewHistory<T>` (`T` = C `state_size` payload) with `push_view_history_state`,
+  `pop_view_history_state`, `reset_view_history` (real).
+* `open_view(prev: Option<V>, view, flags)`, `open_argv(prev, view, &argv, dir, flags)`,
+  `load_view(view, prev, flags)`, every `open_*_view(prev: Option<V>, ...)`: `prev` is `None`
+  at start-up. `begin_update(view, dir, Option<&argv>, flags)`.
+* C facts that are easy to miss: `update_view` calls `ops.read` even when the encoding
+  conversion failed; `end_update` calls `ops.read(view, None, force)`; `find_line_by_type`
+  uses wrapping index arithmetic; `foreach_ref` order is the libiberty hashtab iteration order
+  and is visible in the refs view (`map.rs` must reproduce it).
+
+### Arguments (`argv.rs`, `git.rs`)
+
+* Owned arrays (`const char **x = NULL; argv_append(&x, ..)`, `view.argv`, `opt().*_args`,
+  run requests): `Argv` — nullable (`Argv::new()` is C `NULL`, `is_null()`, `as_option()`),
+  derefs to `&[BString]`, `.vec()` for direct edits, `.take()`, `Argv::from_slice()`.
+  `argv_append` skips an empty argument unless it is the first (C behaviour); `argv_free`
+  empties but does not null.
+* Read-only parameters are `&[S] where S: AsRef<[u8]>`: pass `&argv`, `&argv[1..]`, or a
+  template built with `argv!["git", "show", &id, "--", path]` (a `[&[u8]; N]`; elements `&str`,
+  `&[u8]`, `&BString`, `&Rev`, byte-string literals). **No NULL terminator anywhere.**
+  The `git.h` macros are `GIT_MAIN_LOG!(..)`, `GIT_DIFF_STAGED!(..)` ... expanding to such arrays.
+* `argv_format(env, &mut dst, &src, flags)`; `argv_env()` fields are `BString`s (`env.commit`,
+  `env.ref_`, ...), `env.lineno: u64`, `env.goto_id: Rev`.
+
+### Running git and reading output (`io.rs`)
+
+* `Io` owns the pipe, the child pid and one growable read buffer. Typical use:
+  `let mut io = Io::new(); if !io_run(&mut io, IO_RD, dir, &[], &argv) {..}` (`&[]` = C `env == NULL`) then
+  `while let Some(line) = io_get(&mut io, b'\n', true) { .. }`, `io_error(&io)`, `io_done(&mut io)`.
+* `io_get(io, sep, can_read) -> Option<&mut [u8]>` is **zero copy**: the slice points into the
+  io buffer, excludes the separator, has no NUL terminator, may contain NUL bytes, may be
+  edited in place, and dies at the next `io_get`/`io_done`. Copy what you keep (into a
+  `RowStore`/`BoxStore`). `io_memchr(buf, Some(pos), c)` continues a search like the C helper.
+* `io_run_buf(&argv, &mut buf, SIZE, dir, allow_empty)`, `io_read_buf`, `io_run_fg/bg/append`,
+  `io_load(io, separators, &mut |name, value| -> StatusCode)`, `io_run_load`, `io_write`,
+  `io_printf!`. View loading goes through `begin_update`/`update_view` (see the module docs of
+  `io.rs` for the loop shape) and `encoding_convert(encoding, line)`.
+
+### Graph (`graph.rs`, `graph_v1.rs`, `graph_v2.rs`)
+
+* `init_graph(opt().. display) -> Option<Box<Graph>>`; then methods instead of C fn pointers:
+  `graph.add_commit(&mut canvas, id, parents, is_boundary)`, `add_parent(Some(id))`,
+  `render_parents(&mut canvas)`, `done_rendering()`, `is_merge(&canvas)`,
+  `foreach_symbol(&canvas, &mut |graph, symbol, color_id, first| -> bool)`,
+  `symbol_to_ascii/utf8(symbol) -> &[u8]`, `symbol_to_chtype(symbol) -> [chtype; 2]`,
+  `graph.done()` (consumes the box). v1 and v2 are interchangeable behind `GraphImpl`.
+* `GraphCanvas { start, size }` (8 bytes, `Copy`, lives in the commit row) is a span in the
+  graph's symbol arena (`GraphCore::canvas_begin` / `canvas_append_symbol` / `canvas_symbols`);
+  no per-commit allocation. `GraphSymbol(u32)`: colour in the low 8 bits, generic flag bits
+  (`commit`, `boundary`, `initial`, `merge`) next, implementation bits from `IMPL_SHIFT` up
+  (constants in `graph_v1.rs`/`graph_v2.rs`). Commit ids are interned to `GraphId(u32)` by
+  `GraphIds` (`core.ids.intern(id)`); compare/hash the integers.
+* The implementation fns in `graph_vN.rs` take `(&mut GraphVN, &mut GraphCore, ..)`.
+
+### Options, lines, keys
+
+* `opt()` -> `Options` (field = C name minus `opt_`); C string options are
+  `Option<&'static [u8]>` (leak or intern when setting; they are set a handful of times);
+  `*_args` are `Argv`. `option_info()` is the mutable `OptionInfo` table (`name`, C `type_`
+  string, `value: OptionValue` — typed raw pointer to the field, `flags`, `seen`);
+  `column_option_info(type, &mut ViewColumnOptions)` gives the per-column tables.
+  `BUILTIN_CONFIG` is generated by `build.rs` from `tigrc` (byte-identical to C, tested).
+  `TIG_VERSION` and `SYSCONFDIR` come from `build.rs`, overridable by build-time env vars of
+  the same name; defaults: `2.6.1-27-gfb7835f`, and `$HOME/etc` (what an unconfigured upstream
+  `make` yields — the reference C binary here has `/root/etc/tigrc`), `/etc` without `HOME`.
+* `line.rs`: `LineType` consts under both spellings, `LINE_INFO` (name, default prefix) table,
+  `get_line_type(line)`, `get_line_attr(prefix, type) -> attr_t`, `add_line_rule`,
+  `get_view_attr(view, type)`/`get_view_color` in view.rs.
+* `keys.rs`: `KeymapRef` is a `Copy` handle to a `Keymap` (`view.keymap: Option<KeymapRef>`);
+  `Key { value, bytes, modifiers }` with `Key::from_value`/`from_bytes`; key sequences are
+  `&[Key]`; `get_keys(..) -> BString`; `RunRequest { keymap, flags, argv }`.
+* `types.rs`: C enums with their C variant names (`Author::FULL` and `AUTHOR_FULL`),
+  `from_i32`, `*_MAP` tables, `enum_name()`, `map_enum()`, `find_enum_map()`.
+
+### Curses (`curses.rs`)
+
+* Same names as C. Macros are fns: `getmaxyx(win) -> (y, x)`, `getyx`, `getbegyx`,
+  `COLOR_PAIR(n)`, `KEY_F(n)`, `ACS_HLINE()`..., `stdscr()`, `COLS()`, `LINES()`, `COLORS()`.
+  Text takes bytes: `waddnstr(win, bytes, n)`, `waddstr(win, bytes)`, `mvwaddnstr`;
+  `mvwinnstr(win, y, x, &mut Vec<u8>, n)`; `wchgat(win, n, attr, pair)`;
+  `wattrset(win, attr_t)`; `newterm(None, out, in)`; `getmouse(&mut MEVENT)`;
+  `keyname(code) -> Option<&[u8]>`. Types/constants are for ncurses 6.x x86_64 (`chtype`,
+  `attr_t`, `mmask_t` = `u32`), checked against the C headers; links `ncursesw` + `tinfo`.
+* Windows are `*mut WINDOW`; wrappers are safe fns (pass only live windows).
+
+### Display, prompt, watch, refs
+
+* `display()[i]: Option<V>`, `current_view(): usize`, `foreach_displayed_view() -> (i, V)`,
+  `view_is_displayed(view)`, `report!`, `update_status!`, `get_input(prompt_pos, &mut key)`.
+* `read_prompt(prompt) -> Option<BString>`; `read_prompt_incremental(prompt, edit_mode,
+  allow_empty, &mut |input, key| -> InputStatus)`; `prompt_menu(prompt, &items, &mut selected)`
+  with `MenuItem { hotkey, text, data }`; `prompt_yesno`.
+* Watch fns take `*mut Watch` (`&mut view.watch` coerces; the address is registered in a
+  global intrusive list exactly like C, and views are statics so it is stable).
+* `Ref` is handed out as `&'static Ref` (`ref_.next()`, `foreach_ref_list(id)`,
+  `foreach_ref(&mut |ref_| -> bool)`), ids are `Rev`.
+
+### Implemented for real in the skeleton
+
+`util.rs` (except the `mk*`/time/ident formatters), `string.rs` (except the utf8/width
+functions above), `macros.rs`, `tig.rs` constants, `curses.rs`, `types.rs`, `request.rs`,
+`line.rs` tables and types, `options.rs` tables/struct/defaults data, `keys.rs` types,
+`argv.rs` container + append/copy/contains, `io.rs` types + trivial accessors, `view.rs` types
++ `BoxStore`/`RowStore`/history/small helpers, `graph.rs` (dispatch, arena, id interner),
+`display.rs` globals. Everything else is a `todo!()` for its owner.
