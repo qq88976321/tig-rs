@@ -1,0 +1,33 @@
+#!/bin/sh
+# Run the upstream tig test suite against a tig binary.
+#   ./run-tests.sh                 # all tests against target/release
+#   ./run-tests.sh test/main       # one directory
+#   ./run-tests.sh test/main/default-test ...
+#   TIG_BIN_DIR=/path/to/dir ./run-tests.sh   # test another build (e.g. upstream C tig's src/)
+# Needs a controlling tty; when none is available it re-executes itself under script(1).
+# Each run uses its own test/tmp tree when TEST_TMP_TAG is set (lets several runs go in parallel).
+set -u
+root="$(cd "$(dirname "$0")" && pwd -P)"
+if ! (: </dev/tty) 2>/dev/null; then
+	q=""; for a in "$@"; do q="$q '$a'"; done
+	exec script -qfec "TIG_BIN_DIR='${TIG_BIN_DIR:-}' '$0' $q" /dev/null
+fi
+bin="${TIG_BIN_DIR:-$root/target/release}"
+export PATH="$root/test/tools:$bin:$PATH"
+export MAKE_TEST_OPTS="${MAKE_TEST_OPTS:-}"
+cd "$root"
+if [ "$#" -eq 0 ]; then
+	rm -rf test/tmp
+	tests="$(find test -type f -name '*-test' | sort)"
+else
+	tests=""
+	for arg in "$@"; do
+		if [ -d "$arg" ]; then tests="$tests $(find "$arg" -type f -name '*-test' | sort)"; else tests="$tests $arg"; fi
+	done
+fi
+for t in $tests; do
+	printf '      TEST  %s\n' "$t"
+	rm -rf "test/tmp/${t#test/}"
+	sh "$t"
+done
+test/tools/show-results.sh
