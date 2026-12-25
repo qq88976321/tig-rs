@@ -1,6 +1,6 @@
 //! parse.c / parse.h — parsing of git output fragments; path and author caches.
 
-use crate::string::{atoi, atol, cstr, isdigit, isspace, strchr, string_copy_rev, string_ncopy, string_ncopy_do, strtoul, BString, Rev};
+use crate::string::{atoi, atol, cstr, isdigit, isspace, memchr, strchr, string_copy_rev, string_ncopy, string_ncopy_do, strtoul, BString, Rev};
 use crate::tig::{SIZEOF_REV, SIZEOF_STR};
 use crate::util::{unknown_ident, Global, Ident, Time};
 
@@ -148,9 +148,9 @@ pub fn parse_author_line(ident: &[u8], author: Option<&mut Option<&'static Ident
     /* The common, well-formed line (`name <email> time zone`) needs no copy: the two NULs C
      * writes at `<` and `>` just delimit the name and the email. */
     let line = cstr(ident);
-    if let Some(nameend) = line.iter().position(|&c| c == b'<' || c == b'>') {
-        if line[nameend] == b'<' {
-            if let Some(emaillen) = line[nameend + 1..].iter().position(|&c| c == b'>') {
+    if let Some(nameend) = memchr(line, b'<') {
+        if memchr(&line[..nameend], b'>').is_none() {
+            if let Some(emaillen) = memchr(&line[nameend + 1..], b'>') {
                 let emailend = nameend + 1 + emaillen;
 
                 if let Some(author) = author {
@@ -171,7 +171,7 @@ pub fn parse_author_line(ident: &[u8], author: Option<&mut Option<&'static Ident
                 if let Some(time) = time {
                     if line.get(emailend + 1) == Some(&b' ') {
                         let secs = &line[emailend + 2..];
-                        let zone = secs.iter().position(|&c| c == b' ');
+                        let zone = memchr(secs, b' ');
 
                         parse_timesec(time, secs);
 

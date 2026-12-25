@@ -369,6 +369,34 @@ struct LineCandidate {
     rule: u16,
     len: u16,
     start: u32,
+    /// The first (up to) eight bytes of the lower-cased prefix as a little endian word, and
+    /// the mask of the bytes that are part of it.
+    key: u64,
+    mask: u64,
+}
+
+/// ASCII-lower-case the eight bytes of `word`.
+#[inline(always)]
+fn lower8(word: u64) -> u64 {
+    let heptets = word & 0x7f7f_7f7f_7f7f_7f7f;
+    let ge_a = heptets + 0x3f3f_3f3f_3f3f_3f3f; /* bit 7: >= 'A' */
+    let gt_z = heptets + 0x2525_2525_2525_2525; /* bit 7: > 'Z' */
+    let upper = ge_a & !gt_z & !word & 0x8080_8080_8080_8080;
+
+    word | (upper >> 2)
+}
+
+/// The first eight bytes of `line` (zero padded) as a little endian word.
+#[inline(always)]
+fn head8(line: &[u8]) -> u64 {
+    if line.len() >= 8 {
+        u64::from_le_bytes([line[0], line[1], line[2], line[3], line[4], line[5], line[6], line[7]])
+    } else {
+        let mut bytes = [0u8; 8];
+
+        bytes[..line.len()].copy_from_slice(line);
+        u64::from_le_bytes(bytes)
+    }
 }
 
 struct LineMatcher {
@@ -428,13 +456,22 @@ fn rebuild_line_matcher() {
         matcher.first[c] = (start, 0);
         start += count[c];
     }
-    matcher.cand.resize(start as usize, LineCandidate { rule: 0, len: 0, start: 0 });
+    matcher.cand.resize(start as usize, LineCandidate { rule: 0, len: 0, start: 0, key: 0, mask: 0 });
 
     for (index, rule) in rules.iter().enumerate() {
         let Some(&c) = rule.line.first() else { continue };
-        let candidate = LineCandidate { rule: index as u16, len: rule.line.len() as u16, start: matcher.text.len() as u32 };
+        let mut candidate = LineCandidate { rule: index as u16, len: rule.line.len() as u16, start: matcher.text.len() as u32, key: 0, mask: 0 };
 
         matcher.text.extend(rule.line.iter().map(|c| c.to_ascii_lowercase()));
+        let keylen = rule.line.len().min(8);
+        candidate.key = head8(&matcher.text[candidate.start as usize..candidate.start as usize + keylen]);
+        candidate.mask = if keylen == 8 { u64::MAX } else { (1u64 << (8 * keylen)) - 1 };
+        /* A prefix with a NUL in its first bytes cannot be told from a short line by the
+         * zero padded word: such a candidate is always compared in full. */
+        if rule.line[..keylen].contains(&0) {
+            candidate.key = 0;
+            candidate.mask = 0;
+        }
         for c in [c.to_ascii_lowercase(), c.to_ascii_uppercase()] {
             let (start, used) = &mut matcher.first[c as usize];
             matcher.cand[(*start + *used) as usize] = candidate;
@@ -473,10 +510,21 @@ pub fn get_line_type(line: &[u8]) -> LineType {
         return get_line_type_regex(line, candidates);
     }
 
+    if candidates.is_empty() {
+        return LINE_DEFAULT;
+    }
+
+    /* The first eight bytes of the line and of each prefix are compared as one word; only
+     * a prefix that agrees there (and is longer, or has no usable word) is compared in full. */
+    let head = lower8(head8(line));
+
     for candidate in candidates {
+        if head & candidate.mask != candidate.key {
+            continue;
+        }
         /* Case insensitive search matches Signed-off-by lines better. */
         let start = candidate.start as usize;
-        if line_has_prefix(line, &matcher.text[start..start + candidate.len as usize]) {
+        if (candidate.mask != 0 && candidate.len <= 8) || line_has_prefix(line, &matcher.text[start..start + candidate.len as usize]) {
             return LineType(candidate.rule);
         }
     }
@@ -797,4 +845,53 @@ pub fn get_line_color(prefix: Option<&'static str>, type_: LineType) -> i32 {
 pub fn get_line_attr(prefix: Option<&'static str>, type_: LineType) -> curses::attr_t {
     let info = get_line_info(prefix, type_);
     curses::COLOR_PAIR(color_id(info.color_pair)) | info.attr as curses::attr_t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The C loop: the first rule whose prefix the line starts with, ignoring case.
+    fn get_line_type_naive(line: &[u8]) -> LineType {
+        for (index, rule) in LINE_RULE.get().iter().enumerate() {
+            let prefix = &rule.line;
+
+            if !prefix.is_empty() && line.len() >= prefix.len() && line[..prefix.len()].eq_ignore_ascii_case(prefix) {
+                return LineType(index as u16);
+            }
+        }
+        LINE_DEFAULT
+    }
+
+    #[test]
+    fn line_type_matcher() {
+        add_line_rule(None, LineRule { name: Vec::new(), by_name: false, line: b"    ODD-Tag".to_vec(), regex: None, info: LineInfo::new(None) });
+        add_line_rule(None, LineRule { name: Vec::new(), by_name: false, line: b"@x".to_vec(), regex: None, info: LineInfo::new(None) });
+
+        let prefixes: Vec<Vec<u8>> = LINE_RULE.get().iter().map(|rule| rule.line.clone()).collect();
+        let mut lines: Vec<Vec<u8>> = vec![b"".to_vec(), b" ".to_vec(), b"+".to_vec(), b"-x".to_vec(), b"\xff\xfe".to_vec()];
+
+        for prefix in &prefixes {
+            for cut in 0..=prefix.len() {
+                lines.push(prefix[..cut].to_vec());
+                lines.push([&prefix[..cut], b"zz"].concat());
+            }
+            lines.push(prefix.to_ascii_uppercase());
+            lines.push(prefix.to_ascii_lowercase());
+            lines.push([&prefix[..], b" and more text"].concat());
+            let mut altered = prefix.clone();
+            for pos in 0..altered.len() {
+                let saved = altered[pos];
+                altered[pos] = saved ^ 0x20;
+                lines.push(altered.clone());
+                altered[pos] = 0;
+                lines.push(altered.clone());
+                altered[pos] = saved;
+            }
+        }
+
+        for line in &lines {
+            assert_eq!(get_line_type(line), get_line_type_naive(line), "line {:?}", String::from_utf8_lossy(line));
+        }
+    }
 }

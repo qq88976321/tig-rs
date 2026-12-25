@@ -212,6 +212,9 @@ pub struct MainState {
     pub add_changes_unstaged: bool,
     pub add_changes_untracked: bool,
     pub has_notes: bool,
+    /// Not in C: the line `main_add_commit()` is adding right now and its commit, so that
+    /// the column width update does not have to unpack the row it was just packed into.
+    adding: Option<(usize, Commit)>,
 }
 
 /*
@@ -298,9 +301,12 @@ fn main_add_commit(view: V, type_: LineType, template: &mut Commit, title: &[u8]
     let line = add_line_alloc(view, row, type_, custom)?;
 
     *template = Commit::default();
-    view.private::<MainState>().reflogmsg.clear();
+    let state = view.private::<MainState>();
+    state.reflogmsg.clear();
 
+    state.adding = Some((line, commit));
     view_column_info_update(view, line);
+    view.private::<MainState>().adding = None;
 
     let env = view.env();
     if !env.goto_id.is_empty() && strncmp(&env.goto_id, &commit.id, SIZEOF_REV - 1) == 0 {
@@ -636,7 +642,10 @@ pub fn main_get_column_data(view: V, line: usize, column_data: &mut ViewColumnDa
      * a few slots used in turn, so that the column data of two lines (sorting) can be
      * alive at the same time. */
     static ID_SLOTS: Global<([Rev; 4], usize)> = Global::new(([Rev::EMPTY; 4], 0));
-    let commit = main_commit(view, line);
+    let commit = match state.adding {
+        Some((adding, commit)) if adding == line => commit,
+        _ => main_commit(view, line),
+    };
     let slots = ID_SLOTS.get();
     slots.1 = (slots.1 + 1) % slots.0.len();
     slots.0[slots.1] = commit.id;
