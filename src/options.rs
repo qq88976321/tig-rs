@@ -2525,6 +2525,11 @@ fn read_repo_config_option(name: &[u8], value: &[u8]) -> StatusCode {
     let name = cstr(name);
     let value = cstr(value);
 
+    /* Upstream issue #1260: remember every branch's tracking remote for %(remote). */
+    if prefixcmp(name, b"branch.") == 0 && name.len() > 7 + 7 && name.ends_with(b".remote") {
+        crate::refdb::ref_set_branch_remote(&name[7..name.len() - 7], value);
+    }
+
     if strcmp(name, b"i18n.commitencoding") == 0 {
         set_encoding(DEFAULT_ENCODING.get(), value, false);
     } else if strcmp(name, b"gui.encoding") == 0 {

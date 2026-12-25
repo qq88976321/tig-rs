@@ -895,6 +895,24 @@ pub fn add_ref(id: &[u8], name: &[u8], remote_name: &[u8], head: &[u8]) -> Statu
     add_to_refs(cstr(id), cstr(name), &mut opt)
 }
 
+/// Upstream issue #1260: the tracking remote of each local branch (`branch.<name>.remote`),
+/// collected while the git configuration is read.
+static BRANCH_REMOTES: Global<Vec<(BString, BString)>> = Global::new(Vec::new());
+
+/// Record `branch.<branch>.remote = <remote>` (an empty value forgets the branch).
+pub fn ref_set_branch_remote(branch: &[u8], remote: &[u8]) {
+    let remotes = BRANCH_REMOTES.get();
+
+    remotes.retain(|(name, _)| name != branch);
+    if !branch.is_empty() && !remote.is_empty() {
+        remotes.push((branch.to_vec(), remote.to_vec()));
+    }
+}
+
+fn ref_branch_remote(branch: &[u8]) -> Option<&'static [u8]> {
+    BRANCH_REMOTES.get().iter().find(|(name, _)| name == branch).map(|(_, remote)| &remote[..])
+}
+
 pub fn ref_update_env(env: &mut ArgvEnv, ref_: &Ref, recurse: bool) {
     let clear = if recurse { ref_.next.is_null() } else { true };
 
@@ -924,6 +942,15 @@ pub fn ref_update_env(env: &mut ArgvEnv, ref_: &Ref, recurse: bool) {
         string_ncopy(&mut env.branch, SIZEOF_STR, &ref_.name()[sep + 1..]);
     } else if ref_.type_ == ReferenceType::BRANCH || ref_.type_ == ReferenceType::HEAD {
         string_ncopy(&mut env.branch, SIZEOF_STR, ref_.name());
+
+        /* Upstream issue #1260: %(remote) of a local branch is its tracking remote, not
+         * always the default "origin".  Where several refs share a commit (`recurse`),
+         * a remote ref of the commit keeps deciding as before. */
+        if !recurse || env.remote.is_empty() {
+            if let Some(remote) = ref_branch_remote(ref_.name()) {
+                string_ncopy(&mut env.remote, SIZEOF_STR, remote);
+            }
+        }
     }
 }
 
