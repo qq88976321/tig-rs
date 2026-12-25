@@ -88,6 +88,25 @@ If `XDG_CONFIG_HOME` is set, it replaces `~/.config`. `TIGRC_EXTRA` names anothe
 instead of `~/.config/tig-rs/config`; an empty value turns it off. To leave out your tig
 configuration, run tig-rs with an empty `TIGRC_USER`.
 
+## Performance
+
+Loading the complete history of the Linux kernel (1.5 million commits):
+
+| | First commit shown | Loaded | Memory of the tool | Including git |
+|---|---:|---:|---:|---:|
+| tig | 13.8 s | 261.7 s | 2391 MB | 4333 MB |
+| **tig-rs** | 13.9 s | 27.2 s | 308 MB | 2250 MB |
+| lazygit | 14.3 s | 20.7 s | 698 MB | 2641 MB |
+| gitui (has no commit graph) | 0.17 s | 20.0 s | 120 MB | 120 MB |
+| **tig-rs** without commit graph | 0.03 s | 17.3 s | 214 MB | 607 MB |
+
+[bench/TUI-COMPARISON.md](bench/TUI-COMPARISON.md) has the method, smaller repositories and
+what the numbers do not cover. Two settings help in large repositories:
+
+- `git commit-graph write --reachable`, once per repository, lets git deliver the first commits
+  much sooner.
+- `set main-view-commit-title-graph = no` in `~/.tigrc` turns the commit graph off.
+
 ## Development
 
 ```sh
@@ -96,8 +115,10 @@ cargo build --release
 cargo test --release
 ```
 
-The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`). [PORTING.md](PORTING.md) describes how the port is
-organised, and `bench/` compares its speed and memory use with those of the C version.
+The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`).
+[PORTING.md](PORTING.md) describes how the port is organised. `bench/run-bench.sh` compares its
+speed and memory use with those of the C version, `bench/compare-tuis.py` with other terminal
+UIs for Git.
 
 To release, set the version in `Cargo.toml` and `Cargo.lock`, wait for CI to pass on
 `master`, then push a matching `vX.Y.Z` tag. The tag builds and publishes the archives.
