@@ -41,14 +41,32 @@
 //! }
 //! ```
 
-use crate::string::{BString, StrBuf};
-use crate::util::{Global, StatusCode};
+use std::os::raw::{c_char, c_int};
+
+use crate::string::{cstr, from_cstr, getenv, memchr, strcasecmp, string_ncopy, string_ncopy_do, string_nformat, string_trim, to_cstring, BString, StrBuf};
+use crate::tig::{BUFSIZ, ICONV_NONE, SIZEOF_STR};
+use crate::util::{detach_mut, Global, StatusCode, SUCCESS};
+
+/// C `errno`.
+#[inline]
+fn errno() -> i32 {
+    unsafe { *libc::__errno_location() }
+}
+
+/// C `strcspn(s, reject)` on a byte slice (the end of the slice is the terminating NUL).
+#[inline]
+fn strcspn(s: &[u8], reject: &[u8]) -> usize {
+    s.iter().position(|c| reject.contains(c)).unwrap_or(s.len())
+}
 
 /*
  * Encoding conversion.
  */
 
 pub const ENCODING_UTF8: &str = "UTF-8";
+
+const ENCODING_SEP: &[u8] = b": encoding: ";
+const CHARSET_SEP: &[u8] = b"; charset=";
 
 /// `struct encoding`: an open iconv conversion *to* UTF-8.  Encodings are cached and never
 /// closed, so they are passed around as `&'static Encoding` (C: `struct encoding *`).
@@ -75,9 +93,119 @@ pub fn default_encoding() -> Option<&'static Encoding> {
     *DEFAULT_ENCODING.get()
 }
 
+/// `static struct encoding *encodings`: the cache of opened encodings.
+static ENCODINGS: Global<Option<&'static Encoding>> = Global::new(None);
+
 /// C `encoding_open(fromcode)`: cached; `None` for an empty or unknown encoding name.
 pub fn encoding_open(fromcode: &[u8]) -> Option<&'static Encoding> {
-    todo!("encoding_open")
+    let fromcode = cstr(fromcode);
+
+    if fromcode.is_empty() {
+        return None;
+    }
+
+    let mut encoding = *ENCODINGS.get();
+    while let Some(e) = encoding {
+        if strcasecmp(&e.fromcode, fromcode) == 0 {
+            return Some(e);
+        }
+        encoding = e.next;
+    }
+
+    let cfromcode = to_cstring(fromcode);
+    let cd = unsafe { libc::iconv_open(c"UTF-8".as_ptr(), cfromcode.as_ptr()) };
+    if cd == ICONV_NONE {
+        return None;
+    }
+
+    let encoding: &'static Encoding = Box::leak(Box::new(Encoding { next: *ENCODINGS.get(), cd, fromcode: fromcode.to_vec() }));
+    *ENCODINGS.get() = Some(encoding);
+
+    Some(encoding)
+}
+
+/// The C `for (;;) { ret = iconv(...); if (E2BIG) grow; else break; }` loop for one piece of
+/// input.  `out[..*outpos]` is the output so far.  Returns iconv's result and its `errno`;
+/// the unconverted rest stays in `*inbuf`/`*inlen`.
+unsafe fn iconv_grow(cd: libc::iconv_t, inbuf: &mut *mut c_char, inlen: &mut usize, out: &mut Vec<u8>, outpos: &mut usize) -> (usize, i32) {
+    loop {
+        let mut outbuf = out.as_mut_ptr().add(*outpos) as *mut c_char;
+        let mut outlen = out.len() - *outpos;
+        let room = outlen;
+        let ret = libc::iconv(cd, inbuf, inlen, &mut outbuf, &mut outlen);
+        let err = if ret == usize::MAX { errno() } else { 0 };
+
+        *outpos += room - outlen;
+        if ret == usize::MAX && err == libc::E2BIG {
+            let size = out.len() + BUFSIZ;
+            out.resize(size, 0);
+        } else {
+            return (ret, err);
+        }
+    }
+}
+
+/// C `encoding_convert_string(iconv_cd, buf)`.
+///
+/// C converts `buf->size + 1` bytes, i.e. the text plus its terminating NUL, in one `iconv`
+/// call.  The line slices here carry no terminator, so the text and the NUL are fed to iconv
+/// separately (zero copy); an incomplete multibyte sequence at the end of the text is
+/// converted together with the NUL, which gives the same result as the single C call.  The
+/// converted NUL is not part of the returned slice.
+fn encoding_convert_string(iconv_cd: libc::iconv_t, buf: &[u8]) -> Option<&'static mut [u8]> {
+    static OUT_BUFFER: Global<Vec<u8>> = Global::new(Vec::new());
+    const FAILED: usize = usize::MAX;
+    let out = OUT_BUFFER.get();
+    let mut outpos = 0;
+    let mut inbuf = buf.as_ptr() as *mut c_char;
+    let mut inlen = buf.len();
+    let (mut ret, mut err) = (0, 0);
+
+    if out.is_empty() {
+        out.resize(BUFSIZ * 2, 0);
+    }
+
+    unsafe {
+        if inlen > 0 {
+            (ret, err) = iconv_grow(iconv_cd, &mut inbuf, &mut inlen, out, &mut outpos);
+        }
+
+        if ret != FAILED {
+            let mut nul = [0u8; 1];
+            let mut nulbuf = nul.as_mut_ptr() as *mut c_char;
+            let mut nullen = 1;
+
+            (ret, _) = iconv_grow(iconv_cd, &mut nulbuf, &mut nullen, out, &mut outpos);
+        } else if err == libc::EINVAL {
+            /* Incomplete input at the end of the text: C sees it followed by the NUL. */
+            let mut stack = [0u8; 64];
+            let mut heap = Vec::new();
+            let rest = std::slice::from_raw_parts(inbuf as *const u8, inlen);
+            let tail: &mut [u8] = if rest.len() < stack.len() {
+                stack[..rest.len()].copy_from_slice(rest);
+                &mut stack[..rest.len() + 1]
+            } else {
+                heap.extend_from_slice(rest);
+                heap.push(0);
+                &mut heap[..]
+            };
+            let mut tailbuf = tail.as_mut_ptr() as *mut c_char;
+            let mut taillen = tail.len();
+
+            (ret, _) = iconv_grow(iconv_cd, &mut tailbuf, &mut taillen, out, &mut outpos);
+        }
+    }
+
+    if ret == FAILED {
+        return None;
+    }
+
+    /* C: buf->size = out_size - outlen, which counts the converted NUL. */
+    if outpos > 0 && out[outpos - 1] == 0 {
+        outpos -= 1;
+    }
+
+    Some(detach_mut(&mut out[..outpos]))
 }
 
 /// C `encoding_convert(encoding, &buf)`: convert `buf` to UTF-8.
@@ -91,19 +219,49 @@ pub fn encoding_open(fromcode: &[u8]) -> Option<&'static Encoding> {
 /// that could observe the difference is `io_memchr()` in `main_read()` with a commit
 /// encoding configured, where C then reads one byte past the converted data.)
 pub fn encoding_convert(encoding: &Encoding, buf: &[u8]) -> Option<&'static mut [u8]> {
-    todo!("encoding_convert")
+    encoding_convert_string(encoding.cd, buf)
 }
 
 /// C `encoding_iconv(iconv_out, string, length)`: convert `string` with an arbitrary iconv
 /// descriptor (used for output conversion, `opt_iconv_out`).  Returns the input unchanged on
 /// failure.  The result may point into the shared static conversion buffer.
 pub fn encoding_iconv<'a>(iconv_out: libc::iconv_t, string: &'a [u8]) -> &'a [u8] {
-    todo!("encoding_iconv")
+    /* C works on a strndup() copy, i.e. on the text before the first NUL. */
+    match encoding_convert_string(iconv_out, cstr(string)) {
+        Some(converted) => converted,
+        None => string,
+    }
 }
 
 /// C `get_path_encoding(path, default_encoding)` (runs `git check-attr` / `file --mime`).
 pub fn get_path_encoding(path: &[u8], default_encoding: Option<&'static Encoding>) -> Option<&'static Encoding> {
-    todo!("get_path_encoding")
+    let path = cstr(path);
+    let check_attr_argv = argv!["git", "check-attr", "encoding", "--", path];
+    let mut buf = BString::new();
+
+    /* <path>: encoding: <encoding> */
+
+    if path.is_empty() || !io_run_buf(&check_attr_argv, &mut buf, SIZEOF_STR, None, false) {
+        return default_encoding;
+    }
+    let mut encoding = match bstr::ByteSlice::find(&buf[..], ENCODING_SEP) {
+        Some(pos) => pos + ENCODING_SEP.len(),
+        None => return default_encoding,
+    };
+
+    if &buf[encoding..] == ENCODING_UTF8.as_bytes() || &buf[encoding..] == b"unspecified" || &buf[encoding..] == b"set" {
+        let file_argv = argv!["file", "--mime", "--", path];
+
+        if !io_run_buf(&file_argv, &mut buf, SIZEOF_STR, None, false) {
+            return default_encoding;
+        }
+        encoding = match bstr::ByteSlice::find(&buf[..], CHARSET_SEP) {
+            Some(pos) => pos + CHARSET_SEP.len(),
+            None => return default_encoding,
+        };
+    }
+
+    encoding_open(&buf[encoding..])
 }
 
 /*
@@ -113,14 +271,102 @@ pub fn get_path_encoding(path: &[u8], default_encoding: Option<&'static Encoding
 /// `_PATH_DEFPATH` of glibc's `<paths.h>`.
 pub const _PATH_DEFPATH: &str = "/usr/bin:/bin";
 
+/// `wordexp_t` of glibc's `<wordexp.h>`.
+#[repr(C)]
+struct wordexp_t {
+    we_wordc: usize,
+    we_wordv: *mut *mut c_char,
+    we_offs: usize,
+}
+
+/// Don't do command substitution.
+const WRDE_NOCMD: c_int = 1 << 2;
+
+extern "C" {
+    fn wordexp(words: *const c_char, pwordexp: *mut wordexp_t, flags: c_int) -> c_int;
+    fn wordfree(pwordexp: *mut wordexp_t);
+}
+
 /// C `path_expand(dst, dstlen, src)`: tilde expansion via `wordexp`.  `src` `None` -> false.
 pub fn path_expand(dst: &mut BString, dstlen: usize, src: Option<&[u8]>) -> bool {
-    todo!("path_expand")
+    let src = match src {
+        Some(src) => cstr(src),
+        None => return false,
+    };
+
+    if src.first() == Some(&b'~') {
+        /* constrain wordexp to tilde expansion only */
+        let ifs = getenv("IFS").unwrap_or(b" \t\n");
+        let mut metachars = BString::new();
+
+        string_format!(metachars, SIZEOF_STR, "%s%s", "/$|&;<>(){}`", ifs);
+        let metachar_pos = strcspn(src, &metachars);
+        if metachar_pos == src.len() || src[metachar_pos] == b'/' {
+            let leading = to_cstring(&src[..metachar_pos]);
+            let mut we_result = wordexp_t { we_wordc: 0, we_wordv: std::ptr::null_mut(), we_offs: 0 };
+
+            unsafe {
+                if wordexp(leading.as_ptr(), &mut we_result, WRDE_NOCMD) != 0 {
+                    return false;
+                }
+                let word = if we_result.we_wordv.is_null() { None } else { from_cstr(*we_result.we_wordv) };
+                string_nformat(dst, dstlen, None, &bformat!("%s%s", word, &src[metachar_pos..]));
+                wordfree(&mut we_result);
+            }
+            return true;
+        }
+    }
+
+    /* else */
+    string_ncopy_do(dst, dstlen, src);
+    true
 }
 
 /// C `path_search(dst, dstlen, query, colon_path, access_flags)`.
 pub fn path_search(dst: &mut BString, dstlen: usize, query: Option<&[u8]>, colon_path: Option<&[u8]>, access_flags: i32) -> bool {
-    todo!("path_search")
+    let mut _colon_path: &[u8] = _PATH_DEFPATH.as_bytes(); /* emulate execlp() */
+    let mut test = BString::new();
+    let mut elt = BString::new();
+
+    let query = match query {
+        Some(query) if !cstr(query).is_empty() => cstr(query),
+        _ => return false,
+    };
+
+    if query.contains(&b'/') {
+        if unsafe { libc::access(to_cstring(query).as_ptr(), access_flags) } != 0 {
+            return false;
+        }
+        string_ncopy_do(dst, dstlen, query);
+        return true;
+    }
+
+    if let Some(colon_path) = colon_path {
+        if !cstr(colon_path).is_empty() {
+            _colon_path = cstr(colon_path);
+        }
+    }
+
+    while !_colon_path.is_empty() {
+        let elt_len = strcspn(_colon_path, b":");
+        if elt_len > 0 {
+            string_ncopy(&mut elt, SIZEOF_STR, &_colon_path[..elt_len]);
+        } else {
+            string_ncopy(&mut elt, SIZEOF_STR, b".");
+        }
+
+        _colon_path = &_colon_path[elt_len..];
+        if !_colon_path.is_empty() {
+            _colon_path = &_colon_path[1..];
+        }
+
+        string_format!(test, SIZEOF_STR, "%s/%s", elt, query);
+        if unsafe { libc::access(to_cstring(&test).as_ptr(), access_flags) } == 0 {
+            string_ncopy_do(dst, dstlen, &test);
+            return true;
+        }
+    }
+    false
 }
 
 /*
@@ -152,6 +398,12 @@ pub enum IoType {
 }
 pub use IoType::*;
 
+/// Size of the first read buffer allocation.  C reads in `BUFSIZ` (8k) chunks; a full pipe
+/// holds 64k on Linux, so this drains it with one `read(2)`.  Only the number of system calls
+/// differs: records are still handed out one by one and nothing is read while complete
+/// records are buffered.
+const IO_BUFSIZE: usize = 8 * BUFSIZ;
+
 /// `struct io`.
 #[derive(Debug)]
 pub struct Io {
@@ -171,12 +423,17 @@ pub struct Io {
     pub eof: bool,
     /// Status exit code (C: `int status:8`).
     pub status: i8,
+    /// Not in C: the separator the unread bytes were last searched for and how many of them
+    /// (counted from `bufpos`) are known not to contain it, so that a record arriving in
+    /// several reads is not searched again from its start.
+    scan_sep: u8,
+    scanned: usize,
 }
 
 impl Io {
     /// The state after C `io_init()`: everything zero, `pipe == -1`.
     pub const fn new() -> Io {
-        Io { pipe: -1, pid: 0, error: 0, buf: Vec::new(), bufsize: 0, bufpos: 0, eof: false, status: 0 }
+        Io { pipe: -1, pid: 0, error: 0, buf: Vec::new(), bufsize: 0, bufpos: 0, eof: false, status: 0, scan_sep: 0, scanned: 0 }
     }
 }
 
@@ -190,24 +447,164 @@ impl Default for Io {
 /// `void *data`; capture state in the closure instead).
 pub type IoReadFn<'a> = &'a mut dyn FnMut(&[u8], &[u8]) -> StatusCode;
 
+/// C `io_init(io)`.  (The old read buffer, if any, is freed.)
+fn io_init(io: &mut Io) {
+    *io = Io::new();
+}
+
 /// C `io_open(io, fmt, ...)` with the name already formatted (see `io_open!`): open a file
 /// for reading, or dup stdin when `name` is empty.
 pub fn io_open(io: &mut Io, name: &[u8]) -> bool {
-    todo!("io_open")
+    io_init(io);
+
+    /* FORMAT_BUFFER(name, sizeof(name), ...) */
+    if name.len() >= SIZEOF_STR {
+        io.error = libc::ENAMETOOLONG;
+        return false;
+    }
+
+    let name = cstr(name);
+    io.pipe = unsafe {
+        if !name.is_empty() {
+            libc::open(to_cstring(name).as_ptr(), libc::O_RDONLY)
+        } else {
+            libc::dup(libc::STDIN_FILENO)
+        }
+    };
+    if io.pipe == -1 {
+        io.error = errno();
+    }
+    io.pipe != -1
 }
 
 /// C `io_from_string(io, str)`: an io at EOF whose buffer holds `str`.
 pub fn io_from_string(io: &mut Io, str: &[u8]) -> bool {
-    todo!("io_from_string")
+    let str = cstr(str);
+    let len = str.len();
+
+    io_init(io);
+
+    /* One spare byte for the NUL that C's strcpy() writes. */
+    io.buf.reserve_exact(len + 1);
+    io.buf.extend_from_slice(str);
+    io.buf.push(0);
+
+    io.bufsize = len;
+    io.bufpos = 0;
+    io.eof = true;
+
+    true
 }
 
 pub fn io_kill(io: &mut Io) -> bool {
-    todo!("io_kill")
+    io.pid == 0 || unsafe { libc::kill(io.pid, libc::SIGKILL) } != -1
 }
 
 /// C `io_done(io)`: close, free the buffer, reap the child; true if it exited with 0.
 pub fn io_done(io: &mut Io) -> bool {
-    todo!("io_done")
+    let pid = io.pid;
+
+    if io.pipe != -1 {
+        unsafe { libc::close(io.pipe) };
+    }
+    io_init(io);
+
+    while pid > 0 {
+        let mut status: c_int = 0;
+        let waiting = unsafe { libc::waitpid(pid, &mut status, 0) };
+
+        if waiting < 0 {
+            if errno() == libc::EINTR {
+                continue;
+            }
+            io.error = errno();
+            return false;
+        }
+
+        io.status = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) as i8 } else { 0 };
+
+        return waiting == pid && !libc::WIFSIGNALED(status) && io.status == 0;
+    }
+
+    true
+}
+
+/// The `$TIG_TRACE` file name of C `open_trace()` (`static const char *trace_file`), looked
+/// up once; `None` when tracing is off (unset or empty).
+fn trace_file() -> Option<&'static std::ffi::CStr> {
+    static TRACE_FILE: Global<Option<Option<std::ffi::CString>>> = Global::new(None);
+
+    TRACE_FILE
+        .get()
+        .get_or_insert_with(|| match getenv("TIG_TRACE") {
+            Some(trace_file) if !trace_file.is_empty() => Some(to_cstring(trace_file)),
+            _ => None,
+        })
+        .as_deref()
+}
+
+/// C `open_trace(devnull, argv)`, the part that runs in the forked child: append the command
+/// line (`trace_line`, every argument followed by a blank, then a newline — assembled by
+/// the parent before forking) to the trace file and return its fd, which becomes the
+/// child's stderr.  Only async-signal-safe calls.
+unsafe fn open_trace(devnull: c_int, trace: Option<(&std::ffi::CStr, &[u8])>) -> c_int {
+    if let Some((trace_file, trace_line)) = trace {
+        let fd = libc::open(trace_file.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_APPEND, 0o666 as libc::c_uint);
+        let mut written = 0;
+
+        libc::flock(fd, libc::LOCK_EX);
+        while written < trace_line.len() {
+            let size = libc::write(fd, trace_line.as_ptr().add(written) as *const libc::c_void, trace_line.len() - written);
+
+            if size == -1 {
+                break;
+            }
+            written += size as usize;
+        }
+        if written < trace_line.len() {
+            libc::flock(fd, libc::LOCK_UN);
+            libc::close(fd);
+            return devnull;
+        }
+
+        libc::flock(fd, libc::LOCK_UN);
+        return fd;
+    }
+
+    devnull
+}
+
+/// C `io_trace(fmt, ...)` with the text already formatted (see `io_trace!`): append to the
+/// `$TIG_TRACE` file; false when tracing is off.
+pub fn io_trace(msg: &[u8]) -> bool {
+    /* C: static FILE *trace_out, intentionally leaked; fopen(trace_file, "a"). */
+    static TRACE_OUT: Global<c_int> = Global::new(-1);
+    let trace_out = TRACE_OUT.get();
+
+    if *trace_out == -1 {
+        if let Some(trace_file) = getenv("TIG_TRACE") {
+            *trace_out = unsafe { libc::open(to_cstring(trace_file).as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND, 0o666 as libc::c_uint) };
+        }
+        if *trace_out == -1 {
+            return false;
+        }
+    }
+
+    /* vfprintf() + fflush() */
+    let mut written = 0;
+    while written < msg.len() {
+        let size = unsafe { libc::write(*trace_out, msg.as_ptr().add(written) as *const libc::c_void, msg.len() - written) };
+
+        if size < 0 {
+            if errno() == libc::EINTR {
+                continue;
+            }
+            return false;
+        }
+        written += size as usize;
+    }
+
+    true
 }
 
 /// C `io_exec(io, type, dir, env, argv, custom)`.
@@ -217,23 +614,173 @@ pub fn io_done(io: &mut Io) -> bool {
 /// * `env`: extra `NAME=value` strings for the child (`&[]` = C `NULL`).
 /// * `custom`: `IO_RD_*` flags for `IO_RD`, an fd for `IO_RP`/`IO_AP`/`IO_FG` (-1 = none).
 pub fn io_exec<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, env: &[BString], argv: &[S], custom: i32) -> bool {
-    todo!("io_exec")
+    let mut pipefds: [c_int; 2] = [-1, -1];
+    let read_from_stdin = type_ == IO_RD && (custom & IO_RD_FORWARD_STDIN) != 0;
+    let read_with_stderr = type_ == IO_RD && (custom & IO_RD_WITH_STDERR) != 0;
+    let dir = dir.map(cstr);
+
+    io_init(io);
+
+    if let (Some(dir), Some(arg0)) = (dir, argv.first()) {
+        if dir == cstr(arg0.as_ref()) {
+            return io_open!(io, "%s%s", dir, argv.get(1).map(|arg| arg.as_ref()));
+        }
+    }
+
+    /*
+     * Everything the child needs is prepared before forking, so that the child only makes
+     * system calls: the NUL-terminated argument vector, the directory, the environment
+     * strings and the trace line.
+     */
+    let mut arg_data: Vec<u8> = Vec::with_capacity(argv.iter().map(|arg| arg.as_ref().len() + 1).sum());
+    let mut arg_ptrs: Vec<*const c_char> = Vec::with_capacity(argv.len() + 1);
+    for arg in argv {
+        arg_data.extend_from_slice(cstr(arg.as_ref()));
+        arg_data.push(0);
+    }
+    {
+        let mut pos = 0;
+        for arg in argv {
+            arg_ptrs.push(unsafe { arg_data.as_ptr().add(pos) } as *const c_char);
+            pos += cstr(arg.as_ref()).len() + 1;
+        }
+        arg_ptrs.push(std::ptr::null());
+    }
+    let cdir = match dir {
+        Some(dir) if !dir.is_empty() => Some(to_cstring(dir)),
+        _ => None,
+    };
+    let cenv: Vec<std::ffi::CString> = env.iter().filter(|var| !cstr(var).is_empty()).map(|var| to_cstring(var)).collect();
+    let trace_line = if type_ != IO_FG && trace_file().is_some() {
+        let mut line: Vec<u8> = Vec::with_capacity(arg_data.len() + 1);
+        for arg in argv {
+            line.extend_from_slice(cstr(arg.as_ref()));
+            line.push(b' ');
+        }
+        line.push(b'\n');
+        line
+    } else {
+        Vec::new()
+    };
+    let trace = trace_file().map(|trace_file| (trace_file, &trace_line[..]));
+
+    if (type_ == IO_RD || type_ == IO_RP || type_ == IO_WR) && unsafe { libc::pipe(pipefds.as_mut_ptr()) } < 0 {
+        io.error = errno();
+        return false;
+    } else if type_ == IO_AP {
+        pipefds[1] = custom;
+    }
+
+    let parent_end = (type_ == IO_WR) as usize;
+    let child_end = (type_ != IO_WR) as usize;
+
+    io.pid = unsafe { libc::fork() };
+    if io.pid != 0 {
+        if io.pid == -1 {
+            io.error = errno();
+        }
+        if pipefds[child_end] != -1 {
+            unsafe { libc::close(pipefds[child_end]) };
+        }
+        if io.pid != -1 {
+            io.pipe = pipefds[parent_end];
+            return true;
+        }
+    } else {
+        unsafe {
+            if type_ != IO_FG {
+                let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+                let mut readfd = if type_ == IO_WR {
+                    pipefds[0]
+                } else if type_ == IO_RP {
+                    custom
+                } else {
+                    devnull
+                };
+                let writefd = if type_ == IO_RD || type_ == IO_RP || type_ == IO_AP { pipefds[1] } else { devnull };
+                let errorfd = open_trace(devnull, trace);
+
+                /* Inject stdin given on the command line. */
+                if read_from_stdin {
+                    readfd = libc::dup(libc::STDIN_FILENO);
+                }
+
+                libc::dup2(readfd, libc::STDIN_FILENO);
+                libc::dup2(writefd, libc::STDOUT_FILENO);
+                if read_with_stderr {
+                    libc::dup2(writefd, libc::STDERR_FILENO);
+                } else {
+                    libc::dup2(errorfd, libc::STDERR_FILENO);
+                }
+
+                if devnull != errorfd {
+                    libc::close(errorfd);
+                }
+                libc::close(devnull);
+                if pipefds[0] != -1 {
+                    libc::close(pipefds[0]);
+                }
+                if pipefds[1] != -1 {
+                    libc::close(pipefds[1]);
+                }
+            } else if custom != -1 {
+                libc::dup2(custom, libc::STDIN_FILENO);
+                libc::close(custom);
+            }
+
+            if let Some(cdir) = &cdir {
+                if libc::chdir(cdir.as_ptr()) == -1 {
+                    libc::_exit(errno());
+                }
+            }
+
+            for var in &cenv {
+                libc::putenv(var.as_ptr() as *mut c_char);
+            }
+
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+
+            if arg_ptrs[0].is_null() {
+                /* No command at all: C would crash inside execvp(NULL). */
+                *libc::__errno_location() = libc::EFAULT;
+            } else {
+                libc::execvp(arg_ptrs[0], arg_ptrs.as_ptr());
+            }
+
+            libc::close(libc::STDOUT_FILENO);
+            libc::_exit(errno());
+        }
+    }
+
+    if pipefds[parent_end] != -1 {
+        unsafe { libc::close(pipefds[parent_end]) };
+    }
+    false
 }
 
 pub fn io_run<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, env: &[BString], argv: &[S]) -> bool {
     io_exec(io, type_, dir, env, argv, 0)
 }
 
+/// C `io_complete(type, argv, dir, fd)`.
+fn io_complete<S: AsRef<[u8]>>(type_: IoType, argv: &[S], dir: Option<&[u8]>, fd: i32) -> bool {
+    let mut io = Io::new();
+
+    io_exec(&mut io, type_, dir, &[], argv, fd) && io_done(&mut io)
+}
+
 pub fn io_run_bg<S: AsRef<[u8]>>(argv: &[S], dir: Option<&[u8]>) -> bool {
-    todo!("io_run_bg")
+    io_complete(IO_BG, argv, dir, -1)
 }
 
 pub fn io_run_fg<S: AsRef<[u8]>>(argv: &[S], dir: Option<&[u8]>, fd: i32) -> bool {
-    todo!("io_run_fg")
+    io_complete(IO_FG, argv, dir, fd)
 }
 
 pub fn io_run_append<S: AsRef<[u8]>>(argv: &[S], fd: i32) -> bool {
-    todo!("io_run_append")
+    io_complete(IO_AP, argv, None, fd)
 }
 
 #[inline]
@@ -252,57 +799,252 @@ pub fn io_strerror(io: &Io) -> BString {
 }
 
 pub fn io_can_read(io: &Io, can_block: bool) -> bool {
-    todo!("io_can_read")
+    if io.pipe < 0 || io.pipe as usize >= libc::FD_SETSIZE {
+        /* Outside of what an fd_set can hold (undefined behaviour in C): same question,
+         * asked with ppoll(). */
+        let mut fds = libc::pollfd { fd: io.pipe, events: libc::POLLIN, revents: 0 };
+        let ts = libc::timespec { tv_sec: 0, tv_nsec: 500 * 1000 };
+
+        return unsafe { libc::ppoll(&mut fds, 1, if can_block { std::ptr::null() } else { &ts }, std::ptr::null()) } > 0;
+    }
+
+    unsafe {
+        let mut tv = libc::timeval { tv_sec: 0, tv_usec: 500 };
+        let mut fds: libc::fd_set = std::mem::zeroed();
+
+        libc::FD_ZERO(&mut fds);
+        libc::FD_SET(io.pipe, &mut fds);
+
+        libc::select(io.pipe + 1, &mut fds, std::ptr::null_mut(), std::ptr::null_mut(), if can_block { std::ptr::null_mut() } else { &mut tv }) > 0
+    }
+}
+
+/// C `io_read()` on a raw destination, so that [`io_get_line`] can read straight into the
+/// io's own buffer.
+unsafe fn io_read_raw(io: &mut Io, buf: *mut u8, bufsize: usize) -> isize {
+    loop {
+        let readsize = libc::read(io.pipe, buf as *mut libc::c_void, bufsize);
+
+        if readsize < 0 && (errno() == libc::EAGAIN || errno() == libc::EINTR) {
+            continue;
+        } else if readsize == -1 {
+            io.error = errno();
+        } else if readsize == 0 {
+            io.eof = true;
+        }
+        return readsize;
+    }
 }
 
 /// C `io_read(io, buf, bufsize)`: one `read(2)` (retrying on EINTR/EAGAIN); sets
 /// `io.eof`/`io.error`.
 pub fn io_read(io: &mut Io, buf: &mut [u8]) -> isize {
-    todo!("io_read")
+    unsafe { io_read_raw(io, buf.as_mut_ptr(), buf.len()) }
+}
+
+/// C `if (lineno) (*lineno)++;`.
+///
+/// The counter is updated in place, right away and through a raw pointer, because the C
+/// `read_property` callbacks read it through their `data` pointer while the load is running
+/// (`config->lineno` in options.c).
+#[inline]
+fn io_count_line(lineno: *mut usize) {
+    if !lineno.is_null() {
+        unsafe { lineno.write_volatile(lineno.read_volatile() + 1) };
+    }
+}
+
+/// C `io_get_line(io, buf, c, lineno, can_read, eol_char)`.  Returns the record as
+/// `(start, end)` offsets into `io.buf` (C: `buf->data`, `buf->data + buf->size`).
+fn io_get_line(io: &mut Io, c: u8, lineno: *mut usize, can_read: bool, eol_char: u8) -> Option<(usize, usize)> {
+    if io.scan_sep != c {
+        io.scan_sep = c;
+        io.scanned = 0;
+    }
+
+    loop {
+        if io.bufsize > 0 {
+            let start = io.bufpos;
+            let end = start + io.bufsize;
+            let mut eol = memchr(&io.buf[start + io.scanned..end], c).map(|pos| start + io.scanned + pos);
+
+            if eol_char != 0 {
+                while let Some(pos) = eol {
+                    if !(start < pos && io.buf[pos - 1] == eol_char) {
+                        break;
+                    }
+                    io_count_line(lineno);
+                    io.buf[pos - 1] = b' ';
+                    io.buf[pos] = b' ';
+                    /* C searches again from bufpos; `pos` was the first match. */
+                    eol = memchr(&io.buf[pos + 1..end], c).map(|next| pos + 1 + next);
+                }
+            }
+            if let Some(eol) = eol {
+                io.buf[eol] = 0;
+                io.bufpos = eol + 1;
+                io.bufsize -= io.bufpos - start;
+                io.scanned = 0;
+                io_count_line(lineno);
+                return Some((start, eol));
+            }
+            io.scanned = io.bufsize;
+        }
+
+        if io_eof(io) {
+            if io.bufsize > 0 {
+                let start = io.bufpos;
+                let end = start + io.bufsize;
+
+                if end < io.buf.len() {
+                    io.buf[end] = 0;
+                }
+                io.bufpos = end;
+                io.bufsize = 0;
+                io.scanned = 0;
+                io_count_line(lineno);
+                return Some((start, end));
+            }
+            return None;
+        }
+
+        if !can_read {
+            return None;
+        }
+
+        if io.bufsize > 0 && io.bufpos > 0 {
+            io.buf.copy_within(io.bufpos..io.bufpos + io.bufsize, 0);
+        }
+
+        if io.buf.len() == io.bufsize {
+            /* C grows by BUFSIZ; grow geometrically so that huge records stay linear. */
+            let bufalloc = if io.buf.is_empty() { IO_BUFSIZE } else { io.buf.len() * 2 };
+            io.buf.resize(bufalloc, 0);
+        }
+
+        io.bufpos = 0;
+        let readsize = unsafe {
+            let room = io.buf.len() - io.bufsize;
+            let dst = io.buf.as_mut_ptr().add(io.bufsize);
+            io_read_raw(io, dst, room)
+        };
+        if io_error(io) != 0 {
+            return None;
+        }
+        io.bufsize += readsize as usize;
+    }
 }
 
 /// C `io_get(io, &buf, c, can_read)`: the next `c`-terminated record, see the module docs.
 /// `None` when no complete record is buffered and (`!can_read` or EOF/error).
+#[inline]
 pub fn io_get(io: &mut Io, c: u8, can_read: bool) -> Option<&mut [u8]> {
-    todo!("io_get")
+    let (start, end) = io_get_line(io, c, std::ptr::null_mut(), can_read, 0)?;
+
+    Some(&mut io.buf[start..end])
 }
 
 pub fn io_write(io: &mut Io, buf: &[u8]) -> bool {
-    todo!("io_write")
+    let mut written = 0;
+
+    while io_error(io) == 0 && written < buf.len() {
+        let size = unsafe { libc::write(io.pipe, buf.as_ptr().add(written) as *const libc::c_void, buf.len() - written) };
+
+        if size < 0 && (errno() == libc::EAGAIN || errno() == libc::EINTR) {
+            continue;
+        } else if size == -1 {
+            io.error = errno();
+        } else {
+            written += size as usize;
+        }
+    }
+
+    written == buf.len()
 }
 
 /// C `io_printf(io, fmt, ...)` with the text already formatted (see `io_printf!`).
 /// Fails with `ENAMETOOLONG` when the text does not fit `SIZEOF_STR`, like C.
 pub fn io_printf(io: &mut Io, msg: &[u8]) -> bool {
-    todo!("io_printf")
+    /* FORMAT_BUFFER(buf, sizeof(buf), ...) */
+    if msg.len() >= SIZEOF_STR {
+        io.error = libc::ENAMETOOLONG;
+        return false;
+    }
+
+    io_write(io, msg)
 }
 
 /// C `io_read_buf(io, buf, bufsize, allow_empty)`: read the first line, trimmed, into `buf`
 /// (limited to `bufsize - 1` bytes), then `io_done`.  `buf` is left untouched when there is
 /// no line.
 pub fn io_read_buf<D: StrBuf + ?Sized>(io: &mut Io, buf: &mut D, bufsize: usize, allow_empty: bool) -> bool {
-    todo!("io_read_buf")
+    let mut has_result = false;
+
+    if let Some(result) = io_get(io, b'\n', true) {
+        string_ncopy_do(buf, bufsize, string_trim(result));
+        has_result = true;
+    }
+
+    io_done(io) && (has_result || allow_empty)
 }
 
 /// C `io_run_buf(argv, buf, bufsize, dir, allow_empty)`.
 pub fn io_run_buf<S: AsRef<[u8]>, D: StrBuf + ?Sized>(argv: &[S], buf: &mut D, bufsize: usize, dir: Option<&[u8]>, allow_empty: bool) -> bool {
-    todo!("io_run_buf")
+    let mut io = Io::new();
+
+    io_run(&mut io, IO_RD, dir, &[], argv) && io_read_buf(&mut io, buf, bufsize, allow_empty)
+}
+
+/// C `io_load_file(io, separators, lineno, read_property, data)`.
+fn io_load_file(io: &mut Io, separators: &[u8], lineno: *mut usize, read_property: IoReadFn<'_>) -> StatusCode {
+    let mut state = SUCCESS;
+
+    while state == SUCCESS {
+        let (start, end) = match io_get_line(io, b'\n', lineno, true, b'\\') {
+            Some(line) => line,
+            None => break,
+        };
+        let name = string_trim(&io.buf[start..end]);
+        let namelen = strcspn(name, separators);
+        let value: &[u8] = if namelen < name.len() { string_trim(&name[namelen + 1..]) } else { b"" };
+
+        state = read_property(&name[..namelen], value);
+    }
+
+    if state == SUCCESS && io_error(io) != 0 {
+        state = error!("%s", io_strerror(io));
+    }
+    io_done(io);
+
+    state
+}
+
+/// C `io_load_span(io, separators, &lineno, read_property, data)`: like [`io_load`], with
+/// `lineno` counting the physical lines read so far.  (Both join backslash-newline
+/// continuation lines, as in C.)
+///
+/// `*lineno` is up to date whenever `read_property` runs.  C callbacks read it through their
+/// `data` pointer (`config->lineno` for the `file:line:` prefix of option errors); a Rust
+/// closure cannot borrow it while it is lent to this function, so read it through a raw
+/// pointer taken before the call (`let lineno_ptr: *mut usize = &mut lineno;` ...
+/// `io_load_span(io, sep, unsafe { &mut *lineno_ptr }, &mut |name, value| { let lineno =
+/// unsafe { lineno_ptr.read_volatile() }; ... })`).  The counter is written through
+/// immediately (volatile), so such a read sees the current value.
+pub fn io_load_span(io: &mut Io, separators: &[u8], lineno: &mut usize, read_property: IoReadFn<'_>) -> StatusCode {
+    io_load_file(io, separators, lineno, read_property)
 }
 
 /// C `io_load(io, separators, read_property, data)`: `name<sep>value` lines.
 pub fn io_load(io: &mut Io, separators: &[u8], read_property: IoReadFn<'_>) -> StatusCode {
-    todo!("io_load")
-}
-
-/// C `io_load_span(io, separators, &lineno, read_property, data)`: like [`io_load`] with
-/// backslash-newline continuation; `lineno` counts physical lines.
-pub fn io_load_span(io: &mut Io, separators: &[u8], lineno: &mut usize, read_property: IoReadFn<'_>) -> StatusCode {
-    todo!("io_load_span")
+    io_load_file(io, separators, std::ptr::null_mut(), read_property)
 }
 
 /// C `io_run_load(io, argv, separators, read_property, data)`.
 pub fn io_run_load<S: AsRef<[u8]>>(io: &mut Io, argv: &[S], separators: &[u8], read_property: IoReadFn<'_>) -> StatusCode {
-    todo!("io_run_load")
+    if !io_run(io, IO_RD, None, &[], argv) {
+        return error!("Failed to open IO");
+    }
+    io_load(io, separators, read_property)
 }
 
 /// C `io_memchr(buf, data, c)`: position just after the next `c` at or after offset `data`
@@ -319,17 +1061,13 @@ pub fn io_memchr(buf: &[u8], data: Option<usize>, c: u8) -> Option<usize> {
 
 /// C `get_temp_dir()`: `$TMPDIR`, `$TEMP`, `$TMP` or `/tmp` (cached).
 pub fn get_temp_dir() -> &'static [u8] {
-    todo!("get_temp_dir")
+    static TMP: Global<Option<&'static [u8]>> = Global::new(None);
+
+    *TMP.get().get_or_insert_with(|| getenv("TMPDIR").or_else(|| getenv("TEMP")).or_else(|| getenv("TMP")).unwrap_or(b"/tmp"))
 }
 
 /// C `io_fprintf(file, fmt, ...)` with the text already formatted (see `io_fprintf!`):
 /// true when everything was written.
 pub fn io_fprintf(file: &mut dyn std::io::Write, msg: &[u8]) -> bool {
     file.write_all(msg).is_ok()
-}
-
-/// C `io_trace(fmt, ...)` with the text already formatted (see `io_trace!`): append to the
-/// `$TIG_TRACE` file; false when tracing is off.
-pub fn io_trace(msg: &[u8]) -> bool {
-    todo!("io_trace")
 }

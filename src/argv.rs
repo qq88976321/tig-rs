@@ -22,7 +22,12 @@
 
 use std::ops::{Deref, DerefMut};
 
-use crate::string::{BString, Rev};
+use crate::options::{opt, opt_cmdline_args};
+use crate::prompt::read_prompt;
+use crate::repo::repo;
+use crate::string::{cstr, isspace, memchr, prefixcmp, string_ncopy, string_nformat, BString, Rev};
+use crate::tig::{SIZEOF_MED_STR, SIZEOF_STR};
+use crate::types::string_enum_compare;
 use crate::util::Global;
 
 pub const SIZEOF_ARG: usize = 32; /* Default argument array size. */
@@ -158,33 +163,203 @@ impl<'a> IntoArg<'a> for &'a bstr::BStr {
     }
 }
 
-/// C `argv_to_string(argv, buf, buflen, sep)`: join into `buf` (overwritten), limited to what
-/// a `buflen` byte C array holds.
+/// C `concat_argv(argv, buf, buflen, sep, quoted)`.
+///
+/// Like C, every piece goes through `string_nformat()`: a piece that does not fit is cut off
+/// *without* advancing the write position (the next piece overwrites it) and without an
+/// error; `buf` is not touched at all when `argv` is empty.
+fn concat_argv<S: AsRef<[u8]>>(argv: &[S], buf: &mut BString, buflen: usize, sep: &[u8], quoted: bool) -> bool {
+    let mut bufpos = 0;
+    let mut piece = BString::new();
+
+    for (argc, arg) in argv.iter().enumerate() {
+        let arg_sep: &[u8] = if argc > 0 { sep } else { b"" };
+        let mut arg = cstr(arg.as_ref());
+
+        if quoted && arg.iter().any(|&c| c == b' ' || c == b'\t' || c == b'"') {
+            piece.clear();
+            piece.extend_from_slice(cstr(arg_sep));
+            piece.push(b'"');
+            if !string_nformat(buf, buflen, Some(&mut bufpos), &piece) {
+                return false;
+            }
+
+            while !arg.is_empty() {
+                let pos = memchr(arg, b'"').unwrap_or(arg.len());
+                let qesc: &[u8] = if pos < arg.len() { b"\\\"" } else { b"" };
+
+                piece.clear();
+                piece.extend_from_slice(&arg[..pos]);
+                piece.extend_from_slice(qesc);
+                if !string_nformat(buf, buflen, Some(&mut bufpos), &piece) {
+                    return false;
+                }
+                if pos == arg.len() {
+                    break;
+                } else {
+                    arg = &arg[pos + 1..];
+                }
+            }
+
+            if !string_nformat(buf, buflen, Some(&mut bufpos), b"\"") {
+                return false;
+            }
+
+            continue;
+        }
+
+        piece.clear();
+        piece.extend_from_slice(cstr(arg_sep));
+        piece.extend_from_slice(arg);
+        if !string_nformat(buf, buflen, Some(&mut bufpos), &piece) {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// C `argv_to_string(argv, buf, buflen, sep)`: join into `buf`, limited to what a `buflen`
+/// byte C array holds.  NB (as in C): `buf` is left untouched when `argv` is empty, and an
+/// argument that does not fit is cut off silently (see [`concat_argv`]).
 pub fn argv_to_string<S: AsRef<[u8]>>(argv: &[S], buf: &mut BString, buflen: usize, sep: &[u8]) -> bool {
-    todo!("argv_to_string")
+    concat_argv(argv, buf, buflen, sep, false)
 }
 
 /// C `argv_to_string_alloc(argv, sep)`.  NB: C sizes the buffer for the arguments only, so
-/// this returns `None` whenever a non-empty separator makes the result longer than that.
+/// with a non-empty separator the result is cut short (silently, like [`argv_to_string`]).
 pub fn argv_to_string_alloc<S: AsRef<[u8]>>(argv: &[S], sep: &[u8]) -> Option<BString> {
-    todo!("argv_to_string_alloc")
+    let size: usize = argv.iter().map(|arg| cstr(arg.as_ref()).len()).sum();
+    let mut buf = BString::with_capacity(size);
+
+    if argv_to_string(argv, &mut buf, size + 1, sep) {
+        return Some(buf);
+    }
+    None
 }
 
 /// C `argv_to_string_quoted(argv, buf, buflen, sep)`.
 pub fn argv_to_string_quoted<S: AsRef<[u8]>>(argv: &[S], buf: &mut BString, buflen: usize, sep: &[u8]) -> bool {
-    todo!("argv_to_string_quoted")
+    concat_argv(argv, buf, buflen, sep, true)
+}
+
+/// C `parse_arg(&cmd, remove_quotes)`.  `buf` is the NUL-terminated command being split in
+/// place, `*cmd` the offset of the unparsed rest.  Returns the argument as `(start, end)`
+/// offsets into `buf`; `None` for an unterminated quote when removing quotes.
+fn parse_arg(buf: &mut [u8], cmd: &mut usize, remove_quotes: bool) -> Option<(usize, usize)> {
+    let mut quote = 0u8;
+    let mut arg = *cmd;
+    let mut next = arg;
+    let mut pos = arg;
+
+    while buf[pos] != 0 {
+        let c = buf[pos];
+
+        if c == b'"' || c == b'\'' {
+            if quote == c {
+                quote = 0;
+                if remove_quotes {
+                    if pos == arg {
+                        arg += 1;
+                        next += 1;
+                    }
+                    pos += 1;
+                    continue;
+                }
+            } else if quote == 0 {
+                quote = c;
+                if remove_quotes {
+                    if pos == arg {
+                        arg += 1;
+                        next += 1;
+                    }
+                    pos += 1;
+                    continue;
+                }
+            }
+        } else if quote != 0 && c == b'\\' {
+            if remove_quotes {
+                if pos == arg {
+                    arg += 1;
+                    next += 1;
+                }
+            } else {
+                buf[next] = buf[pos];
+                next += 1;
+            }
+            pos += 1;
+            if buf[pos] == 0 {
+                break;
+            }
+        }
+
+        if quote == 0 && isspace(c) {
+            break;
+        }
+
+        buf[next] = buf[pos];
+        next += 1;
+        pos += 1;
+    }
+
+    if buf[pos] != 0 {
+        *cmd = pos + 1;
+    } else {
+        *cmd = pos;
+    }
+    buf[next] = 0;
+    if !remove_quotes || quote == 0 {
+        Some((arg, next))
+    } else {
+        None
+    }
+}
+
+/// C `split_argv_string(argv, &argc, cmd, remove_quotes)`.
+fn split_argv_string(argv: &mut Argv, cmd: &[u8], remove_quotes: bool) -> bool {
+    /* C splits the caller's buffer in place; work on a NUL-terminated copy. */
+    let mut buf: Vec<u8> = Vec::with_capacity(cmd.len() + 1);
+    buf.extend_from_slice(cstr(cmd));
+    buf.push(0);
+    /* Offset of the terminating NUL of the unparsed rest. */
+    let mut end = buf.len() - 1;
+    let mut cmd = 0;
+    let argv = argv.vec();
+
+    while buf[cmd] != 0 && argv.len() < SIZEOF_ARG {
+        let (arg, next) = match parse_arg(&mut buf, &mut cmd, remove_quotes) {
+            Some(arg) => arg,
+            None => break,
+        };
+
+        argv.push(buf[arg..next].to_vec());
+
+        /* cmd = string_trim(cmd); */
+        while isspace(buf[cmd]) {
+            cmd += 1;
+        }
+        if cmd < end {
+            while end - 1 > cmd && isspace(buf[end - 1]) {
+                end -= 1;
+                buf[end] = 0;
+            }
+        }
+    }
+
+    argv.len() < SIZEOF_ARG
 }
 
 /// C `argv_from_string_no_quotes(argv, &argc, cmd)`: split `cmd` on blanks, honouring and
-/// removing quotes, *appending* to `argv` (C `argc` is `argv.len()`).  Returns false when the
-/// `SIZEOF_ARG` limit is hit.  C splits `cmd` in place; here the pieces are copied.
+/// removing quotes, *appending* to `argv` (C `argc` is `argv.len()`; the array is non-NULL
+/// afterwards).  Returns false when the `SIZEOF_ARG` limit is hit.  C splits `cmd` in place;
+/// here the pieces are copied.
 pub fn argv_from_string_no_quotes(argv: &mut Argv, cmd: &[u8]) -> bool {
-    todo!("argv_from_string_no_quotes")
+    split_argv_string(argv, cmd, true)
 }
 
 /// C `argv_from_string(argv, &argc, cmd)`: like above but quotes are kept in the arguments.
 pub fn argv_from_string(argv: &mut Argv, cmd: &[u8]) -> bool {
-    todo!("argv_from_string")
+    split_argv_string(argv, cmd, false)
 }
 
 /// C `argv_free(argv)`: drop all elements.  A `NULL` array stays `NULL`, anything else becomes
@@ -328,16 +503,396 @@ pub const argv_flag_rev_filter: i32 = 1 << 2;
 #[allow(non_upper_case_globals)]
 pub const argv_flag_preserve_empty: i32 = 1 << 3;
 
+/*
+ * Argument formatting.
+ */
+
+/// `struct format_var`'s `value_ref`: which variable a `%(name)` refers to.  The value is
+/// fetched when the variable is expanded (C reads through the pointer at that time).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormatValue {
+    /// Index into `ARGV_ENV_INFO`.
+    Env(usize),
+    /// Index into `REPO_INFO`.
+    Repo(usize),
+}
+
+/// `struct format_var`.
+struct FormatVar {
+    /// `"%(name)"`; `namelen` is its length.
+    name: &'static str,
+    value_ref: FormatValue,
+    value_if_empty: &'static str,
+}
+
+macro_rules! format_var {
+    ($index:expr, $name:literal, $ifempty:literal) => {
+        FormatVar { name: concat!("%(", $name, ")"), value_ref: FormatValue::Env($index), value_if_empty: $ifempty }
+    };
+}
+
+macro_rules! format_repo_var {
+    ($index:expr, $name:literal) => {
+        FormatVar { name: concat!("%(repo:", $name, ")"), value_ref: FormatValue::Repo($index), value_if_empty: "" }
+    };
+}
+
+/// `struct format_var vars[]` of C `argv_format()`: `ARGV_ENV_INFO` then `REPO_INFO`.
+static FORMAT_VARS: [FormatVar; 26] = [
+    format_var!(0, "commit", ""),
+    format_var!(1, "blob", ""),
+    format_var!(2, "branch", ""),
+    format_var!(3, "directory", "."),
+    format_var!(4, "file", ""),
+    format_var!(5, "file_old", ""),
+    format_var!(6, "head", ""),
+    format_var!(7, "lineno", ""),
+    format_var!(8, "lineno_old", ""),
+    format_var!(9, "ref", "HEAD"),
+    format_var!(10, "remote", "origin"),
+    format_var!(11, "stash", ""),
+    format_var!(12, "status", ""),
+    format_var!(13, "tag", ""),
+    format_var!(14, "text", ""),
+    format_var!(15, "refname", ""),
+    format_repo_var!(0, "head"),
+    format_repo_var!(1, "head_id"),
+    format_repo_var!(2, "remote"),
+    format_repo_var!(3, "upstream"),
+    format_repo_var!(4, "cdup"),
+    format_repo_var!(5, "prefix"),
+    format_repo_var!(6, "git_dir"),
+    format_repo_var!(7, "worktree"),
+    format_repo_var!(8, "exec_dir"),
+    format_repo_var!(9, "is_inside_work_tree"),
+];
+
+/// Index of `file` in `ARGV_ENV_INFO` (C: `vars[i].value_ref == &argv_env.file`).
+const FORMAT_VAR_FILE: FormatValue = FormatValue::Env(4);
+
+/// `struct format_context`.
+struct FormatContext {
+    /// C `struct argv_env *` behind the `value_ref` pointers.  Raw, because the variables
+    /// are read one at a time between calls (`read_prompt()`) that may reach the same env.
+    argv_env: *mut ArgvEnv,
+    /// `char buf[SIZEOF_MED_STR]`
+    buf: BString,
+    bufpos: usize,
+    argv_flags: i32,
+}
+
+/// The typed value behind a `value_ref`, i.e. what the C formatter would read.
+enum FormatArg<'a> {
+    String(&'a [u8]),
+    Number(u64),
+    Bool(bool),
+}
+
+fn format_var_value(argv_env: &ArgvEnv, value_ref: FormatValue) -> FormatArg<'_> {
+    match value_ref {
+        FormatValue::Env(index) => match index {
+            0 => FormatArg::String(&argv_env.commit),
+            1 => FormatArg::String(&argv_env.blob),
+            2 => FormatArg::String(&argv_env.branch),
+            3 => FormatArg::String(&argv_env.directory),
+            4 => FormatArg::String(&argv_env.file),
+            5 => FormatArg::String(&argv_env.file_old),
+            6 => FormatArg::String(&argv_env.head),
+            7 => FormatArg::Number(argv_env.lineno),
+            8 => FormatArg::Number(argv_env.lineno_old),
+            9 => FormatArg::String(&argv_env.ref_),
+            10 => FormatArg::String(&argv_env.remote),
+            11 => FormatArg::String(&argv_env.stash),
+            12 => FormatArg::String(&argv_env.status),
+            13 => FormatArg::String(&argv_env.tag),
+            14 => FormatArg::String(&argv_env.text),
+            _ => FormatArg::String(&argv_env.refname),
+        },
+        FormatValue::Repo(index) => {
+            let repo = repo();
+
+            match index {
+                0 => FormatArg::String(&repo.head),
+                1 => FormatArg::String(repo.head_id.as_bytes()),
+                2 => FormatArg::String(&repo.remote),
+                3 => FormatArg::String(&repo.upstream),
+                4 => FormatArg::String(&repo.cdup),
+                5 => FormatArg::String(&repo.prefix),
+                6 => FormatArg::String(&repo.git_dir),
+                7 => FormatArg::String(&repo.worktree),
+                8 => FormatArg::String(&repo.exec_dir),
+                _ => FormatArg::Bool(repo.is_inside_work_tree),
+            }
+        }
+    }
+}
+
+/// C `string_format_from(format->buf, &format->bufpos, "%s", value)`.
+#[inline]
+fn format_buf_append(format: &mut FormatContext, value: &[u8]) -> bool {
+    string_nformat(&mut format.buf, SIZEOF_MED_STR, Some(&mut format.bufpos), cstr(value))
+}
+
+/// C `argv_string_formatter()`, also behind `repo_str_formatter()`, `repo_ref_formatter()`
+/// and `repo_rev_formatter()`.
+fn argv_string_formatter(format: &mut FormatContext, var: &FormatVar, value: &[u8]) -> bool {
+    let mut value = cstr(value);
+
+    if value.is_empty() {
+        value = var.value_if_empty.as_bytes();
+    }
+
+    if value.is_empty() {
+        return true;
+    }
+
+    format_buf_append(format, value)
+}
+
+/// C `argv_number_formatter()`.
+fn argv_number_formatter(format: &mut FormatContext, value: u64) -> bool {
+    let mut digits = [0u8; 20];
+    let mut pos = digits.len();
+    let mut value = value;
+
+    /* "%lu" */
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+
+    format_buf_append(format, &digits[pos..])
+}
+
+/// C `bool_formatter()`.
+fn bool_formatter(format: &mut FormatContext, value: bool) -> bool {
+    format_buf_append(format, if value { b"true" } else { b"false" })
+}
+
+/// C `vars[i].formatter(format, &vars[i])`.
+fn format_var_expand(format: &mut FormatContext, var: &FormatVar) -> bool {
+    /* The value lives in the env/repo globals, not in `format.buf`. */
+    let argv_env: &ArgvEnv = unsafe { &*format.argv_env };
+
+    match format_var_value(argv_env, var.value_ref) {
+        FormatArg::String(value) => argv_string_formatter(format, var, value),
+        FormatArg::Number(value) => argv_number_formatter(format, value),
+        FormatArg::Bool(value) => bool_formatter(format, value),
+    }
+}
+
+/// C `format_expand_arg(format, name, end)`: `name` starts at the `%(` of the variable and
+/// runs to the end of the argument, `end` is the offset in `name` just after the `)`.
+fn format_expand_arg(format: &mut FormatContext, name: &[u8], end: usize) -> bool {
+    if prefixcmp(name, b"%(prompt") == 0 {
+        let mut prompt: &[u8] = b"Command argument: ";
+        let mut msgbuf = BString::new();
+        let msgstart = "%(prompt".len();
+        let msglen = end as isize - msgstart as isize - 1;
+
+        if msglen > 0 {
+            string_ncopy(&mut msgbuf, SIZEOF_STR, &name[msgstart..msgstart + msglen as usize]);
+            let mut msg = &msgbuf[..];
+
+            while let [c, rest @ ..] = msg {
+                if !isspace(*c) {
+                    break;
+                }
+                msg = rest;
+            }
+            if !msg.is_empty() {
+                prompt = msg;
+            }
+        }
+
+        let value = match read_prompt(prompt) {
+            Some(value) => value,
+            None => return false,
+        };
+        return format_buf_append(format, &value);
+    }
+
+    for var in FORMAT_VARS.iter() {
+        if string_enum_compare(name, var.name.as_bytes(), var.name.len()) != 0 {
+            continue;
+        }
+
+        if var.value_ref == FORMAT_VAR_FILE && (format.argv_flags & argv_flag_file_filter) == 0 {
+            return true;
+        }
+
+        return format_var_expand(format, var);
+    }
+
+    false
+}
+
+/// C `format_append_arg(format, &dst_argv, arg)`.
+fn format_append_arg(format: &mut FormatContext, dst_argv: &mut Argv, arg: &[u8]) -> bool {
+    let arg = cstr(arg);
+    /* Only for run-request formatting (argv_flag_preserve_empty): keep
+     * originally empty argv elements from bind ... ''. Internal command
+     * templates still use "" as omittable placeholders via argv_appendn. */
+    let preserve_empty = arg.is_empty() && (format.argv_flags & argv_flag_preserve_empty) != 0;
+
+    format.buf.clear();
+    format.bufpos = 0;
+
+    let mut arg = Some(arg);
+    while let Some(text) = arg {
+        let var = bstr::ByteSlice::find(text, "%(");
+        let esc = bstr::ByteSlice::find(text, "%%");
+        let is_escaped = match (esc, var) {
+            (Some(esc), Some(var)) => esc < var,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let var = if is_escaped { None } else { var };
+        let closing = var.and_then(|var| memchr(&text[var..], b')').map(|pos| var + pos));
+        let next = if is_escaped { esc.map(|esc| esc + 2) } else { closing.map(|closing| closing + 1) };
+        let len = match (var, esc) {
+            (Some(var), _) => var,
+            (None, Some(esc)) if is_escaped => esc + 1,
+            _ => text.len(),
+        };
+
+        if var.is_some() && closing.is_none() {
+            return false;
+        }
+
+        if len > 0 && !string_nformat(&mut format.buf, SIZEOF_MED_STR, Some(&mut format.bufpos), &text[..len]) {
+            return false;
+        }
+
+        if let (Some(var), Some(next)) = (var, next) {
+            if !format_expand_arg(format, &text[var..], next - var) {
+                return false;
+            }
+        }
+
+        arg = next.map(|next| &text[next..]);
+    }
+
+    let buf = cstr(&format.buf);
+    if buf.is_empty() && preserve_empty {
+        dst_argv.vec().push(BString::new());
+        return true;
+    }
+
+    argv_append(dst_argv, buf)
+}
+
+/// C `format_append_argv(format, &dst_argv, src_argv)`.  `src_argv` is one of the option
+/// arrays; like the C pointer it is read while it is being expanded.
+fn format_append_argv(format: &mut FormatContext, dst_argv: &mut Argv, src_argv: &'static Argv) -> bool {
+    if src_argv.is_null() {
+        return argv_append(dst_argv, b"");
+    }
+
+    let mut argc = 0;
+    while argc < src_argv.len() {
+        if !format_append_arg(format, dst_argv, &src_argv[argc]) {
+            return false;
+        }
+        argc += 1;
+    }
+
+    true
+}
+
 /// C `argv_format(argv_env, &dst_argv, src_argv, flags)`: expand `%(...)` variables of
 /// `src_argv` into `dst_argv` (which is freed first).  `flags` are `argv_flag_*` bits.
 /// May prompt the user (`%(prompt ...)`).
 pub fn argv_format<S: AsRef<[u8]>>(argv_env: &mut ArgvEnv, dst_argv: &mut Argv, src_argv: &[S], flags: i32) -> bool {
-    todo!("argv_format")
+    let mut format = FormatContext { argv_env, buf: BString::new(), bufpos: 0, argv_flags: flags };
+    let mut argc = 0;
+
+    argv_free(dst_argv);
+
+    while argc < src_argv.len() {
+        let arg = cstr(src_argv[argc].as_ref());
+
+        if arg == b"%(fileargs)" {
+            if (flags & argv_flag_file_filter) != 0
+                && !(if !opt().file_args.is_null() { argv_append_array(dst_argv, &opt().file_args) } else { argv_append(dst_argv, b"") })
+            {
+                break;
+            }
+        } else if arg == DIFF_ARGS.as_bytes() {
+            if !format_append_argv(&mut format, dst_argv, &opt().diff_options) {
+                break;
+            }
+        } else if arg == b"%(blameargs)" {
+            if !format_append_argv(&mut format, dst_argv, &opt().blame_options) {
+                break;
+            }
+        } else if arg == b"%(logargs)" {
+            if !format_append_argv(&mut format, dst_argv, &opt().log_options) {
+                break;
+            }
+        } else if arg == b"%(mainargs)" {
+            if !format_append_argv(&mut format, dst_argv, &opt().main_options) {
+                break;
+            }
+        } else if arg == b"%(cmdlineargs)" {
+            if !format_append_argv(&mut format, dst_argv, opt_cmdline_args()) {
+                break;
+            }
+        } else if arg == b"%(revargs)" || ((flags & argv_flag_first) != 0 && arg == b"%(commit)") {
+            if (flags & argv_flag_rev_filter) != 0
+                && !(if !opt().rev_args.is_null() { argv_append_array(dst_argv, &opt().rev_args) } else { argv_append(dst_argv, b"") })
+            {
+                break;
+            }
+        } else if !format_append_arg(&mut format, dst_argv, arg) {
+            break;
+        }
+        argc += 1;
+    }
+
+    argc == src_argv.len()
 }
 
-/// C `argv_format_arg(argv_env, src_arg)`: expand a single argument; `None` on failure.
-pub fn argv_format_arg(argv_env: &mut ArgvEnv, src_arg: &[u8]) -> Option<BString> {
-    todo!("argv_format_arg")
+/// C `argv_find_rev_flag(argv, argc, arg, arglen, &search_offset, &with_graph, &with_reflog)`.
+#[inline]
+fn argv_find_rev_flag(
+    argv: &[&str],
+    arg: &[u8],
+    search_offset: Option<&mut usize>,
+    with_graph: Option<&mut bool>,
+    with_reflog: Option<&mut bool>,
+) -> bool {
+    let arglen = arg.len();
+
+    for flag in argv {
+        let flag = flag.as_bytes();
+        let flaglen = flag.len();
+
+        if flaglen > arglen || &arg[..flaglen] != flag {
+            continue;
+        }
+
+        if let Some(search_offset) = search_offset {
+            *search_offset = flaglen;
+        } else if flaglen != arglen && flag[flaglen - 1] != b'=' {
+            continue;
+        }
+
+        if let Some(with_graph) = with_graph {
+            *with_graph = false;
+        }
+        if let Some(with_reflog) = with_reflog {
+            *with_reflog = true;
+        }
+
+        return true;
+    }
+
+    false
 }
 
 /// `struct rev_flags`.
@@ -349,8 +904,101 @@ pub struct RevFlags {
 }
 
 /// C `argv_parse_rev_flag(arg, &flags)`; `flags` may be `None` (C passes NULL to only test).
-pub fn argv_parse_rev_flag(arg: &[u8], flags: Option<&mut RevFlags>) -> bool {
-    todo!("argv_parse_rev_flag")
+pub fn argv_parse_rev_flag(arg: &[u8], rev_flags: Option<&mut RevFlags>) -> bool {
+    static WITH_GRAPH: [&str; 56] = [
+        "--after=",
+        "--all",
+        "--all-match",
+        "--ancestry-path",
+        "--author-date-order",
+        "--basic-regexp",
+        "--before=",
+        "--boundary",
+        "--branches",
+        "--branches=",
+        "--cherry",
+        "--cherry-mark",
+        "--cherry-pick",
+        "--committer=",
+        "--date-order",
+        "--dense",
+        "--exclude=",
+        "--extended-regexp",
+        "--first-parent",
+        "--fixed-strings",
+        "--full-history",
+        "--graph",
+        "--glob=",
+        "--left-only",
+        "--max-parents=",
+        "--max-age=",
+        "--merge",
+        "--merges",
+        "--min-parents=",
+        "--no-max-parents",
+        "--no-min-parents",
+        "--no-walk",
+        "--not",
+        "--perl-regexp",
+        "--pickaxe-all",
+        "--pickaxe-regex",
+        "--reflog",
+        "--regexp-ignore-case",
+        "--remotes",
+        "--remotes=",
+        "--remove-empty",
+        "--reverse",
+        "--right-only",
+        "--simplify-by-decoration",
+        "--simplify-merges",
+        "--since=",
+        "--skip=",
+        "--sparse",
+        "--stdin",
+        "--tags",
+        "--tags=",
+        "--topo-order",
+        "--until=",
+        "-E",
+        "-F",
+        "-i",
+    ];
+    static NO_GRAPH: [&str; 3] = ["--no-merges", "--follow", "--author="];
+    static WITH_REFLOG: [&str; 2] = ["--walk-reflogs", "-g"];
+    static SEARCH_NO_GRAPH: [&str; 5] = ["--grep-reflog=", "--grep=", "-G", "-S", "-L"];
+    let arg = cstr(arg);
+    let arglen = arg.len();
+    let mut graph = true;
+    let mut reflog = false;
+    let mut search = 0;
+
+    if argv_find_rev_flag(&WITH_GRAPH, arg, None, None, None)
+        || argv_find_rev_flag(&NO_GRAPH, arg, None, Some(&mut graph), None)
+        || argv_find_rev_flag(&WITH_REFLOG, arg, None, None, Some(&mut reflog))
+        || argv_find_rev_flag(&SEARCH_NO_GRAPH, arg, Some(&mut search), Some(&mut graph), None)
+    {
+        if let Some(rev_flags) = rev_flags {
+            rev_flags.search_offset = if search != 0 { search } else { arglen };
+            rev_flags.with_graph = graph;
+            rev_flags.with_reflog = reflog;
+        }
+        return true;
+    }
+
+    false
+}
+
+/// C `argv_format_arg(argv_env, src_arg)`: expand a single argument; `None` on failure.
+pub fn argv_format_arg(argv_env: &mut ArgvEnv, src_arg: &[u8]) -> Option<BString> {
+    let src_argv = [src_arg];
+    let mut dst_argv = Argv::new();
+
+    if argv_format(argv_env, &mut dst_argv, &src_argv, argv_flag_file_filter | argv_flag_rev_filter) {
+        /* C returns dst_argv[0]. */
+        return dst_argv.take().args.and_then(|args| args.into_iter().next());
+    }
+
+    None
 }
 
 #[cfg(test)]
