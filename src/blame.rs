@@ -476,12 +476,14 @@ fn blame_go_forward(view: V, blame: &Blame, parent: bool) {
     let filename: &'static [u8] = (if parent { commit.parent_filename } else { commit.filename }).unwrap_or(b"");
 
     if id.is_empty() && parent {
-        report!("The selected commit has no parents with this file");
+        /* Upstream issue #1315 (after upstream PR #1316): name the commit, so it is
+         * clear that the command works on the commit blamed for the selected line. */
+        report!("Commit %.8s (blamed for the selected line) has no parents with this file", &commit.id);
         return;
     }
 
     if strcmp(&history_state.id, &id) == 0 && strcmp(history_state.filename.unwrap_or(b""), filename) == 0 {
-        report!("The selected commit is already displayed");
+        report!("Commit %.8s is already being displayed", &id);
         return;
     }
 
