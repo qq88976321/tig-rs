@@ -1,0 +1,284 @@
+#!/bin/sh
+#
+# With diff-file-line-number the lines of a diff are numbered like in the files.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=60
+export LINES=40
+
+tigrc <<EOF
+set line-graphics = ascii
+set wrap-lines = true
+set diff-highlight = true
+set diff-file-line-number = true
+set diff-view = line-number:yes,interval=1 text
+set stage-view = line-number:yes,interval=1 text
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	seq 1 1010 | sed 's/^5$/five is a line that does not fit into the view and is therefore wrapped/' > numbers
+	printf 'one\ntwo' > no-newline
+	git add numbers no-newline
+	git_commit -m 'Initial commit'
+	sed -e 's/^five is a/5 is a/' -e '/^7$/d' -e 's/^1005$/one thousand five\nand a half/' numbers > numbers.new
+	mv numbers.new numbers
+	printf 'one\n2' > no-newline
+	git_commit -am 'Change'
+
+	git checkout -q -b side HEAD^
+	sed 's/^7$/seven/' numbers > numbers.new
+	mv numbers.new numbers
+	git_commit -am 'Side'
+	git checkout -q master
+	git merge -q side > /dev/null 2>&1
+	sed -e '/^[<=>]/d' -e 's/^seven$/VII/' numbers > numbers.new
+	mv numbers.new numbers
+	git add numbers
+	git_commit -m 'Merge'
+
+	sed -e 's/^2$/two/' -e 's/^10$/ten/' numbers > numbers.new
+	mv numbers.new numbers
+	printf 'a\nb\n' > untracked
+}
+
+steps '
+	:save-display diff.screen
+	:toggle diff-file-line-number
+	:save-display view.screen
+'
+test_tig show HEAD^1
+
+steps '
+	:save-display merge.screen
+'
+test_tig show HEAD
+
+steps '
+	:/numbers
+	:enter
+	:maximize
+	:/@@
+	:stage-split-chunk
+	:save-display stage.screen
+	:view-close
+	:/untracked$
+	:enter
+	:maximize
+	:save-display untracked.screen
+'
+test_tig status
+
+assert_equals 'diff.screen' <<EOF
+    | commit 317ecf8a0db967102c37ce226dd7505227ca86e6
+    | Author:     Committer <c.ommitter@example.net>
+    | AuthorDate: Sun Feb 22 11:53:40 2009 +0000
+    | Commit:     Committer <c.ommitter@example.net>
+    | CommitDate: Sun Feb 22 11:53:40 2009 +0000
+    |
+    |     Change
+    | ---
+    |  no-newline | 2 +-
+    |  numbers    | 6 +++---
+    |  2 files changed, 4 insertions(+), 4 deletions(-)
+    |
+    | diff --git a/no-newline b/no-newline
+    | index 9ed40b4..4ed8796 100644
+    | --- a/no-newline
+    | +++ b/no-newline
+    | @@ -1,2 +1,2 @@
+   1|  one
+   2| -two
+    | \\ No newline at end of file
+   2| +2
+    | \\ No newline at end of file
+    | diff --git a/numbers b/numbers
+    | index be655e7..bd54eee 100644
+    | --- a/numbers
+    | +++ b/numbers
+    | @@ -2,9 +2,8 @@
+   2|  2
+   3|  3
+   4|  4
+   5| -five is a line that does not fit into the view and is
+    |  therefore wrapped
+   5| +5 is a line that does not fit into the view and is th
+    | erefore wrapped
+   6|  6
+   7| -7
+   7|  8
+   8|  9
+[diff] 317ecf8a0db967102c37ce226dd7505227ca86e6 - line 1 77%
+EOF
+
+assert_equals 'view.screen' <<EOF
+  1| commit 317ecf8a0db967102c37ce226dd7505227ca86e6
+  2| Author:     Committer <c.ommitter@example.net>
+  3| AuthorDate: Sun Feb 22 11:53:40 2009 +0000
+  4| Commit:     Committer <c.ommitter@example.net>
+  5| CommitDate: Sun Feb 22 11:53:40 2009 +0000
+  6|
+  7|     Change
+  8| ---
+  9|  no-newline | 2 +-
+ 10|  numbers    | 6 +++---
+ 11|  2 files changed, 4 insertions(+), 4 deletions(-)
+ 12|
+ 13| diff --git a/no-newline b/no-newline
+ 14| index 9ed40b4..4ed8796 100644
+ 15| --- a/no-newline
+ 16| +++ b/no-newline
+ 17| @@ -1,2 +1,2 @@
+ 18|  one
+ 19| -two
+ 20| \\ No newline at end of file
+ 21| +2
+ 22| \\ No newline at end of file
+ 23| diff --git a/numbers b/numbers
+ 24| index be655e7..bd54eee 100644
+ 25| --- a/numbers
+ 26| +++ b/numbers
+ 27| @@ -2,9 +2,8 @@
+ 28|  2
+ 29|  3
+ 30|  4
+ 31| -five is a line that does not fit into the view and is
+   | therefore wrapped
+ 32| +5 is a line that does not fit into the view and is the
+   | refore wrapped
+ 33|  6
+ 34| -7
+ 35|  8
+ 36|  9
+[diff] 317ecf8a0db967102c37ce226dd7505227ca86e6 - line 1 77%
+EOF
+
+assert_equals 'merge.screen' <<EOF
+   | commit 0c6a26f33cdde83415febfd7fcfd918f36b74242
+   | Refs: [master]
+   | Merge: 317ecf8 24ff074
+   | Author:     Committer <c.ommitter@example.net>
+   | AuthorDate: Wed Mar 11 12:38:00 2009 +0000
+   | Commit:     Committer <c.ommitter@example.net>
+   | CommitDate: Wed Mar 11 12:38:00 2009 +0000
+   |
+   |     Merge
+   |
+   |  numbers | 1 +
+   |  1 file changed, 1 insertion(+)
+   |
+   | diff --cc numbers
+   | index bd54eee,90d7a3d..2607af6
+   | --- a/numbers
+   | +++ b/numbers
+   | @@@ -2,8 -2,9 +2,9 @@@
+  2|   2
+  3|   3
+  4|   4
+   |  -five is a line that does not fit into the view and is
+   |  therefore wrapped
+  5|  +5 is a line that does not fit into the view and is th
+   | erefore wrapped
+  6|   6
+   |  -seven
+  7| ++VII
+  8|   8
+  9|   9
+ 10|   10
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[diff] 0c6a26f33cdde83415febfd7fcfd918f36b74242 - line  100%
+EOF
+
+assert_equals 'stage.screen' <<EOF
+   |  numbers | 4 ++--
+   |  1 file changed, 2 insertions(+), 2 deletions(-)
+   |
+   | diff --git a/numbers b/numbers
+   | index 2607af6..87668fe 100644
+   | --- a/numbers
+   | +++ b/numbers
+   | @@ -1,5 +1,5 @@
+  1|  1
+  2| -2
+  2| +two
+  3|  3
+  4|  4
+  5|  5 is a line that does not fit into the view and is the
+   | refore wrapped
+   | @@ -7,7 +7,7 @@
+  7|  VII
+  8|  8
+  9|  9
+ 10| -10
+ 10| +ten
+ 11|  11
+ 12|  12
+ 13|  13
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[stage] Unstaged changes to 'numbers' - line 8 of 23    100%
+EOF
+
+assert_equals 'untracked.screen' <<EOF
+  1| a
+  2| b
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[stage] Untracked file untracked - line 1 of 2          100%
+EOF

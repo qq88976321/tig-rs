@@ -128,6 +128,7 @@ set show-notes			= yes		# When non-bool passed as `--show-notes=...` (diff)
 						# the diff-highlight program to use instead of
 						# the built-in highlighter.
 set diff-indicator		= yes		# Show diff +/- signs?
+#set diff-file-line-number	= yes		# Number the lines of a diff like in the files?
 #set blame-options		= -C -C -C	# User-defined options for `tig blame` (git-blame)
 set log-options			= --cc --stat	# User-defined options for `tig log` (git-log)
 #set main-options		= -n 1000	# User-defined options for `tig` (git-log)
@@ -336,6 +337,8 @@ bind generic	$	:toggle commit-title-overflow
 # bind generic	???	:toggle vertical-split	# Toggle vertical split
 # bind generic	???	:toggle word-diff	# Toggle word diff
 # bind generic	???	:toggle diff-indicator	# Toggle display of diff +/- signs
+# bind generic	???	:toggle diff-file-line-number
+						# Toggle line numbers of the files in diffs
 bind generic	%	:toggle file-filter	# Toggle filtering by pathspecs in file-args
 bind generic	^	:toggle rev-filter	# Toggle filtering by revisions in rev-args
 

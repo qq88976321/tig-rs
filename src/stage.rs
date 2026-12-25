@@ -16,7 +16,7 @@
 use crate::argv::DIFF_ARGS;
 use crate::diff::{
     diff_common_edit, diff_common_enter, diff_common_read, diff_common_select, diff_done_highlight, diff_get_lineno, diff_get_pathname,
-    diff_init_highlight, diff_restore_line, diff_save_line, DiffState,
+    diff_init_highlight, diff_restore_line, diff_save_line, set_file_lineno, shows_file_line_numbers, DiffState,
 };
 use crate::display::{open_editor, view_is_displayed};
 use crate::draw::redraw_view;
@@ -458,6 +458,11 @@ fn stage_insert_chunk(mut view: V, header: &ChunkHeader, from: usize, to: Option
 
         let copy = add_line_text_at(view, after_lineno, &text, type_, 1)?;
         view.line[copy].wrappable = view.line[line].wrappable;
+        if shows_file_line_numbers(view) {
+            let file_lineno = view.boxes.file_lineno(view.line[line].data);
+
+            set_file_lineno(view, copy, file_lineno);
+        }
         if wrapped {
             view.line[copy].set_wrapped(true);
         }
@@ -986,7 +991,13 @@ fn stage_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     }
 
     if stage_line_type() == LINE_STAT_UNTRACKED {
-        return pager_common_read(view, buf.as_deref().map(cstr), LINE_DEFAULT, None);
+        let mut line = None;
+        let ok = pager_common_read(view, buf.as_deref().map(cstr), LINE_DEFAULT, Some(&mut line));
+
+        if let (Some(line), true) = (line, shows_file_line_numbers(view)) {
+            set_file_lineno(view, line, view.line[line].lineno());
+        }
+        return ok;
     }
 
     let Some(buf) = buf else {

@@ -13,7 +13,9 @@
 
 //! pager.c / pager.h — the pager view and the helpers shared by pager-like views.
 
-use crate::diff::{diff_common_edit, diff_common_read, diff_done_highlight, diff_init_highlight, open_diff_view, DiffState};
+use crate::diff::{
+    diff_common_edit, diff_common_read, diff_done_highlight, diff_init_highlight, open_diff_view, shows_file_line_numbers, DiffState,
+};
 use crate::display::{current_view, display, view_is_displayed};
 use crate::keys::get_view_key;
 use crate::line::{LineType, LINE_COMMIT, LINE_PP_REFS};
@@ -39,6 +41,8 @@ pub fn pager_get_column_data(view: V, line: usize, column_data: &mut ViewColumnD
 
     if line.wrapped() {
         column_data.line_number = Some(0);
+    } else if shows_file_line_numbers(view) {
+        column_data.line_number = Some(view.boxes.file_lineno(line.data) as u64);
     } else if view.wrap_width.is_some() {
         column_data.line_number = Some(line.lineno() as u64);
     }

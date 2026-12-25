@@ -71,8 +71,8 @@ These environment variables matter at build time:
 - Unstage empty and renamed files from the stage view.
 - SHA-256 repositories, and repositories without commits.
 - `j`, `k` and `q` work in the options menu.
-- New options `show-loading` and `terminal-title`, the `--describe` argument and the
-  `TIGRC_EXTRA` environment variable.
+- New options `show-loading`, `terminal-title` and `diff-file-line-number`, the `--describe`
+  argument and the `TIGRC_EXTRA` environment variable.
 
 The usage is otherwise that of tig: see the [manual](doc/manual.adoc) and
 [tigrc(5)](doc/tigrc.5.adoc).
@@ -82,7 +82,11 @@ The usage is otherwise that of tig: see the [manual](doc/manual.adoc) and
 tig-rs reads your tig configuration, `~/.tigrc` or `~/.config/tig/config`, and then
 `~/.config/tig-rs/config`, which has the same syntax and takes precedence. The original tig does
 not read the second file, so it is the place for options that only tig-rs knows (tig warns about
-them) and for everything that should differ between the two.
+them) and for everything that should differ between the two:
+
+```
+set diff-file-line-number = yes
+```
 
 If `XDG_CONFIG_HOME` is set, it replaces `~/.config`. `TIGRC_EXTRA` names another file to read
 instead of `~/.config/tig-rs/config`; an empty value turns it off. To leave out your tig

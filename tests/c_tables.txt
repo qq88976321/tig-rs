@@ -164,6 +164,7 @@ opt blob_view|view_settings|0
 opt commit_order|enum commit_order|4096
 opt diff_context|int|128
 opt diff_indicator|bool|128
+opt diff_file_line_number|bool|128
 opt diff_noprefix|bool|0
 opt diff_options|const char **|128
 opt diff_highlight|const char *|128

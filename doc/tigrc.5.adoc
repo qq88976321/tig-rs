@@ -308,6 +308,16 @@ The following variables can be set:
 
 	Show +/- signs in the diff view. On by default.
 
+'diff-file-line-number' (bool)::
+
+	Whether the line number column of the diff and stage views shows the
+	line numbers of the files instead of those of the view: the number in
+	the old version for removed lines and in the new version for all others.
+	Lines that are not part of a file have no number. Needs the column to be
+	enabled, for example with `set diff-view = line-number:yes,interval=1
+	text`. The view title and `:<number>` still count the lines of the view.
+	Has no effect on word diffs. Off by default.
+
 'ignore-space' (mixed) [no|all|some|at-eol|<bool>]::
 
 	Ignore space changes in diff view. By default no space changes are

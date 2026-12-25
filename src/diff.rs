@@ -36,6 +36,31 @@ use crate::view::*;
 use crate::wrap::{add_wrapped_line, wrapped_line_start};
 use std::ops::Range;
 
+/// The numbers of the lines that the current chunk still has to come, in both files.
+#[derive(Debug, Default)]
+pub struct ChunkLines {
+    old: Range<u64>,
+    new: Range<u64>,
+}
+
+impl ChunkLines {
+    fn new(header: &ChunkHeader) -> ChunkLines {
+        let range = |position: u64, lines: u64| position..position.saturating_add(lines);
+
+        ChunkLines { old: range(header.old.position, header.old.lines), new: range(header.new.position, header.new.lines) }
+    }
+
+    /// The number of the next line, which is `line`: that in the old file for a removed
+    /// line, else that in the new file.
+    fn next_number(&mut self, line: &Line, combined_diff: bool) -> Option<u64> {
+        let old = if diff_line_has_old(line) { self.old.next() } else { None };
+        let new = if diff_line_has_new(line) { self.new.next() } else { None };
+
+        /* Lines removed by a merge can come from any of its parents. */
+        if combined_diff { new } else { new.or(old) }
+    }
+}
+
 /// `struct diff_state`: private state of the diff and pager views; embedded in
 /// `StageState`.
 #[derive(Debug, Default)]
@@ -52,6 +77,7 @@ pub struct DiffState {
     pub changed_lines: Option<ChangedLines>,
     pub stage: bool,
     pub parents: u32,
+    pub chunk_lines: ChunkLines,
     pub file: Option<BString>,
     pub lineno: u32,
     pub pos: Position,
@@ -430,8 +456,41 @@ pub fn diff_common_read(view: V, data: &[u8], state: &mut DiffState) -> bool {
     collect(state) || (diff_add_changed_lines(view, state) && (collect(state) || diff_read_line(view, data, None, state)))
 }
 
+/// Whether the line number column shows the line numbers of the files.  Lines of a word diff
+/// do not tell which file they are from.
+pub fn shows_file_line_numbers(view: V) -> bool {
+    opt().diff_file_line_number && !opt().word_diff && view_has_flags(view, VIEW_DIFF_LIKE)
+}
+
+pub fn set_file_lineno(mut view: V, line: usize, lineno: u32) {
+    let id = view.line[line].data;
+
+    view.boxes.set_file_lineno(id, lineno);
+    view_column_info_update(view, line);
+}
+
 /// Add one line of the diff, `highlight` being the part marked by the built-in highlighter.
-fn diff_read_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
+fn diff_read_line(view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
+    let line = view.lines();
+
+    if !diff_add_line(view, data, highlight, state) {
+        return false;
+    }
+    if !shows_file_line_numbers(view) || !state.reading_diff_chunk || !view_has_line(view, line) {
+        return true;
+    }
+
+    if view.line[line].type_ == LINE_DIFF_CHUNK {
+        let mut header = ChunkHeader::default();
+
+        state.chunk_lines = if parse_chunk_header(&mut header, data) { ChunkLines::new(&header) } else { ChunkLines::default() };
+    } else if let Some(lineno) = state.chunk_lines.next_number(&view.line[line], state.combined_diff) {
+        set_file_lineno(view, line, lineno as u32);
+    }
+    true
+}
+
+fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
     let mut data = data;
     let mut hidden_indicator = 0;
     let mut type_ = get_line_type(data);

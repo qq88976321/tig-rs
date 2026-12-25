@@ -121,11 +121,13 @@ pub struct BoxStore {
     text: Vec<u8>,
     recs: Vec<BoxRec>,
     cells: Vec<BoxCell>,
+    /// Line numbers in the files that a diff compares, by box id; 0 or missing for none.
+    file_linenos: Vec<u32>,
 }
 
 impl BoxStore {
     pub const fn new() -> BoxStore {
-        BoxStore { text: Vec::new(), recs: Vec::new(), cells: Vec::new() }
+        BoxStore { text: Vec::new(), recs: Vec::new(), cells: Vec::new(), file_linenos: Vec::new() }
     }
 
     /// Number of boxes.
@@ -144,11 +146,27 @@ impl BoxStore {
         self.text.clear();
         self.recs.clear();
         self.cells.clear();
+        self.file_linenos.clear();
+    }
+
+    /// The line number set with [`BoxStore::set_file_lineno`], or 0.
+    #[inline]
+    pub fn file_lineno(&self, id: u32) -> u32 {
+        self.file_linenos.get(id as usize).copied().unwrap_or(0)
+    }
+
+    pub fn set_file_lineno(&mut self, id: u32, lineno: u32) {
+        let index = id as usize;
+
+        if index >= self.file_linenos.len() {
+            self.file_linenos.resize(index + 1, 0);
+        }
+        self.file_linenos[index] = lineno;
     }
 
     /// Bytes of heap memory in use (for diagnostics).
     pub fn memory_usage(&self) -> usize {
-        self.text.capacity() + self.recs.capacity() * std::mem::size_of::<BoxRec>() + self.cells.capacity() * std::mem::size_of::<BoxCell>()
+        self.text.capacity() + self.recs.capacity() * std::mem::size_of::<BoxRec>() + self.cells.capacity() * std::mem::size_of::<BoxCell>() + self.file_linenos.capacity() * std::mem::size_of::<u32>()
     }
 
     fn encode_cells(&mut self, len: u32, cells: &[BoxCell]) -> Option<u32> {

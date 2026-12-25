@@ -88,6 +88,8 @@ pub struct Options {
     pub diff_indicator: bool,
     /// `opt_diff_noprefix` (`bool`)
     pub diff_noprefix: bool,
+    /// `opt_diff_file_line_number` (`bool`, not in upstream tig)
+    pub diff_file_line_number: bool,
     /// `opt_diff_options` (`const char **`)
     pub diff_options: Argv,
     /// `opt_diff_highlight` (`const char *`)
@@ -212,6 +214,7 @@ impl Options {
             /* Not in the system-wide tigrc of older tig packages, which replaces the
              * built-in one: without this default it would hide the signs. */
             diff_indicator: true,
+            diff_file_line_number: false,
             diff_noprefix: false,
             diff_options: Argv::new(),
             diff_highlight: None,
@@ -395,6 +398,7 @@ macro_rules! option_info_table {
         OptionInfo::new("commit_order", "enum commit_order", OptionValue::Enum(&mut $opt.commit_order as *mut CommitOrder as *mut i32), ViewFlag::from_bits(ViewFlag::LOG_LIKE.bits())),
         OptionInfo::new("diff_context", "int", OptionValue::Int(&mut $opt.diff_context), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
         OptionInfo::new("diff_indicator", "bool", OptionValue::Bool(&mut $opt.diff_indicator), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
+        OptionInfo::new("diff_file_line_number", "bool", OptionValue::Bool(&mut $opt.diff_file_line_number), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
         OptionInfo::new("diff_noprefix", "bool", OptionValue::Bool(&mut $opt.diff_noprefix), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("diff_options", "const char **", OptionValue::Args(&mut $opt.diff_options), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
         OptionInfo::new("diff_highlight", "const char *", OptionValue::Str(&mut $opt.diff_highlight), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
@@ -455,7 +459,7 @@ macro_rules! option_info_table {
 }
 
 /// Number of `OPTION_INFO` entries.
-pub const OPTION_INFO_SIZE: usize = 62;
+pub const OPTION_INFO_SIZE: usize = 63;
 
 /// A fresh expansion of `OPTION_INFO` over the global options (what C spells
 /// `struct option_info x[] = { OPTION_INFO(DEFINE_...) }`), e.g. for prompt.c's

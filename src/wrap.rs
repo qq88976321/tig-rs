@@ -214,6 +214,11 @@ fn split_line_again(boxes: &mut BoxStore, lines: &[Line], width: WrapWidth) -> O
         let data = boxes.add_cells(&text[piece], &piece_cells)?;
         let line = match split.first() {
             None => {
+                let file_lineno = boxes.file_lineno(lines[0].data);
+
+                if file_lineno != 0 {
+                    boxes.set_file_lineno(data, file_lineno);
+                }
                 let mut line = lines[0];
 
                 line.data = data;
