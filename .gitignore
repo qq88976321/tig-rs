@@ -3,3 +3,4 @@
 /bench/measure
 *.orig
 /.claude
+__pycache__/

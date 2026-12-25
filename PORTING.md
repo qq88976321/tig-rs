@@ -375,3 +375,32 @@ functions above), `macros.rs`, `tig.rs` constants, `curses.rs`, `types.rs`, `req
 `argv.rs` container + append/copy/contains, `io.rs` types + trivial accessors, `view.rs` types
 + `BoxStore`/`RowStore`/history/small helpers, `graph.rs` (dispatch, arena, id interner),
 `display.rs` globals. Everything else is a `todo!()` for its owner.
+
+## Fixed footprint
+
+What a run costs before it has loaded anything (peak RSS and start-up instructions of
+`tig` in a tiny repository) is kept at or below the C binary.  The pieces:
+
+- **No unwinder** (`src/main.rs`, `mod unwind_stubs`): the release profile aborts on panic,
+  so the `_Unwind_*` entry points are defined in the binary.  `libgcc_s.so` is no longer
+  loaded and std's backtrace symbolizer is not linked in.  Only visible effect: a Rust panic
+  with `RUST_BACKTRACE` set prints no frames.
+- **Link layout** (`build.rs`): RELR relocations (`TIG_NO_RELR=1` for a glibc older than
+  2.36), no `DT_INIT`/`DT_FINI`, and the function order of `tools/symbol-order.txt`
+  (`TIG_NO_SYMBOL_ORDER=1` to turn it off): code no profiled scenario executes first, the
+  code every scenario executes last.  The kernel maps file pages in 64 kB windows around
+  each fault, so one stray hot function costs up to 64 kB of RSS.
+  **Regenerate the file** with `tools/gen-symbol-order.py --repo <a large repository>`
+  (needs valgrind) and rebuild after changes that add or rename hot functions, after merges
+  and after toolchain updates; a stale file is harmless for behaviour but costs RSS.
+- **Cold paths out of line**: `error!`/`die!`/`warn!`/`report!` format in `#[cold]`
+  functions; rarely used request handlers are `#[inline(never)]` (some `#[cold]`) so that
+  the order file can move them away from the hot text.
+- **Allocation policy**: read buffers start at `BUFSIZ` and get `IO_BUFSIZE` only after
+  1 MB of output (`src/io.rs`); the parse arena starts with 1 kB chunks; refs and their
+  names live in chunked arenas with a 16-byte-per-slot id table (`src/refdb.rs`); string
+  map slots are 16 bytes (`src/map.rs`); `M_MMAP_THRESHOLD` is 32 kB (`src/main.rs`) so
+  that growing line arrays do not leave holes in the heap.
+
+Measure with `bench/run-bench.sh` (at least 7 runs: RSS varies by ±60 kB with the ASLR
+alignment of the fault-around windows) and `valgrind --tool=callgrind` for instructions.

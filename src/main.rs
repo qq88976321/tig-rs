@@ -16,6 +16,15 @@
 pub extern "C" fn main(argc: std::os::raw::c_int, argv: *const *const std::os::raw::c_char) -> std::os::raw::c_int {
     use std::ffi::CStr;
 
+    /* glibc malloc: serve blocks of 32 kB and more with mmap() (default: 128 kB).  The line
+     * and row arrays of a view grow by doubling; below the threshold every step leaves the
+     * old block behind as a hole in the heap (a few thousand lines: ~150 kB of holes),
+     * above it the block is grown in place with mremap() and given back when freed. */
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 32 * 1024);
+    }
+
     let argv: Vec<Vec<u8>> = (0..argc.max(0) as isize)
         .map(|i| unsafe { CStr::from_ptr(*argv.offset(i)).to_bytes().to_vec() })
         .collect();

@@ -411,9 +411,13 @@ pub use IoType::*;
 /// Size of the read buffer of a stream.  C reads in `BUFSIZ` (8k) chunks; a full pipe holds
 /// 64k on Linux, so this drains it with one `read(2)`.  Only the number of system calls
 /// differs: records are still handed out one by one and nothing is read while complete
-/// records are buffered.  The first allocation is `BUFSIZ` like in C (most runs return one
-/// line); the buffer gets this size as soon as one `read(2)` fills it.
+/// records are buffered.  The first allocation is `BUFSIZ` like in C: most runs return a few
+/// lines, and a buffer that is used once costs its size in resident memory.  The buffer
+/// gets this size once [`IO_STREAM_SIZE`] bytes have been read.
 const IO_BUFSIZE: usize = 8 * BUFSIZ;
+
+/// The amount of output after which a run counts as a bulk stream (`git log`, a big diff).
+const IO_STREAM_SIZE: usize = 1024 * 1024;
 
 /// `struct io`.
 #[derive(Debug)]
@@ -439,12 +443,15 @@ pub struct Io {
     /// several reads is not searched again from its start.
     scan_sep: u8,
     scanned: usize,
+    /// Not in C: number of bytes read so far (decides when the read buffer gets its full
+    /// size, see [`IO_BUFSIZE`]).
+    nread: usize,
 }
 
 impl Io {
     /// The state after C `io_init()`: everything zero, `pipe == -1`.
     pub const fn new() -> Io {
-        Io { pipe: -1, pid: 0, error: 0, buf: Vec::new(), bufsize: 0, bufpos: 0, eof: false, status: 0, scan_sep: 0, scanned: 0 }
+        Io { pipe: -1, pid: 0, error: 0, buf: Vec::new(), bufsize: 0, bufpos: 0, eof: false, status: 0, scan_sep: 0, scanned: 0, nread: 0 }
     }
 }
 
@@ -959,9 +966,10 @@ fn io_get_line(io: &mut Io, c: u8, lineno: *mut usize, can_read: bool, eol_char:
             return None;
         }
         io.bufsize += readsize as usize;
-        if readsize as usize == room && io.buf.len() < IO_BUFSIZE {
-            /* The producer filled the small first buffer: this is a stream, not one of the
-             * one-line answers (`git rev-parse` ...) that most runs are. */
+        io.nread += readsize as usize;
+        if io.nread >= IO_STREAM_SIZE && io.buf.len() < IO_BUFSIZE {
+            /* This is a bulk stream, not one of the short answers (`git rev-parse`, the
+             * list of refs, a directory listing ...) that most runs are. */
             io_grow_buf(io, IO_BUFSIZE);
         }
     }
