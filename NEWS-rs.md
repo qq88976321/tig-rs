@@ -4,6 +4,7 @@
 
 Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas/tig).
 
+- #779, #1238: with `wrap-lines` enabled, the stage view can stage, unstage and revert single lines, partial chunks, whole chunks and split chunks that contain wrapped lines (the patch is rebuilt from the unwrapped text); the "Staging is not supported for wrapped lines" refusal is gone.
 - #1461: `e` (edit) on a commit header or message in the diff and log views rewords the commit with `git history reword` (git 2.54 or newer; older git gets a message instead of "Nothing to edit").
 
 ## 0.1.0

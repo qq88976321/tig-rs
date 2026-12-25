@@ -83,7 +83,29 @@ pub struct StageState {
 
 #[inline]
 fn stage_diff_done(view: V, line: usize, end: usize) -> bool {
-    line >= end || view.line[line].type_ == LINE_DIFF_CHUNK || view.line[line].type_ == LINE_DIFF_HEADER
+    line >= end || ((view.line[line].type_ == LINE_DIFF_CHUNK || view.line[line].type_ == LINE_DIFF_HEADER) && !view.line[line].wrapped())
+}
+
+/* With `wrap-lines` a long diff line is split over several view lines: the first one and
+ * its continuation lines, which have the `wrapped` flag set and the same type.  The pieces
+ * are consecutive slices of the original text (see pager_wrap_line()), so a patch is
+ * rebuilt by joining them, and everything that counts or classifies patch lines looks at
+ * the first view line only. */
+
+/// Is `line` a continuation of the view line before it?
+#[inline]
+fn stage_line_is_wrapped(view: V, line: usize) -> bool {
+    line < view.lines() && view.line[line].wrapped()
+}
+
+/// The first view line of the (possibly wrapped) text line that `line` belongs to.
+fn stage_line_start(view: V, line: usize) -> usize {
+    let mut line = line;
+
+    while line > 0 && view.line[line].wrapped() {
+        line -= 1;
+    }
+    line
 }
 
 /* The patch for `git apply` is collected in `out` and written to the io in one piece by
@@ -97,8 +119,10 @@ fn stage_diff_write(out: &mut BString, view: V, line: usize, end: usize) -> bool
         let text = cstr(box_text(view, line));
 
         out.extend_from_slice(text);
-        out.push(b'\n');
         line += 1;
+        if !stage_line_is_wrapped(view, line) {
+            out.push(b'\n');
+        }
         if stage_diff_done(view, line, end) {
             break;
         }
@@ -111,29 +135,42 @@ fn stage_diff_range_write(out: &mut BString, view: V, staged: bool, line: usize,
     let write_as_normal = if staged { LINE_DIFF_ADD } else { LINE_DIFF_DEL };
     let ignore = if staged { LINE_DIFF_DEL } else { LINE_DIFF_ADD };
     let mut line = line;
+    /* Start of the patch line being written, `None` while skipping an ignored one. */
+    let mut start = Some(out.len());
 
     while line < end {
         let mut prefix: &[u8] = b"";
         let mut data = Some(cstr(box_text(view, line)));
         let type_ = view.line[line].type_;
 
-        if line >= first && line <= last {
-            /* Write the complete line. */
-        } else if type_ == write_as_normal {
-            prefix = b" ";
-            data = data.map(|data| &data[data.len().min(1)..]);
-        } else if type_ == ignore {
-            data = None;
+        if view.line[line].wrapped() {
+            /* The rest of the line above: treated like its first part. */
+            if start.is_none() {
+                data = None;
+            }
+        } else {
+            if line >= first && line <= last {
+                /* Write the complete line. */
+            } else if type_ == write_as_normal {
+                prefix = b" ";
+                data = data.map(|data| &data[data.len().min(1)..]);
+            } else if type_ == ignore {
+                data = None;
+            }
+            start = data.map(|_| out.len());
         }
 
-        if let Some(data) = data {
-            /* io_printf(io, "%s%s\n", prefix, data) formats into a char[SIZEOF_STR]. */
-            if prefix.len() + data.len() + 1 >= SIZEOF_STR {
-                return false;
-            }
+        if let (Some(data), Some(start)) = (data, start) {
             out.extend_from_slice(prefix);
             out.extend_from_slice(data);
-            out.push(b'\n');
+            /* io_printf(io, "%s%s\n", prefix, data) formats into a char[SIZEOF_STR]. */
+            if out.len() - start + 1 >= SIZEOF_STR {
+                out.truncate(start);
+                return false;
+            }
+            if !stage_line_is_wrapped(view, line + 1) {
+                out.push(b'\n');
+            }
         }
 
         line += 1;
@@ -198,7 +235,9 @@ fn stage_apply_part(out: &mut BString, view: V, diff_hdr: usize, chunk: usize, c
     for line in first..end {
         let type_ = view.line[line].type_;
 
-        if type_ == LINE_DIFF_DEL {
+        if view.line[line].wrapped() {
+            /* Counted with its first part. */
+        } else if type_ == LINE_DIFF_DEL {
             last = line;
             diff -= 1;
         } else if type_ == LINE_DIFF_ADD {
@@ -229,6 +268,7 @@ fn stage_apply_chunk(view: V, chunk: usize, single: Option<usize>, revert: bool,
     let Some(diff_hdr) = find_prev_line_by_type(view, chunk, LINE_DIFF_HEADER) else {
         return false;
     };
+    let diff_hdr = stage_line_start(view, diff_hdr);
 
     if opt().diff_noprefix {
         apply_argv[argc] = b"-p0";
@@ -368,12 +408,16 @@ fn stage_insert_chunk(mut view: V, header: &ChunkHeader, from: usize, to: Option
     while from_lineno < to_lineno {
         let line = from_lineno;
         let type_ = view.line[line].type_;
+        let wrapped = view.line[line].wrapped();
 
         from_lineno += 1;
         text.clear();
         text.extend_from_slice(box_text(view, line));
 
-        add_line_text_at(view, after_lineno, &text, type_, 1)?;
+        let copy = add_line_text_at(view, after_lineno, &text, type_, 1)?;
+        if wrapped {
+            view.line[copy].set_wrapped(true);
+        }
         after_lineno += 1;
     }
 
@@ -400,6 +444,12 @@ fn stage_split_chunk(view: V, chunk_start: Option<usize>) {
     let mut pos = chunk_start + 1;
     while view_has_line(view, pos) {
         let chunk_line = box_text(view, pos).first().copied().unwrap_or(0);
+
+        if view.line[pos].wrapped() {
+            /* The rest of a wrapped line: counted with its first part. */
+            pos += 1;
+            continue;
+        }
 
         if chunk_line == b'@' || chunk_line == b'\\' {
             break;
@@ -482,16 +532,6 @@ fn stage_exists(view: V, status: &Status, type_: LineType) -> bool {
     }
 
     false
-}
-
-fn stage_chunk_is_wrapped(view: V, line: usize) -> bool {
-    let pos = find_prev_line_by_type(view, line, LINE_DIFF_HEADER);
-
-    let Some(pos) = pos.filter(|_| opt().wrap_lines) else {
-        return false;
-    };
-
-    view.line[pos..=line].iter().any(|line| line.wrapped())
 }
 
 #[cold]
@@ -655,11 +695,7 @@ fn stage_request(view: V, request: Request, line: usize) -> Request {
                 report!("Please select a change to stage");
                 return REQ_NONE;
             }
-            if stage_chunk_is_wrapped(view, line) {
-                report!("Staging is not supported for wrapped lines");
-                return REQ_NONE;
-            }
-            if !stage_update(view, line, UPDATE_SINGLE_LINE) {
+            if !stage_update(view, stage_line_start(view, line), UPDATE_SINGLE_LINE) {
                 return REQ_NONE;
             }
         }
@@ -673,11 +709,7 @@ fn stage_request(view: V, request: Request, line: usize) -> Request {
                 report!("Please select a change to stage");
                 return REQ_NONE;
             }
-            if stage_chunk_is_wrapped(view, line) {
-                report!("Staging is not supported for wrapped lines");
-                return REQ_NONE;
-            }
-            if !stage_update(view, line, UPDATE_PART) {
+            if !stage_update(view, stage_line_start(view, line), UPDATE_PART) {
                 return REQ_NONE;
             }
         }

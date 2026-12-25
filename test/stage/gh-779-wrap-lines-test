@@ -1,0 +1,372 @@
+#!/bin/sh
+#
+# Staging, unstaging and reverting with wrapped lines (GitHub issues #779 and #1238).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=30
+
+tigrc <<EOF2
+set wrap-lines = true
+EOF2
+
+file_name="a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt"
+words="word word word word word word word word word word word word word word word word word word"
+
+git_init
+
+test_setup_work_dir()
+{
+	{
+		printf 'one %s end of one\n' "$words"
+		printf 'two\nthree\nfour\nfive\nsix\nseven\neight\n'
+		printf 'nine %s end of nine\n' "$words"
+		printf 'ten\n'
+	} > "$file_name"
+	git add .
+	git_commit -m "first commit"
+	{
+		printf 'one %s end of one, CHANGED\n' "$words"
+		printf 'two\nthree\nfour\nfive\nsix\n'
+		printf 'seven\twith\ttabs %s end of seven\n' "$words"
+		printf 'eight\n'
+		printf 'ten\n'
+	} > "$file_name"
+}
+
+# The line numbers in the stage view of the unstaged changes (80 columns):
+#
+#   4- 5  diff --git ...
+#   9     @@ -1,10 +1,9 @@
+#  10-11  -one ...
+#  12-13  +one ... CHANGED
+#  14-18   two ... six
+#  19     -seven
+#  20-21  +seven ...
+#  22      eight
+#  23-24  -nine ...
+#  25      ten
+
+tig_script 'line' '
+	:5
+	:enter
+	:maximize
+	:save-display unstaged.screen
+	:21
+	:stage-update-line
+	:save-display line.screen
+'
+test_tig status
+in_work_dir git diff --cached > line.diff
+
+tig_script 'unstage-line' '
+	:3
+	:enter
+	:maximize
+	:save-display staged.screen
+	:14
+	:stage-update-line
+'
+test_tig status
+in_work_dir git diff --cached > unstage-line.diff
+
+tig_script 'part' '
+	:5
+	:enter
+	:maximize
+	:11
+	:stage-update-part
+'
+test_tig status
+in_work_dir git diff --cached > part.diff
+in_work_dir git reset -q
+
+tig_script 'chunk' '
+	:5
+	:enter
+	:maximize
+	:24
+	:status-update
+	:save-display chunk.screen
+'
+test_tig status
+in_work_dir git diff > chunk.diff
+in_work_dir git diff --cached --stat > chunk.stat
+in_work_dir git reset -q
+
+tig_script 'split' '
+	:5
+	:enter
+	:maximize
+	:10
+	:stage-split-chunk
+	:save-display split.screen
+	:27
+	:status-update
+'
+test_tig status
+in_work_dir git diff --cached > split.diff
+in_work_dir git reset -q
+
+tig_script 'revert' '
+	:5
+	:enter
+	:maximize
+	:13
+	:status-revert
+	y
+	:save-display revert.screen
+'
+test_tig status
+in_work_dir git diff > revert.diff
+
+assert_equals 'unstaged.screen' <<EOF
+ a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/
++a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index 198ed9d..b11b73b 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -1,10 +1,9 @@
+-one word word word word word word word word word word word word word word word
++word word word end of one
++one word word word word word word word word word word word word word word word
++word word word end of one, CHANGED
+ two
+ three
+ four
+ five
+ six
+-seven
++seven  with    tabs word word word word word word word word word word word word
++ word word word word word word end of seven
+ eight
+-nine word word word word word word word word word word word word word word word
++ word word word end of nine
+ ten
+
+
+
+[stage] Press '<Enter>' to jump to file diff - line 1 of 20                 100%
+EOF
+
+assert_equals 'line.screen' <<EOF
+ a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/
++a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index eba92c9..b11b73b 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -1,11 +1,9 @@
+-one word word word word word word word word word word word word word word word
++word word word end of one
++one word word word word word word word word word word word word word word word
++word word word end of one, CHANGED
+ two
+ three
+ four
+ five
+ six
+-seven
+ seven  with    tabs word word word word word word word word word word word word
++ word word word word word word end of seven
+ eight
+-nine word word word word word word word word word word word word word word word
++ word word word end of nine
+ ten
+
+
+
+[stage] Unstaged changes to 'a-file-name-that-is-long-enough-to-make-the-di 100%
+EOF
+
+assert_equals 'line.diff' <<EOF
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index 198ed9d..eba92c9 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -5,6 +5,7 @@ four
+ five
+ six
+ seven
++seven	with	tabs word word word word word word word word word word word word word word word word word word end of seven
+ eight
+ nine word word word word word word word word word word word word word word word word word word end of nine
+ ten
+EOF
+
+assert_equals 'staged.screen' <<EOF
+ a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/
++a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index 198ed9d..eba92c9 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -5,6 +5,7 @@ four
+ five
+ six
+ seven
++seven  with    tabs word word word word word word word word word word word word
++ word word word word word word end of seven
+ eight
+ nine word word word word word word word word word word word word word word word
++ word word word end of nine
+ ten
+
+
+
+
+
+
+
+
+
+
+[stage] Press '<Enter>' to jump to file diff - line 1 of 15                 100%
+EOF
+
+assert_equals 'unstage-line.diff' <<EOF
+EOF
+
+assert_equals 'part.diff' <<EOF
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index 198ed9d..fb07990 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -1,4 +1,4 @@
+-one word word word word word word word word word word word word word word word word word word end of one
++one word word word word word word word word word word word word word word word word word word end of one, CHANGED
+ two
+ three
+ four
+EOF
+
+assert_equals 'chunk.screen' <<EOF
+On branch master
+Changes to be committed:
+M a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+Changes not staged for commit:
+  (no files)
+Untracked files:
+  (no files)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[status] Press u to unstage 'a-file-name-that-is-long-enough-to-make-the-di 100%
+EOF
+
+assert_equals 'chunk.diff' <<EOF
+EOF
+
+assert_equals 'chunk.stat' <<EOF
+ a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+EOF
+
+assert_equals 'split.screen' <<EOF
+ a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/
++a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index 198ed9d..b11b73b 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -1,6 +1,6 @@
+-one word word word word word word word word word word word word word word word
++word word word end of one
++one word word word word word word word word word word word word word word word
++word word word end of one, CHANGED
+ two
+ three
+ four
+ five
+ six
+@@ -2,7 +2,7 @@
+ two
+ three
+ four
+ five
+ six
+-seven
++seven  with    tabs word word word word word word word word word word word word
++ word word word word word word end of seven
+ eight
+[stage] Unstaged changes to 'a-file-name-that-is-long-enough-to-make-the-dif 84%
+EOF
+
+assert_equals 'split.diff' <<EOF
+diff --git a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+index 198ed9d..4645f35 100644
+--- a/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
++++ b/a-file-name-that-is-long-enough-to-make-the-diff-header-wrap.txt
+@@ -4,7 +4,7 @@ three
+ four
+ five
+ six
+-seven
++seven	with	tabs word word word word word word word word word word word word word word word word word word end of seven
+ eight
+ nine word word word word word word word word word word word word word word word word word word end of nine
+ ten
+EOF
+
+assert_equals 'revert.screen' <<EOF
+On branch master
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+  (no files)
+Untracked files:
+  (no files)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[status] Nothing to update                                                  100%
+EOF
+
+assert_equals 'revert.diff' <<EOF
+EOF
