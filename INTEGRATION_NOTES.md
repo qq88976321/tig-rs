@@ -34,7 +34,7 @@ Verified combinations (suite = all 18 upstream test dirs, 602 assertions with th
 
 What the differential runs covered without finding a difference (C vs Rust, byte-identical
 screens incl. colour attributes unless noted): status/stage (update, revert, split chunk,
-single lines, untracked, renames, type changes, conflicts, submodule-free), diff/show/log
+single lines, untracked, renames, type changes, conflicts), diff/show/log
 (context, ignore-space, word-diff, diff-highlight off, wrap, line numbers, horizontal
 scroll, search with regex/ignore-case/wrap-search, blob from diff), refs (sorting,
 formats, checkout/delete prompts), pager from a pipe and from a file (binary data, NUL
@@ -44,9 +44,14 @@ help view with user bindings, prompt editing, external commands (`!`, `!@`, `!?`
 (HUP/TERM/INT/PIPE/QUIT/USR1/TSTP), stdout not a tty, 104 command lines (bad options,
 bad revs, `-C`, `--stdin`, empty/bare/no repository, tiny terminals: exit codes, stderr,
 `TIG_TRACE`), rendering widths of ~7000 code points + invalid UTF-8 + ZWJ/combining
-sequences, ISO-8859-1 commits and `encoding=` attributes, 28 random 400-line tigrc files
+sequences, ISO-8859-1 commits and `encoding=` attributes, 28 random 300-400-line tigrc files
 (warnings on stderr, `:save-options`, help view), a 30000-commit graph (git.git).
-Valgrind (memcheck) over the same scripts: no errors.
+Also: 50 random request sequences of 40-60 steps each ("monkey" scripts mixing movement,
+view switches, toggles, stage/status actions, searches and prompts, a screen dump after
+every step), and the script tests re-run with a `git` wrapper that delivers the output of
+`log/show/diff/blame/...` in 1500-byte chunks every 2 ms (partial lines, many
+`update_view()` rounds per load). Valgrind (memcheck): the scripts above and 16 upstream
+test dirs (120 tests) on the combined tree, no errors.
 
 Known sources of *false* differences when comparing with C:
 
@@ -56,6 +61,9 @@ Known sources of *false* differences when comparing with C:
 * Relative dates ("N seconds ago") of the "Not Committed Yet" rows and the column width
   derived from them depend on when the view was last (re)loaded.
 * Background loads (tree view author/date columns, blame) can be captured half way.
+* C itself is not deterministic for a view that reloads while a split is opened (`<Enter>`
+  in a maximized log view reloads it for the new `--stat` width): the title's `view->ref`
+  after the reload depends on how the output was chunked. Seen once as a C-side outlier.
 
 ## Findings
 
@@ -66,6 +74,16 @@ Known sources of *false* differences when comparing with C:
   still empty. The top-level `save_option*` path does use the returned pointer (`= ""`).
   Fixed in `view.rs::format_view_column_options`. Only visible after a `set <view>-view = ...`
   that drops the builtin `format="%Y-%m-%d"`, which the upstream tests never do.
+* **Rust's runtime start-up was visible from the outside** (`src/main.rs`). std's
+  `lang_start` sets `SIGPIPE` to `SIG_IGN` *before* `main`, so `tig -h | true` /
+  `tig --version | true` exited 0 where C tig is killed by `SIGPIPE` (status 141: tig.c only
+  ignores `SIGPIPE` after `parse_options()`), and a `SIGPIPE` disposition inherited from the
+  parent was overwritten. It also polls/re-opens fds 0-2 and installs `SIGSEGV`/`SIGBUS`
+  handlers on an alternate stack. The binary now has a plain C entry point
+  (`#![no_main]` + `#[no_mangle] extern "C" fn main(argc, argv)`), which removes all of that
+  (start-up system calls: 87 -> 65, C: 56; the rest is the loader mapping `libgcc_s`).
+  `src/bin/test-graph.rs` still uses a normal Rust `main` (owned by maingraph): a
+  `test-graph | head` pipeline there ends with a write error instead of `SIGPIPE`.
 
 ## Performance / memory observations (bench/run-bench.sh, this branch + maingraph + misc)
 
@@ -84,3 +102,24 @@ the unwinder even with `panic=abort`. Things tried that do **not** help: `opt-le
 symbolizer (gimli/addr2line/miniz_oxide/rustc_demangle), which stable Rust cannot drop
 (`-Zbuild-std` + `panic_immediate_abort` would). `graph_v2::GLYPH_TABLE` is 128 kB of
 `.bss`, but untouched pages of it cost nothing.
+
+## `cargo test`
+
+Was red after the merge of the interrupted ports; state now (this branch + maingraph + misc):
+25 unit tests, `tests/tables.rs` and `tests/base_c_diff.rs` pass.
+
+* `tests/c_base_diff.txt` (the C reference of the base-module differential test) had never
+  been generated/committed: built `tools/base-diff/cdriver.c` against the upstream objects
+  as its header says and committed the output (1425 lines).
+* `tests/base_c_diff.rs` then failed in the `names` (string map, insert only) block. Not a
+  `map.rs` bug: the mirror drew the three random numbers of `snprintf("v%u.%u.%u",
+  rnd_n(4), rnd_n(40), rnd_n(20))` left to right, gcc evaluates the arguments right to left
+  (the same trap is already commented further down in that file). Reordered; the map
+  iteration order (visible in the refs view) now verifiably matches C for 5000 inserts.
+* `draw::tests::hash` compared against placeholder `0` constants: filled in with values
+  from `compat/hashtab.o`'s `iterative_hash()`.
+* `refdb::tests::compare` asserted `v10 > v9`; C's `strcmp_numeric()` returns
+  `num2 - num1`, i.e. the higher number sorts first. Test fixed, code was right.
+* `src/main.rs` is `no_main` only outside `cfg(test)` (libtest brings its own `main`).
+* On this branch alone the lib tests do not compile because of a stale test in `graph.rs`
+  (fixed on `port/maingraph`).
