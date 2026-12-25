@@ -20,3 +20,10 @@ Newest findings at the bottom. See PORTING.md for the design rules.
 
 ## Findings
 
+* **`:save-options` wrote `format=""` for view columns without a date format** (C: `format=`).
+  `format_view_column_options()` (view.c) only tests `format_option_value()`'s return value
+  for NULL and then reads its own `value` buffer; for an unset `const char *` option the C
+  function returns the string literal `"\"\""` *without writing the buffer*, so the buffer is
+  still empty. The top-level `save_option*` path does use the returned pointer (`= ""`).
+  Fixed in `view.rs::format_view_column_options`. Only visible after a `set <view>-view = ...`
+  that drops the builtin `format="%Y-%m-%d"`, which the upstream tests never do.

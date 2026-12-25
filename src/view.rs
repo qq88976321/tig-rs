@@ -2580,9 +2580,17 @@ fn format_view_column_options(options: &[OptionInfo], buf: &mut BString, bufsize
         if !enum_name_copy(&mut name, SIZEOF_STR, option.name.as_bytes()) {
             return error!("No space left in buffer");
         }
-        let Some(value) = format_option_value(option, SIZEOF_STR) else {
+        let Some(mut value) = format_option_value(option, SIZEOF_STR) else {
             return error!("No space left in buffer");
         };
+        /* C only checks the return value for NULL and then reads its own `value` buffer:
+         * for an unset string option format_option_value() returns the literal "\"\""
+         * without touching the buffer, so the column option is saved as `format=`. */
+        if let crate::options::OptionValue::Str(opt) = option.value {
+            if unsafe { (*opt).is_none() } {
+                value.clear();
+            }
+        }
 
         if strcmp(&name, b"display") == 0 {
             name.clear();
