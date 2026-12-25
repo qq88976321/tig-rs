@@ -873,6 +873,18 @@ fn stage_select(view: V, line: usize) {
     diff_common_select(view, line, changes_msg);
 }
 
+/// The target of the untracked path `name` (relative to `dir`) if it is a symbolic link.
+#[cold]
+#[inline(never)]
+fn stage_read_symlink(dir: &[u8], name: &[u8]) -> Option<BString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let mut path = cstr(dir).to_vec();
+
+    path.extend_from_slice(name);
+    std::fs::read_link(std::ffi::OsStr::from_bytes(&path)).ok().map(|target| target.into_os_string().into_vec())
+}
+
 /// `stage_ops.open`: Open and read in all view content.
 fn stage_open(mut view: V, flags: OpenFlags) -> StatusCode {
     /* The names are copied: the arrays below must not point into data that the calls
@@ -899,6 +911,7 @@ fn stage_open(mut view: V, flags: OpenFlags) -> StatusCode {
     let file_argv = argv![&exec_dir, new_name];
     let argv: &[&[u8]];
     let stage_line_type = stage_line_type();
+    let mut symlink: Option<BString> = None;
 
     if stage_line_type == LineType(0) {
         return error!("No stage content, press %s to open the status view and choose file", get_view_key(view, REQ_VIEW_STATUS));
@@ -929,6 +942,7 @@ fn stage_open(mut view: V, flags: OpenFlags) -> StatusCode {
             watch_register(&mut view.watch, WATCH_INDEX_UNTRACKED);
             argv = &file_argv;
             view.encoding = get_path_encoding(old_name, default_encoding());
+            symlink = stage_read_symlink(&exec_dir, new_name);
         }
 
         _ => die!("line type %d not handled in switch", stage_line_type.0),
@@ -947,6 +961,21 @@ fn stage_open(mut view: V, flags: OpenFlags) -> StatusCode {
     }
 
     view.vid.clear();
+    if let Some(target) = symlink {
+        /* Git would add the link, not the file it points to (which need not exist or be
+         * a regular file), so show the link itself.  There is nothing to read. */
+        let text = bformat!("symbolic link to %s", target);
+
+        /* As setup_update() does when there is something to read. */
+        reset_view(view);
+        let id = view.ops.id.get();
+        string_ncopy(&mut view.vid, SIZEOF_REF, id);
+        if !pager_common_read(view, Some(&text), LINE_DEFAULT, None) {
+            return crate::util::ERROR_OUT_OF_MEMORY;
+        }
+        return SUCCESS;
+    }
+
     let code = begin_update(view, Some(&exec_dir[..]), Some(argv), flags | OPEN_WITH_STDERR);
     if code == SUCCESS && stage_line_type != LINE_STAT_UNTRACKED {
         return diff_init_highlight(view, &mut state.diff);

@@ -1,0 +1,109 @@
+#!/bin/sh
+#
+# An untracked symbolic link is shown as a link, not as the file it points to
+# (GitHub issue #1017).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=14
+
+steps '
+	:9
+	:enter
+	:save-display link.screen
+	:view-close
+
+	:8
+	:enter
+	:save-display dangling.screen
+	:view-close
+
+	:7
+	:enter
+	:save-display regular.screen
+	:view-close
+
+	:9
+	:enter
+	:maximize
+	:status-update
+	:save-display staged.screen
+'
+
+git_init
+
+test_setup_work_dir()
+{
+	git_add keep "x"
+	git_commit --message="Initial commit"
+	ln -s keep link
+	ln -s nowhere dangling
+	printf 'content\n' > a-regular
+}
+
+test_tig status
+
+assert_equals 'link.screen' <<EOF
+On branch master                        |symbolic link to keep
+Changes to be committed:                |
+  (no files)                            |
+Changes not staged for commit:          |
+  (no files)                            |
+Untracked files:                        |
+? a-regular                             |
+? dangling                              |
+? link                                  |
+                                        |
+                                        |
+                                        |
+[status] Press u to stage 'link' fo 100%|[stage] Untracked file link - line  100%
+EOF
+
+assert_equals 'dangling.screen' <<EOF
+On branch master                        |symbolic link to nowhere
+Changes to be committed:                |
+  (no files)                            |
+Changes not staged for commit:          |
+  (no files)                            |
+Untracked files:                        |
+? a-regular                             |
+? dangling                              |
+? link                                  |
+                                        |
+                                        |
+                                        |
+[status] Press u to stage 'dangling 100%|[stage] Untracked file dangling -  100%
+EOF
+
+assert_equals 'regular.screen' <<EOF
+On branch master                        |content
+Changes to be committed:                |
+  (no files)                            |
+Changes not staged for commit:          |
+  (no files)                            |
+Untracked files:                        |
+? a-regular                             |
+? dangling                              |
+? link                                  |
+                                        |
+                                        |
+                                        |
+[status] Press u to stage 'a-regula 100%|[stage] Untracked file a-regular -  100%
+EOF
+
+assert_equals 'staged.screen' <<EOF
+On branch master
+Changes to be committed:
+A link
+Changes not staged for commit:
+  (no files)
+Untracked files:
+? a-regular
+? dangling
+
+
+
+
+[status] Press u to stage 'dangling' for addition                           100%
+EOF
