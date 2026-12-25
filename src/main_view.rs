@@ -739,7 +739,12 @@ pub fn main_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool 
         }
 
         if !force_stop && failed_to_load_initial_view(view) {
-            die!("No revisions match the given arguments.");
+            /* Issue #445: a repository without commits is not an error; start with an
+             * empty view like the one reached from the status view there. */
+            if !crate::refdb::is_initial_commit() {
+                die!("No revisions match the given arguments.");
+            }
+            report!("No commits yet");
         }
         if view.lines() > 0 {
             let last = view.lines() - 1;

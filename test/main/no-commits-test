@@ -1,0 +1,42 @@
+#!/bin/sh
+#
+# Test starting in a repository without any commits (issue #445).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=8
+
+steps '
+	:save-display empty.screen
+	:view-status
+	:save-display status.screen
+'
+
+in_work_dir git init -q .
+in_work_dir touch new-file
+
+test_tig
+
+assert_equals 'empty.screen' <<EOF
+ 
+ 
+ 
+ 
+ 
+ 
+[main]                                                                        0%
+EOF
+
+assert_equals 'status.screen' <<EOF
+Initial commit
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+  (no files)
+Untracked files:
+[status] Nothing to update                                                   85%
+EOF
+
+assert_equals stderr <<EOF
+EOF
