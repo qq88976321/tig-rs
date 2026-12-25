@@ -376,22 +376,30 @@ What a run costs before it has loaded anything (peak RSS and start-up instructio
   loaded and std's backtrace symbolizer is not linked in.  Only visible effect: a Rust panic
   with `RUST_BACKTRACE` set prints no frames.
 - **Link layout** (`build.rs`): RELR relocations (`TIG_NO_RELR=1` for a glibc older than
-  2.36), no `DT_INIT`/`DT_FINI`, and the function order of `tools/symbol-order.txt`
-  (`TIG_NO_SYMBOL_ORDER=1` to turn it off).  The kernel maps file pages in 64 kB windows
-  around each fault, so what a run costs is the windows around the code it executes, and
-  every separate cluster of executed code costs up to 64 kB more.  The generator models
-  exactly that (windows at a random offset, cut off at the ends of the mapping; and, for
-  a page cache that holds the file in large folios, which Linux 6.18 maps whole: every
-  touched 64 kB block of the file) and
-  searches (simulated annealing over groups of functions used by the same scenarios) for
-  the order with the smallest weighted cost: executed code sits at both ends of the text,
-  the part every run needs last (next to `.plt`), the never executed functions in between.
+  2.36), no `DT_INIT`/`DT_FINI`, no `.eh_frame`/`.eh_frame_hdr` (`tools/no-eh-frame.ld`;
+  nothing unwinds, and the 49 kB sat behind `.rodata` where the kernel mapped them along
+  with it or not, depending on the page cache: 0-45 kB per run; `TIG_KEEP_EH_FRAME=1`
+  keeps them for a debugger or profiler that unwinds by CFI), and the function order of
+  `tools/symbol-order.txt` (`TIG_NO_SYMBOL_ORDER=1` to turn it off).  What a run costs is
+  not the code it executes but what the kernel maps around it: the 64 kB window around
+  each fault (aligned in the address space, so at a random offset in the text; cut off at
+  the end of the mapping, but *moved* to its start, so executing the first page of the
+  text maps its first 16 pages) and every large folio of the page cache that such a
+  window reaches into, whole.  Every border between executed and unused code therefore
+  costs 30-60 kB on average and up to 124 kB, depending on the run and on the folios the
+  binary happens to be cached in.  The generator models exactly that (16 window offsets x
+  single pages, 64 kB and 128 kB folios) and searches (simulated annealing over groups of
+  functions used by the same scenarios) for the order with the smallest weighted
+  expected cost.  The result is one run of executed code that ends where the text ends
+  (next to `.plt`): the part every run needs last, the status view in front of it, then
+  the main view, tree, help, ...; the never executed functions first.  One border per
+  scenario; a scenario pays for the code of those nested inside it.
   **Regenerate the file** with `tools/gen-symbol-order.py --repo <a large repository>`
-  (needs valgrind and numpy; prints the expected kB of text per scenario) and rebuild after
-  changes that add or rename hot functions, after merges and after toolchain updates; a
-  stale file is harmless for behaviour but costs RSS.  Code that runs in the spawned child
-  before `execve()` (`io::child_exec`) is invisible to valgrind and listed by name in the
-  script (`CHILD_CODE`).
+  (needs valgrind and numpy, about a minute; prints the expected kB of text per scenario)
+  and rebuild after changes that add or rename hot functions, after merges and after
+  toolchain updates; a stale file is harmless for behaviour but costs RSS.  Code that
+  runs in the spawned child before `execve()` (`io::child_exec`) is invisible to valgrind
+  and listed by name in the script (`CHILD_CODE`).
 - **Cold paths out of line**: `error!`/`die!`/`warn!`/`report!` format in `#[cold]`
   functions; rarely used request handlers are `#[inline(never)]` (some `#[cold]`) so that
   the order file can move them away from the hot text.
@@ -429,8 +437,11 @@ RSS of file-backed pages also depends on the page cache: a binary that was just 
 (linked, copied) is completely cached and every fault maps a full window; after
 `echo 1 > /proc/sys/vm/drop_caches` only what was read is, and the same binary measures
 up to 100 kB less, and where the cache holds large folios (`cp` creates 64 kB ones, a
-link or readahead others; visible in `/proc/kpageflags`) whole folios are mapped.  Compare
-binaries in the same state.  `/proc/<pid>/smaps` (per mapping)
+link a different mixture of 16 kB, 64 kB and 128 kB ones *every time*; visible in
+`/proc/kpageflags`) whole folios are mapped.  Relinking the same sources moved the peak RSS
+of the status scenario between 4458 and 4548 kB while its code had two borders in the
+text.  Compare binaries in the same state, and a new layout both freshly linked and
+copied.  `/proc/<pid>/smaps` (per mapping)
 and `/proc/<pid>/pagemap` (per page) at exit show where the pages are.
 
 The results in `bench/results/comparison.txt` were measured while a loop that only waits still

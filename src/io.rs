@@ -834,6 +834,12 @@ unsafe fn spawn_child(setup: &mut ChildSetup) -> libc::pid_t {
 /// * `env`: extra `NAME=value` strings for the child (`&[]` = C `NULL`).
 /// * `custom`: `IO_RD_*` flags for `IO_RD`, an fd for `IO_RP`/`IO_AP`/`IO_FG` (-1 = none).
 pub fn io_exec<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, env: &[BString], argv: &[S], custom: i32) -> bool {
+    io_exec_args(io, type_, dir, env, argv.len(), &|i| argv[i].as_ref(), custom)
+}
+
+/// `io_exec()` for any kind of argument list: one copy of the code instead of one per
+/// argument type (two of them were in the text every start-up executes).
+fn io_exec_args<'a>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, env: &[BString], argc: usize, arg: &dyn Fn(usize) -> &'a [u8], custom: i32) -> bool {
     let mut pipefds: [c_int; 2] = [-1, -1];
     let read_from_stdin = type_ == IO_RD && (custom & IO_RD_FORWARD_STDIN) != 0;
     let read_with_stderr = type_ == IO_RD && (custom & IO_RD_WITH_STDERR) != 0;
@@ -841,9 +847,9 @@ pub fn io_exec<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, e
 
     io_init(io);
 
-    if let (Some(dir), Some(arg0)) = (dir, argv.first()) {
-        if dir == cstr(arg0.as_ref()) {
-            return io_open!(io, "%s%s", dir, argv.get(1).map(|arg| arg.as_ref()));
+    if let (Some(dir), Some(arg0)) = (dir, (argc > 0).then(|| arg(0))) {
+        if dir == cstr(arg0) {
+            return io_open!(io, "%s%s", dir, (argc > 1).then(|| arg(1)));
         }
     }
 
@@ -852,17 +858,17 @@ pub fn io_exec<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, e
      * system calls: the NUL-terminated argument vector, the directory, the environment
      * strings and the trace line.
      */
-    let mut arg_data: Vec<u8> = Vec::with_capacity(argv.iter().map(|arg| arg.as_ref().len() + 1).sum());
-    let mut arg_ptrs: Vec<*const c_char> = Vec::with_capacity(argv.len() + 1);
-    for arg in argv {
-        arg_data.extend_from_slice(cstr(arg.as_ref()));
+    let mut arg_data: Vec<u8> = Vec::with_capacity((0..argc).map(|i| arg(i).len() + 1).sum());
+    let mut arg_ptrs: Vec<*const c_char> = Vec::with_capacity(argc + 1);
+    for i in 0..argc {
+        arg_data.extend_from_slice(cstr(arg(i)));
         arg_data.push(0);
     }
     {
         let mut pos = 0;
-        for arg in argv {
+        for i in 0..argc {
             arg_ptrs.push(unsafe { arg_data.as_ptr().add(pos) } as *const c_char);
-            pos += cstr(arg.as_ref()).len() + 1;
+            pos += cstr(arg(i)).len() + 1;
         }
         arg_ptrs.push(std::ptr::null());
     }
@@ -873,8 +879,8 @@ pub fn io_exec<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, e
     let cenv: Vec<std::ffi::CString> = env.iter().filter(|var| !cstr(var).is_empty()).map(|var| to_cstring(var)).collect();
     let trace_line = if type_ != IO_FG && trace_file().is_some() {
         let mut line: Vec<u8> = Vec::with_capacity(arg_data.len() + 1);
-        for arg in argv {
-            line.extend_from_slice(cstr(arg.as_ref()));
+        for i in 0..argc {
+            line.extend_from_slice(cstr(arg(i)));
             line.push(b' ');
         }
         line.push(b'\n');

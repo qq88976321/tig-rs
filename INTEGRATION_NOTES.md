@@ -200,6 +200,26 @@ PORTING.md, "Fixed footprint":
   large scenarios (measured, not adopted).  `-C llvm-args=-hot-cold-split` moves 300 cold
   regions out and changes the executed set by 3 %; `-C force-unwind-tables=no` does not
   shrink `.eh_frame` on this target.
+* **After 35 merged fixes the status scenario was level with C again** (4555 vs 4552 kB),
+  although no function it executes had grown (174 kB before and after).  Three things,
+  none of them in the merged code: (1) which folios the page cache holds a freshly linked
+  binary in differs from link to link, and a 128 kB folio at a border between executed
+  and unused code maps all of it: the same sources measured 4458-4548 kB over five
+  links; (2) the layout had two such borders for status (its own code at the start of
+  the text, the common code at the end), and the model of the generator was wrong about
+  the first: a fault-around window that would begin before the mapping is moved, not
+  cut, so the first page of the text always brings 64 kB, and a large folio behind it
+  comes whole; (3) the annealing had not converged (4 x 8000 steps; different seeds
+  differed by 2 %).  Now: the kernel's rules in the model, a cheaper evaluation and
+  2 x 50000 steps, which puts all executed code in one run at the end of the text
+  (status text 216-236 kB instead of 282-340); `.eh_frame` is discarded (it was mapped
+  or not with `.rodata`, 0-45 kB); `io_exec()` is compiled once instead of per argument
+  type (3.5 kB of the common code).  Status 4376-4416 kB, all six small scenarios at
+  least 65 kB below C whether linked or copied.  What did *not* work: averaging the
+  model with an optimistic one for large folios, and minimising the risk of exceeding a
+  per-scenario budget; both chose layouts that measured 10-30 kB worse in start-up, help
+  and status.  Tree is the scenario with the least room (its code is the outermost of
+  the four tightest ones).
 * **The refs of git.git (1000 tags) cost 45 kB more than in C** (16 byte slots in both
   tables, names stored twice, 72 byte refs); now ~15 kB less than C.
 * Wall time of the scenarios that wait for git (log, diff, blame, tree, refs) is git's:

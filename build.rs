@@ -113,6 +113,21 @@ fn main() {
     //   unaffected.
     println!("cargo:rustc-link-arg-bin=tig-rs=-Wl,-init=__tig_no_init,-fini=__tig_no_fini");
 
+    // * No unwind tables: the release profile aborts on panic and the binary carries its own
+    //   `_Unwind_*` stubs (src/main.rs), so nothing reads `.eh_frame`/`.eh_frame_hdr` at run
+    //   time.  They are 49 kB of the read-only mapping right behind `.rodata`, and whether
+    //   the kernel maps them along with it (fault-around, large folios) differs from link to
+    //   link: 0-45 kB of resident memory.  Cost: debuggers and profilers that unwind by CFI
+    //   get no frames from tig's own code; set TIG_KEEP_EH_FRAME=1 at build time for those.
+    //   lld only (as the symbol order).
+    println!("cargo:rerun-if-changed=tools/no-eh-frame.ld");
+    println!("cargo:rerun-if-env-changed=TIG_KEEP_EH_FRAME");
+    let no_eh_frame = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("tools/no-eh-frame.ld");
+    if no_eh_frame.exists() && env::var_os("TIG_KEEP_EH_FRAME").is_none() && env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo:rustc-link-arg-bin=tig-rs=-Wl,-T,{}", no_eh_frame.display());
+        println!("cargo:rustc-link-arg-bin=tig-rs=-Wl,--no-eh-frame-hdr");
+    }
+
     // ncursesw is split into libncursesw + libtinfo on this platform.
     println!("cargo:rustc-link-lib=ncursesw");
     println!("cargo:rustc-link-lib=tinfo");

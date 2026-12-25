@@ -11,13 +11,12 @@ ones; code that no scenario below executes (error paths, rarely used commands) i
 apart and never paged in.  Only the placement of functions changes, not the code.
 
 How: every scenario is run under `valgrind --tool=callgrind --dump-instr=yes` inside a pty
-(`script`), the executed instruction addresses are mapped to the symbols of the binary and
-the symbols are sorted by (number of scenarios using them, set of scenarios, address).
-
-The executed functions are placed at the *end* of the text, the most widely used last, after
-all the functions that were not executed: the end is where the linker puts `.init`, `.fini`
-and `.plt`, which every run touches anyway, and functions that are not in the file (added
-after it was generated) land there too, next to the hot code instead of far away from it.
+(`script`) and the executed instruction addresses are mapped to the symbols of the binary.
+The functions that no scenario executes form one block; the executed ones are placed
+behind it, ending where the text ends (and, if that is cheaper, some in front of it), in
+the order that a model of the kernel's fault-around finds cheapest: see optimize().
+Functions that are not in the file (added after it was generated) land behind the listed
+ones, next to the code every run needs instead of far away from it.
 
 Usage:  cargo build --release && tools/gen-symbol-order.py [--repo DIR] [--binary PATH]
         cargo build --release          # relink with the new order
@@ -153,36 +152,54 @@ PAGE = 4096
 WINDOW = 16         # pages the kernel maps around a file fault (fault_around_bytes = 64 kB)
 CHILD_CODE = ("2io10child_main", "2io10child_exec")
 # How much a kB of each scenario counts in the layout.  The small scenarios are where the
-# fixed footprint is all there is; the first three are the tightest against the C binary.
-WEIGHTS = {"help": 1.0, "tree": 1.0, "status": 1.0, "startup-tiny": 0.6, "blame": 0.4, "refs": 0.4}
-OTHER_WEIGHT = 0.15
+# fixed footprint is all there is; help is the tightest against the C binary.
+WEIGHTS = {"help": 1.5, "startup-tiny": 1.0, "status": 1.0, "tree": 0.8, "blame": 0.3, "refs": 0.3}
+OTHER_WEIGHT = 0.1
+# What the page cache holds the binary in decides what a fault maps, and that differs from
+# link to link: (pages per folio, share).  Single pages or small folios; 64 kB folios (`cp`,
+# parts of a fresh link); 128 kB ones (now and then).
+FOLIOS = ((1, 0.45), (16, 0.40), (32, 0.15))
 
 
-def optimize(order, masks, symbols, touched, weights, names, text_offset, file_page, restarts=4, steps=8000):
+def optimize(order, masks, symbols, touched, weights, names, text_offset, file_page, restarts=2, steps=50000):
     """Lay out the text: returns (head, tail), the executed functions to place before and
     after the block of functions that no scenario executes (`order`: the executed functions,
     lowest address first).
 
-    What a scenario costs is not the pages it executes but the 64 kB windows the kernel maps
-    around them: with the pages p0 < p1 < ... touched and the window grid at a random
-    offset, the expected number of mapped pages is 1 + sum(min(p[k] - p[k-1], WINDOW)) plus
-    the overhang before p0 and after the last page, on average (WINDOW - 1) / 2 pages each
-    but never beyond the mapping.  So every separate cluster of a scenario's code costs up
-    to 64 kB extra, and a good layout keeps the code of each scenario in one run, or in two
-    that sit at the two ends of the text (where there is no overhang): the code every run
-    needs at the very end, next to .init/.fini/.plt, the parts specific to some views
-    next to it or at the very start, the unused functions in between.  The weighted sum over
-    the scenarios is minimised by simulated annealing over the order of the *groups* of
-    functions used by the same set of scenarios (the unused functions are one more group),
-    starting from the given order.  Deterministic (fixed seed).
+    What a scenario costs is not the pages it executes but what the kernel maps around them
+    (mm/memory.c, do_fault_around(); mm/filemap.c, filemap_map_pages(); Linux 6.18):
 
-    That is the kernel's behaviour while the page cache holds the file in single pages.
-    Where it holds it in large folios, a fault maps whole folios (Linux 6.18), and which
-    folios there are depends on how the file got into the cache: `cp` leaves 64 kB folios
-    aligned in the file, a link or a read after memory pressure something else.  For a
-    layout that is good either way the cost is the mean of the window model and of "every
-    touched 64 kB block of the file is mapped".  `file_page`: index of the text's first
-    page in the file."""
+    * a fault maps the 64 kB window around it.  The windows are aligned in the address
+      space, i.e. at a random offset in the text (ASLR), and cut off at the end of the
+      mapping; a window that would begin before the mapping is not cut off but begins with
+      the mapping, so executing anything on the first page of the text maps its first 16
+      pages whatever the offset;
+    * every large folio of the page cache that the window reaches into is mapped whole.
+      Which folios there are depends on how the file got into the cache: `cp` leaves 64 kB
+      folios aligned in the file, a link a different mixture of 4 kB to 128 kB ones every
+      time (FOLIOS).
+
+    So every border between executed and unused code costs 30 kB (single pages) to 60 kB
+    (64 kB folios) on average and up to 124 kB, and the cheapest layout for a scenario is
+    one run of code that ends where the mapping ends: the code every run needs at the very
+    end, next to .init/.fini/.plt, in front of it what most scenarios need, and so on.  What
+    the best nesting is, and whether something is better off at the start of the text, is
+    left to a search: the expected size of the mapped text (mean over the 16 window offsets
+    and the folio sizes), weighted over the scenarios, is minimised by simulated annealing
+    over the order of the *groups* of functions used by the same set of scenarios (the
+    unused functions are one more group), starting from the given order.  Deterministic
+    (fixed seed).  `file_page`: index of the text's first page in the file.
+
+    The model is exact for single pages and an upper bound for large folios: there, a page
+    of a folio that an earlier fault mapped does not fault any more, so its window does
+    not count, and which page of a folio runs first the profile does not tell.  (Tried:
+    averaging with the lower bound, and minimising the risk of exceeding a per-scenario
+    budget instead of the mean.  Both measured worse than this.)
+
+    A function counts as touched from its first to its last executed byte (holes of whole
+    pages inside one function are rare).  For one window offset and folio size the pages
+    whose execution maps page q are a range [lowest[q], highest[q]], so with the running
+    count of touched pages a layout is evaluated with two table look-ups per scenario."""
     import math
     import random
     import numpy as np
@@ -196,13 +213,16 @@ def optimize(order, masks, symbols, touched, weights, names, text_offset, file_p
     sizes = np.array([aligned(i) for i in order] + [cold_size], dtype=np.int64)
     per_scenario = []
     for used in touched:
-        func = [n + 1]
-        offs = [0]
+        mask = np.zeros(n + 2, dtype=bool)
+        low = np.zeros(n + 2, dtype=np.int64)
+        high = np.zeros(n + 2, dtype=np.int64)
+        mask[n + 1] = True
         for i, grains in used.items():
-            for grain in grains:
-                func.append(slot[i])
-                offs.append(grain * GRAIN)
-        per_scenario.append((np.array(func, dtype=np.int64), np.array(offs, dtype=np.int64)))
+            k = slot[i]
+            mask[k] = True
+            low[k] = min(grains) * GRAIN
+            high[k] = max(low[k], min(max(grains) * GRAIN + GRAIN, symbols[i][1]) - 1)
+        per_scenario.append((mask, low, high))
 
     groups = [[n]]                   # the unused block, then runs with the same scenario set
     for k, i in enumerate(order):
@@ -211,36 +231,50 @@ def optimize(order, masks, symbols, touched, weights, names, text_offset, file_p
         else:
             groups.append([k])
     groups = [np.array(group, dtype=np.int64) for group in groups]
-    overhang = [sum(min(u, d) for u in range(WINDOW)) / WINDOW for d in range(WINDOW + 1)]
+
+    # The kernel model.  The mapping begins with the page of the first function and ends
+    # behind .init/.fini/.plt (0x60 bytes).
+    page_count = (text_offset + int(sizes.sum()) + 0x60) // PAGE + 1
+    every_page = np.arange(page_count)
+    lowest, highest, share_of = [], [], []
+    for folio, share in FOLIOS:
+        for offset in range(WINDOW):
+            begin = np.maximum((every_page + offset) // WINDOW * WINDOW - offset, 0)
+            end = np.minimum(begin + WINDOW, page_count)
+            begin = np.maximum((begin + file_page) // folio * folio - file_page, 0)
+            end = np.minimum(-(-(end + file_page) // folio) * folio - file_page, page_count)
+            # executing page p maps [begin[p], end[p]); both are monotonic in p
+            lowest.append(np.searchsorted(end, every_page, side="right"))
+            highest.append(np.searchsorted(begin, every_page, side="right"))
+            share_of.append(share / WINDOW)
+    lowest, highest, share_of = np.array(lowest), np.array(highest), np.array(share_of)
+    scenario_weights = np.array(weights)
+    tail_marker = np.array([n + 1], dtype=np.int64)
 
     def cost(group_order, detail=False):
-        perm = np.concatenate([groups[g] for g in group_order])
-        ends = text_offset + np.cumsum(sizes[perm])
-        start = np.empty(n + 2, dtype=np.int64)
-        start[perm] = np.concatenate(([text_offset], ends[:-1]))
-        start[n + 1] = ends[-1]
-        last_page = (int(ends[-1]) + 0x60) // PAGE
-        total = 0.0
-        costs = []
-        for (func, offs), weight in zip(per_scenario, weights):
-            pages = np.unique((start[func] + offs) // PAGE)
-            mapped = (1 + int(np.minimum(np.diff(pages), WINDOW).sum())
-                      + overhang[min(WINDOW, int(pages[0]))] + overhang[min(WINDOW, last_page - int(pages[-1]))])
-            blocks, counts = np.unique((pages + file_page) // WINDOW, return_counts=False), None
-            folio = WINDOW * len(blocks)
-            folio -= max(0, file_page - int(blocks[0]) * WINDOW)
-            folio -= max(0, (int(blocks[-1]) + 1) * WINDOW - (file_page + last_page + 1))
-            mapped = (mapped + folio) / 2
-            costs.append(mapped)
-            total += weight * mapped
-        return (total, costs) if detail else total
+        perm = np.concatenate([groups[g] for g in group_order] + [tail_marker])
+        ends = text_offset + np.cumsum(sizes[perm[:-1]])
+        start = np.concatenate(([text_offset], ends))        # by position in the layout
+        running = np.zeros((len(per_scenario), page_count + 1), dtype=np.int16)
+        for row, (mask, low, high) in enumerate(per_scenario):
+            selected = mask[perm]
+            func = perm[selected]
+            begin = start[selected]
+            first = (begin + low[func]) // PAGE
+            last = (begin + high[func]) // PAGE
+            delta = np.bincount(first, minlength=page_count) - np.bincount(last + 1, minlength=page_count + 1)[:page_count]
+            running[row, 1:] = np.cumsum(np.cumsum(delta) > 0)
+        mapped = (running[:, highest] > running[:, lowest]).sum(axis=2)       # scenario x state
+        mean = mapped @ share_of
+        total = float(mean @ scenario_weights)
+        return (total, mean, mapped.max(axis=1)) if detail else total
 
     rng = random.Random(20261225)
     count = len(groups)
     initial = list(range(count))
-    first_total, first = cost(initial, True)
+    first_total, first, _ = cost(initial, True)
     best, best_order = first_total, initial
-    t0, t1 = 1.5, 0.02
+    t0, t1 = 1.5, 0.01
     for _ in range(restarts):
         current_order = initial[:]
         current = first_total
@@ -262,10 +296,10 @@ def optimize(order, masks, symbols, touched, weights, names, text_offset, file_p
                 current_order, current = candidate, value
                 if current < best:
                     best, best_order = current, current_order[:]
-    _, last = cost(best_order, True)
-    print("layout: expected kB of text mapped per scenario, all at the end -> optimised", file=sys.stderr)
-    for name, a, b in zip(names, first, last):
-        print("  %-14s %5d -> %5d" % (name, a * PAGE // 1024, b * PAGE // 1024), file=sys.stderr)
+    _, last, worst = cost(best_order, True)
+    print("layout: expected kB of text mapped per scenario, all at the end -> optimised (worst case)", file=sys.stderr)
+    for name, a, b, c in zip(names, first, last, worst):
+        print("  %-14s %5d -> %5d  (%d)" % (name, a * PAGE // 1024, b * PAGE // 1024, c * PAGE // 1024), file=sys.stderr)
     split = best_order.index(0)
     head = [order[k] for g in best_order[:split] for k in groups[g]]
     tail = [order[k] for g in best_order[split + 1:] for k in groups[g]]
