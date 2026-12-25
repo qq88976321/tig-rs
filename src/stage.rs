@@ -24,7 +24,7 @@ use crate::io::{default_encoding, encoding_arg, get_path_encoding, io_done, io_g
 use crate::keys::get_view_key;
 use crate::line::*;
 use crate::main_view::{main_status_exists, main_view};
-use crate::options::{diff_context_arg, diff_prefix_arg, ignore_space_arg, opt, word_diff_arg};
+use crate::options::{diff_context_arg, diff_order_arg, diff_prefix_arg, ignore_space_arg, opt, word_diff_arg};
 use crate::pager::pager_common_read;
 use crate::parse::{parse_chunk_header, ChunkHeader};
 use crate::prompt::prompt_yesno;
@@ -897,10 +897,11 @@ fn stage_open(mut view: V, flags: OpenFlags) -> StatusCode {
     let space_arg = ignore_space_arg();
     let prefix_arg = diff_prefix_arg();
     let word_arg = word_diff_arg();
+    let order_arg = diff_order_arg();
 
     let no_head_diff_argv = GIT_DIFF_STAGED_INITIAL!(encoding_arg(), context_arg, space_arg, new_name);
-    let index_show_argv = GIT_DIFF_STAGED!(encoding_arg(), context_arg, prefix_arg, space_arg, word_arg, old_name, new_name);
-    let files_show_argv = GIT_DIFF_UNSTAGED!(encoding_arg(), context_arg, prefix_arg, space_arg, word_arg, old_name, new_name);
+    let index_show_argv = GIT_DIFF_STAGED!(encoding_arg(), order_arg, context_arg, prefix_arg, space_arg, word_arg, old_name, new_name);
+    let files_show_argv = GIT_DIFF_UNSTAGED!(encoding_arg(), order_arg, context_arg, prefix_arg, space_arg, word_arg, old_name, new_name);
     /* Diffs for unmerged entries are empty when passing the new
      * path, so leave out the new path. */
     let files_unmerged_argv = argv![

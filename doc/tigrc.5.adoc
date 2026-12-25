@@ -78,6 +78,11 @@ the Git configuration:
 
 	The path to the root of the working tree.
 
+'diff.orderFile'::
+
+	The file with the order in which the stage view lists the files of
+	staged and unstaged changes, like 'git-diff(1)' does.
+
 'gui.encoding'::
 
 	The encoding to use for displaying file content.

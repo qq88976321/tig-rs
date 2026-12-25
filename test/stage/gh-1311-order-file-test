@@ -1,0 +1,104 @@
+#!/bin/sh
+#
+# The stage view honours diff.orderFile like git diff does (GitHub issue #1311).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=16
+
+git_init
+
+test_setup_work_dir()
+{
+	git_add a "1"
+	git_add b "1"
+	git_add c "1"
+	git_commit --message="Initial commit"
+	printf '2\n' > a
+	printf '2\n' > b
+	printf '2\n' > c
+	git add a b
+	printf '3\n' > a
+	printf '3\n' > b
+	printf 'c\nb\n' > .git/order-file
+	git config diff.orderFile .git/order-file
+}
+
+# From the main view: all unstaged and all staged changes.
+tig_script 'main' '
+	:enter
+	:view-diff
+	:save-display unstaged.screen
+	:view-close
+	:2
+	:enter
+	:view-diff
+	:save-display staged.screen
+'
+test_tig
+
+# From a subdirectory: a relative path is relative to the top of the working tree.
+mkdir -p "$work_dir/sub"
+tig_script 'subdir' '
+	:5
+	:enter
+	:maximize
+	:save-display subdir.screen
+'
+work_dir="$work_dir/sub"
+test_tig status
+
+assert_equals 'unstaged.screen' <<EOF
+ c | 2 +-
+ b | 2 +-
+ a | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/c b/c
+index 56a6051..0cfbf08 100644
+--- a/c
++++ b/c
+@@ -1 +1 @@
+-1
+\ No newline at end of file
++2
+diff --git a/b b/b
+[stage] Press '<Enter>' to jump to file diff - line 1 of 27                  51%
+EOF
+
+assert_equals 'staged.screen' <<EOF
+ b | 2 +-
+ a | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/b b/b
+index 56a6051..0cfbf08 100644
+--- a/b
++++ b/b
+@@ -1 +1 @@
+-1
+\ No newline at end of file
++2
+diff --git a/a b/a
+index 56a6051..0cfbf08 100644
+[stage] Press '<Enter>' to jump to file diff - line 1 of 20                  70%
+EOF
+
+assert_equals 'subdir.screen' <<EOF
+ c | 2 +-
+ b | 2 +-
+ a | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/c b/c
+index 56a6051..0cfbf08 100644
+--- a/c
++++ b/c
+@@ -1 +1 @@
+-1
+\ No newline at end of file
++2
+diff --git a/b b/b
+[stage] Press '<Enter>' to jump to file diff - line 1 of 27                  51%
+EOF

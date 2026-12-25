@@ -40,22 +40,23 @@ macro_rules! GIT_DIFF_STAGED_INITIAL {
     };
 }
 
-/// `GIT_DIFF_STAGED(encoding_arg, context_arg, prefix_arg, space_arg, word_diff_arg, old_name, new_name)`
+/// `GIT_DIFF_STAGED(encoding_arg, order_arg, context_arg, prefix_arg, space_arg, word_diff_arg, old_name, new_name)`
 ///
-/// Not in C: `--ita-invisible-in-index` (also in `GIT_DIFF_STAGED_FILES`) keeps paths added
+/// Not in C: `order_arg` (also in `GIT_DIFF_UNSTAGED`) is `-O<file>` for `diff.orderFile`,
+/// which the plumbing commands do not read themselves; `--ita-invisible-in-index` (also in `GIT_DIFF_STAGED_FILES`) keeps paths added
 /// with `git add --intent-to-add` out of the staged changes; they are unstaged additions.
 #[macro_export]
 macro_rules! GIT_DIFF_STAGED {
-    ($encoding_arg:expr, $context_arg:expr, $prefix_arg:expr, $space_arg:expr, $word_diff_arg:expr, $old_name:expr, $new_name:expr) => {
-        $crate::argv!["git", "diff-index", $encoding_arg, "--textconv", "--patch-with-stat", "-C", "--cached", "--ita-invisible-in-index", "--diff-filter=ACDMRTXB", $crate::argv::DIFF_ARGS, "%(cmdlineargs)", $context_arg, $prefix_arg, $space_arg, $word_diff_arg, "HEAD", "--", $old_name, $new_name]
+    ($encoding_arg:expr, $order_arg:expr, $context_arg:expr, $prefix_arg:expr, $space_arg:expr, $word_diff_arg:expr, $old_name:expr, $new_name:expr) => {
+        $crate::argv!["git", "diff-index", $encoding_arg, "--textconv", "--patch-with-stat", "-C", "--cached", "--ita-invisible-in-index", "--diff-filter=ACDMRTXB", $order_arg, $crate::argv::DIFF_ARGS, "%(cmdlineargs)", $context_arg, $prefix_arg, $space_arg, $word_diff_arg, "HEAD", "--", $old_name, $new_name]
     };
 }
 
-/// `GIT_DIFF_UNSTAGED(encoding_arg, context_arg, prefix_arg, space_arg, word_diff_arg, old_name, new_name)`
+/// `GIT_DIFF_UNSTAGED(encoding_arg, order_arg, context_arg, prefix_arg, space_arg, word_diff_arg, old_name, new_name)`
 #[macro_export]
 macro_rules! GIT_DIFF_UNSTAGED {
-    ($encoding_arg:expr, $context_arg:expr, $prefix_arg:expr, $space_arg:expr, $word_diff_arg:expr, $old_name:expr, $new_name:expr) => {
-        $crate::argv!["git", "diff-files", $encoding_arg, "--textconv", "--patch-with-stat", "-C", $crate::argv::DIFF_ARGS, "%(cmdlineargs)", $context_arg, $prefix_arg, $space_arg, $word_diff_arg, "--", $old_name, $new_name]
+    ($encoding_arg:expr, $order_arg:expr, $context_arg:expr, $prefix_arg:expr, $space_arg:expr, $word_diff_arg:expr, $old_name:expr, $new_name:expr) => {
+        $crate::argv!["git", "diff-files", $encoding_arg, "--textconv", "--patch-with-stat", "-C", $order_arg, $crate::argv::DIFF_ARGS, "%(cmdlineargs)", $context_arg, $prefix_arg, $space_arg, $word_diff_arg, "--", $old_name, $new_name]
     };
 }
 

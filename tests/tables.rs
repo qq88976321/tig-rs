@@ -113,8 +113,8 @@ fn tables_match_c() {
 
     dump_argv(&mut out, "DIFF_INITIAL", &tig::GIT_DIFF_INITIAL!("E", "C", "X", "S", "old", "new"));
     dump_argv(&mut out, "DIFF_STAGED_INITIAL", &tig::GIT_DIFF_STAGED_INITIAL!("E", "X", "S", "new"));
-    dump_argv(&mut out, "DIFF_STAGED", &tig::GIT_DIFF_STAGED!("E", "X", "P", "S", "W", "old", "new"));
-    dump_argv(&mut out, "DIFF_UNSTAGED", &tig::GIT_DIFF_UNSTAGED!("E", "X", "P", "S", "W", "old", "new"));
+    dump_argv(&mut out, "DIFF_STAGED", &tig::GIT_DIFF_STAGED!("E", "OF", "X", "P", "S", "W", "old", "new"));
+    dump_argv(&mut out, "DIFF_UNSTAGED", &tig::GIT_DIFF_UNSTAGED!("E", "OF", "X", "P", "S", "W", "old", "new"));
     dump_argv(&mut out, "DIFF_STAGED_FILES", &tig::GIT_DIFF_STAGED_FILES!("O"));
     dump_argv(&mut out, "DIFF_UNSTAGED_FILES", &tig::GIT_DIFF_UNSTAGED_FILES!("O"));
     dump_argv(&mut out, "DIFF_BLAME", &tig::GIT_DIFF_BLAME!("E", "X", "P", "S", "W", "new"));

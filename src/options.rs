@@ -735,6 +735,31 @@ pub fn diff_context_arg() -> &'static [u8] {
     detach(&arg[..])
 }
 
+/// Not in C: `-O<file>` for the `diff.orderFile` of the Git configuration, or empty.
+static DIFF_ORDER_ARG: Global<BString> = Global::new(Vec::new());
+
+/// The option that makes `git diff-index` and `git diff-files` order the files like
+/// `git diff` does; unlike the porcelain they do not read `diff.orderFile` themselves.
+pub fn diff_order_arg() -> &'static [u8] {
+    detach(&DIFF_ORDER_ARG.get()[..])
+}
+
+/// `diff.orderFile = value`; the last value wins, an empty one unsets it, as in Git.
+#[cold]
+#[inline(never)]
+fn set_diff_order_file(value: &[u8]) {
+    let arg = DIFF_ORDER_ARG.get();
+    let mut path = BString::new();
+
+    arg.clear();
+    /* A relative path is relative to the top of the working tree, which is where the
+     * diff commands are run (repo.exec_dir). */
+    if !value.is_empty() && path_expand(&mut path, SIZEOF_STR, Some(value)) {
+        arg.extend_from_slice(b"-O");
+        arg.extend_from_slice(&path);
+    }
+}
+
 pub fn diff_prefix_arg() -> &'static [u8] {
     /* --default-prefix did not exist before Git 2.41. */
     if opt().diff_noprefix {
@@ -2501,6 +2526,8 @@ fn read_repo_config_option(name: &[u8], value: &[u8]) -> StatusCode {
         }
     } else if strcmp(name, b"log.follow") == 0 && !opt().file_args.is_null() && opt().file_args.len() < 2 {
         parse_bool(opt_log_follow(), value);
+    } else if strcmp(name, b"diff.orderfile") == 0 {
+        set_diff_order_file(value);
     }
 
     SUCCESS

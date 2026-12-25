@@ -268,8 +268,8 @@ toggle d|untracked directory info|status-show-untracked-dirs
 toggle ||view split|vertical-split
 git DIFF_INITIAL: [git] [diff] [E] [--no-color] [--patch-with-stat] [C] [X] [S] [--] [old] [new]
 git DIFF_STAGED_INITIAL: [git] [diff] [E] [--no-color] [--patch-with-stat] [--cached] [X] [S] [--] [] [new]
-git DIFF_STAGED: [git] [diff-index] [E] [--textconv] [--patch-with-stat] [-C] [--cached] [--ita-invisible-in-index] [--diff-filter=ACDMRTXB] [%(diffargs)] [%(cmdlineargs)] [X] [P] [S] [W] [HEAD] [--] [old] [new]
-git DIFF_UNSTAGED: [git] [diff-files] [E] [--textconv] [--patch-with-stat] [-C] [%(diffargs)] [%(cmdlineargs)] [X] [P] [S] [W] [--] [old] [new]
+git DIFF_STAGED: [git] [diff-index] [E] [--textconv] [--patch-with-stat] [-C] [--cached] [--ita-invisible-in-index] [--diff-filter=ACDMRTXB] [OF] [%(diffargs)] [%(cmdlineargs)] [X] [P] [S] [W] [HEAD] [--] [old] [new]
+git DIFF_UNSTAGED: [git] [diff-files] [E] [--textconv] [--patch-with-stat] [-C] [OF] [%(diffargs)] [%(cmdlineargs)] [X] [P] [S] [W] [--] [old] [new]
 git DIFF_STAGED_FILES: [git] [diff-index] [O] [%(cmdlineargs)] [--diff-filter=ACDMRTXB] [-C] [--cached] [--ita-invisible-in-index] [HEAD] [--] [%(fileargs)]
 git DIFF_UNSTAGED_FILES: [git] [diff-files] [O] [%(cmdlineargs)] [--] [%(fileargs)]
 git DIFF_BLAME: [git] [diff-files] [E] [--textconv] [--patch-with-stat] [-C] [X] [P] [S] [W] [--] [new]
