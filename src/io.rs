@@ -462,11 +462,13 @@ struct IoWait {
     coalesce: bool,
     /// `CLOCK_MONOTONIC` ns before which coalescing must not be (re)entered.
     hold_until: i64,
+    /// Consecutive waits that ended with data (or end of file) on the pipe.
+    streak: u32,
 }
 
 impl IoWait {
     const fn new() -> IoWait {
-        IoWait { pipe_cap: 0, small_reads: 0, coalesce: false, hold_until: 0 }
+        IoWait { pipe_cap: 0, small_reads: 0, coalesce: false, hold_until: 0, streak: 0 }
     }
 }
 
@@ -647,6 +649,167 @@ pub fn io_trace(msg: &[u8]) -> bool {
     true
 }
 
+extern "C" {
+    static environ: *const *const c_char;
+}
+
+/// What the child of [`io_exec`] needs between its creation and `execvp()`.
+struct ChildSetup<'a> {
+    type_: IoType,
+    custom: i32,
+    pipefds: [c_int; 2],
+    read_from_stdin: bool,
+    read_with_stderr: bool,
+    trace: Option<(&'a std::ffi::CStr, &'a [u8])>,
+    /// Directory to change to, or null.
+    cdir: *const c_char,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+    /// The signal mask of the parent before it blocked everything for the spawn.
+    sigmask: libc::sigset_t,
+}
+
+/// The process environment after `putenv()` of each of `vars` (`NAME=value` replaces or
+/// appends, a bare `NAME` removes), as a NULL-terminated vector for `execvpe()`.
+unsafe fn environ_with(vars: &[std::ffi::CString]) -> Vec<*const c_char> {
+    let mut env: Vec<*const c_char> = Vec::new();
+    let mut entry = environ;
+
+    while !entry.is_null() && !(*entry).is_null() {
+        env.push(*entry);
+        entry = entry.add(1);
+    }
+    for var in vars {
+        let bytes = var.as_bytes();
+        let name_len = bytes.iter().position(|&c| c == b'=').unwrap_or(bytes.len());
+        let name = &bytes[..name_len];
+        let same_name = |entry: *const c_char| {
+            let entry = std::ffi::CStr::from_ptr(entry).to_bytes();
+            entry.len() > name_len && &entry[..name_len] == name && entry[name_len] == b'='
+        };
+
+        if name_len == bytes.len() {
+            env.retain(|&entry| !same_name(entry));
+        } else if let Some(pos) = env.iter().position(|&entry| same_name(entry)) {
+            env[pos] = var.as_ptr();
+        } else {
+            env.push(var.as_ptr());
+        }
+    }
+    env.push(std::ptr::null());
+    env
+}
+
+/// The child side of C `io_exec()`: wire up the standard descriptors, change directory and
+/// exec.  Runs in the address space of the suspended parent (see [`spawn_child`]): system
+/// calls only, nothing that allocates or touches shared state.
+unsafe fn child_exec(setup: &ChildSetup) -> ! {
+    let ChildSetup { type_, custom, pipefds, read_from_stdin, read_with_stderr, .. } = *setup;
+
+    if type_ != IO_FG {
+        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+        let mut readfd = if type_ == IO_WR {
+            pipefds[0]
+        } else if type_ == IO_RP {
+            custom
+        } else {
+            devnull
+        };
+        let writefd = if type_ == IO_RD || type_ == IO_RP || type_ == IO_AP { pipefds[1] } else { devnull };
+        let errorfd = open_trace(devnull, setup.trace);
+
+        /* Inject stdin given on the command line. */
+        if read_from_stdin {
+            readfd = libc::dup(libc::STDIN_FILENO);
+        }
+
+        libc::dup2(readfd, libc::STDIN_FILENO);
+        libc::dup2(writefd, libc::STDOUT_FILENO);
+        if read_with_stderr {
+            libc::dup2(writefd, libc::STDERR_FILENO);
+        } else {
+            libc::dup2(errorfd, libc::STDERR_FILENO);
+        }
+
+        if devnull != errorfd {
+            libc::close(errorfd);
+        }
+        libc::close(devnull);
+        if pipefds[0] != -1 {
+            libc::close(pipefds[0]);
+        }
+        if pipefds[1] != -1 {
+            libc::close(pipefds[1]);
+        }
+    } else if custom != -1 {
+        libc::dup2(custom, libc::STDIN_FILENO);
+        libc::close(custom);
+    }
+
+    if !setup.cdir.is_null() && libc::chdir(setup.cdir) == -1 {
+        libc::_exit(errno());
+    }
+
+    /* C: signal(SIGHUP/SIGINT/SIGPIPE, SIG_DFL), which also undoes an inherited SIG_IGN.
+     * Every other signal the parent catches goes back to the default as well (exec would do
+     * that anyway): once the mask is restored a handler must not run in this child, which
+     * still shares the parent's memory. */
+    libc::signal(libc::SIGHUP, libc::SIG_DFL);
+    libc::signal(libc::SIGINT, libc::SIG_DFL);
+    libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    for sig in 1..=64 {
+        let mut action: libc::sigaction = std::mem::zeroed();
+
+        if libc::sigaction(sig, std::ptr::null(), &mut action) == 0 && action.sa_sigaction != libc::SIG_DFL && action.sa_sigaction != libc::SIG_IGN {
+            libc::signal(sig, libc::SIG_DFL);
+        }
+    }
+    libc::sigprocmask(libc::SIG_SETMASK, &setup.sigmask, std::ptr::null_mut());
+
+    if (*setup.argv).is_null() {
+        /* No command at all: C would crash inside execvp(NULL). */
+        *libc::__errno_location() = libc::EFAULT;
+    } else {
+        libc::execvpe(*setup.argv, setup.argv, setup.envp);
+    }
+
+    libc::close(libc::STDOUT_FILENO);
+    libc::_exit(errno());
+}
+
+extern "C" fn child_main(arg: *mut libc::c_void) -> c_int {
+    unsafe { child_exec(&*(arg as *const ChildSetup)) }
+}
+
+/// Stack of the child between its creation and `execvpe()`, which builds the candidate
+/// paths of the `$PATH` search on the stack (at most `PATH_MAX + NAME_MAX`).
+const CHILD_STACK_SIZE: usize = 12 * 1024;
+
+/// C: `fork()`.  The child is created the way `vfork()`/`posix_spawn()` do it
+/// (`CLONE_VM | CLONE_VFORK`): it borrows the address space of the parent, which sleeps
+/// until the child has called `execve()` or `_exit()`.  Nothing is copied: no page tables
+/// (a `fork()` of tig costs more than everything else the parent does for a short git
+/// command) and no copy-on-write faults in the parent afterwards.  For the outside the
+/// result is the same as a fork: a child process doing the same system calls.
+///
+/// The child runs [`child_exec`] on a buffer in this frame, i.e. on the parent's stack
+/// below everything that is in use (as with `vfork()`, but in a frame of its own), with
+/// all signals blocked until the handlers are reset.
+#[inline(never)]
+unsafe fn spawn_child(setup: &mut ChildSetup) -> libc::pid_t {
+    let mut stack = std::mem::MaybeUninit::<[u8; CHILD_STACK_SIZE]>::uninit();
+    let top = (std::hint::black_box(stack.as_mut_ptr()) as usize + CHILD_STACK_SIZE) & !15;
+    let mut all: libc::sigset_t = std::mem::zeroed();
+
+    libc::sigfillset(&mut all);
+    libc::sigprocmask(libc::SIG_BLOCK, &all, &mut setup.sigmask);
+    let pid = libc::clone(child_main, top as *mut libc::c_void, libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD, setup as *mut ChildSetup as *mut libc::c_void);
+    let error = errno();
+    libc::sigprocmask(libc::SIG_SETMASK, &setup.sigmask, std::ptr::null_mut());
+    *libc::__errno_location() = error;
+    pid
+}
+
 /// C `io_exec(io, type, dir, env, argv, custom)`.
 ///
 /// * `dir`: `None` = C `NULL`.  NB the C special case `dir == argv[0]` (open file
@@ -714,84 +877,31 @@ pub fn io_exec<S: AsRef<[u8]>>(io: &mut Io, type_: IoType, dir: Option<&[u8]>, e
     let parent_end = (type_ == IO_WR) as usize;
     let child_end = (type_ != IO_WR) as usize;
 
-    io.pid = unsafe { libc::fork() };
-    if io.pid != 0 {
-        if io.pid == -1 {
-            io.error = errno();
-        }
-        if pipefds[child_end] != -1 {
-            unsafe { libc::close(pipefds[child_end]) };
-        }
-        if io.pid != -1 {
-            io.pipe = pipefds[parent_end];
-            return true;
-        }
-    } else {
-        unsafe {
-            if type_ != IO_FG {
-                let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-                let mut readfd = if type_ == IO_WR {
-                    pipefds[0]
-                } else if type_ == IO_RP {
-                    custom
-                } else {
-                    devnull
-                };
-                let writefd = if type_ == IO_RD || type_ == IO_RP || type_ == IO_AP { pipefds[1] } else { devnull };
-                let errorfd = open_trace(devnull, trace);
+    /* putenv() in the child, done ahead: the environment the child execs with. */
+    let child_env: Vec<*const c_char> = if cenv.is_empty() { Vec::new() } else { unsafe { environ_with(&cenv) } };
+    let mut setup = ChildSetup {
+        type_,
+        custom,
+        pipefds,
+        read_from_stdin,
+        read_with_stderr,
+        trace,
+        cdir: cdir.as_ref().map_or(std::ptr::null(), |cdir| cdir.as_ptr()),
+        argv: arg_ptrs.as_ptr(),
+        envp: if cenv.is_empty() { unsafe { environ } } else { child_env.as_ptr() },
+        sigmask: unsafe { std::mem::zeroed() },
+    };
 
-                /* Inject stdin given on the command line. */
-                if read_from_stdin {
-                    readfd = libc::dup(libc::STDIN_FILENO);
-                }
-
-                libc::dup2(readfd, libc::STDIN_FILENO);
-                libc::dup2(writefd, libc::STDOUT_FILENO);
-                if read_with_stderr {
-                    libc::dup2(writefd, libc::STDERR_FILENO);
-                } else {
-                    libc::dup2(errorfd, libc::STDERR_FILENO);
-                }
-
-                if devnull != errorfd {
-                    libc::close(errorfd);
-                }
-                libc::close(devnull);
-                if pipefds[0] != -1 {
-                    libc::close(pipefds[0]);
-                }
-                if pipefds[1] != -1 {
-                    libc::close(pipefds[1]);
-                }
-            } else if custom != -1 {
-                libc::dup2(custom, libc::STDIN_FILENO);
-                libc::close(custom);
-            }
-
-            if let Some(cdir) = &cdir {
-                if libc::chdir(cdir.as_ptr()) == -1 {
-                    libc::_exit(errno());
-                }
-            }
-
-            for var in &cenv {
-                libc::putenv(var.as_ptr() as *mut c_char);
-            }
-
-            libc::signal(libc::SIGHUP, libc::SIG_DFL);
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-
-            if arg_ptrs[0].is_null() {
-                /* No command at all: C would crash inside execvp(NULL). */
-                *libc::__errno_location() = libc::EFAULT;
-            } else {
-                libc::execvp(arg_ptrs[0], arg_ptrs.as_ptr());
-            }
-
-            libc::close(libc::STDOUT_FILENO);
-            libc::_exit(errno());
-        }
+    io.pid = unsafe { spawn_child(&mut setup) };
+    if io.pid == -1 {
+        io.error = errno();
+    }
+    if pipefds[child_end] != -1 {
+        unsafe { libc::close(pipefds[child_end]) };
+    }
+    if io.pid != -1 {
+        io.pipe = pipefds[parent_end];
+        return true;
     }
 
     if pipefds[parent_end] != -1 {
@@ -877,6 +987,9 @@ fn wait_timer_fd(timer: &mut WaitTimer) -> i32 {
 
 /// Reads below `capacity / IO_SMALL_READ_DIV` count as "the writer trickles".
 const IO_SMALL_READ_DIV: i32 = 16;
+/// Number of consecutive waits that found data after which the shared timer replaces the
+/// per-call timeout.
+const IO_TIMER_AFTER: u32 = 8;
 /// Number of consecutive small reads after which the waits are coalesced.
 const IO_COALESCE_AFTER: u32 = 32;
 /// After the writer nearly filled the pipe during a coalesced wait: no coalescing for 100 ms.
@@ -907,7 +1020,22 @@ fn pollin_ready(revents: libc::c_short) -> bool {
 ///   writer closes the pipe -- and then takes whatever has accumulated.  The first data of a
 ///   load, a writer that pauses and the end of the output are handled without that delay,
 ///   and a writer fast enough to fill the pipe within the period switches coalescing off.
+///
+/// All of that only pays while data keeps arriving.  A wait that runs into its bound (git
+/// still computing, e.g. the first second of `git blame`) costs two system calls with the
+/// timer -- arm, poll -- and one with a timeout, exactly like C.  So the timer is only used
+/// after `IO_TIMER_AFTER` consecutive waits that found something, and dropped again by the
+/// first one that did not; short commands never create it.
 fn io_wait_readable(io: &mut Io) -> Option<bool> {
+    if io.wait.streak < IO_TIMER_AFTER {
+        let mut fds = libc::pollfd { fd: io.pipe, events: libc::POLLIN, revents: 0 };
+        let ts = libc::timespec { tv_sec: 0, tv_nsec: IO_WAIT_NSEC };
+        let readable = unsafe { libc::ppoll(&mut fds, 1, &ts, std::ptr::null()) } > 0 && pollin_ready(fds.revents);
+
+        io.wait.streak = if readable { io.wait.streak + 1 } else { 0 };
+        return Some(readable);
+    }
+
     let timer = WAIT_TIMER.get();
     let tfd = wait_timer_fd(timer);
 
@@ -972,6 +1100,7 @@ fn io_wait_readable(io: &mut Io) -> Option<bool> {
                 /* The writer paused: wait for its next write itself. */
                 wait.coalesce = false;
                 wait.small_reads = 0;
+                wait.streak = 0;
             }
             return Some(readable);
         }
@@ -982,7 +1111,12 @@ fn io_wait_readable(io: &mut Io) -> Option<bool> {
         if fds[1].revents != 0 {
             timer.deadline = 0;
         }
-        Some(pollin_ready(fds[0].revents))
+        let readable = pollin_ready(fds[0].revents);
+
+        if !readable {
+            wait.streak = 0;
+        }
+        Some(readable)
     }
 }
 
