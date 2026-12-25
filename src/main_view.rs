@@ -583,6 +583,19 @@ fn main_open(view: V, flags: OpenFlags) -> StatusCode {
 
     view.private::<MainState>().with_graph = graph_display != GraphDisplay::NO;
 
+    /* Issue #1296: flags like --follow or --no-merges do not work with the graph when
+     * they come from the main-options setting either. */
+    if graph_display != GraphDisplay::NO && !opt().main_options.is_null() {
+        for arg in opt().main_options.iter() {
+            let mut rev_flags = RevFlags::default();
+
+            if argv_parse_rev_flag(arg, Some(&mut rev_flags)) && !rev_flags.with_graph {
+                view.private::<MainState>().with_graph = false;
+                break;
+            }
+        }
+    }
+
     if !opt().rev_args.is_null() && main_check_argv(view) {
         main_argv = &pretty_raw_argv;
     }
