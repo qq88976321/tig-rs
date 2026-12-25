@@ -370,15 +370,30 @@ fn tree_read_date(view: V, buf: Option<&mut [u8]>, state: &mut TreeState) -> boo
         return false;
     };
 
-    let text: &[u8] = cstr(buf);
-    let first = text.first().copied().unwrap_or(0);
+    /* Most lines of the log (messages, tree, parent ...) are of no interest: look at the
+     * first byte before anything else, like C does. */
+    let first = buf.first().copied().unwrap_or(0);
 
-    if first == b'c' && get_line_type(text) == LINE_COMMIT {
-        string_copy_rev_from_commit_line(&mut state.commit, text);
-    } else if first == b'a' && get_line_type(text) == LINE_AUTHOR {
-        parse_author_line(text.get("author ".len()..).unwrap_or(b""), Some(&mut state.author), Some(&mut state.author_time));
-    } else if first == b'c' && get_line_type(text) == LINE_COMMITTER {
-        parse_author_line(text.get("committer ".len()..).unwrap_or(b""), Some(&mut state.committer), Some(&mut state.commit_time));
+    if first != b'c' && first != b'a' && first != b':' {
+        return true;
+    }
+
+    let text: &[u8] = cstr(buf);
+
+    if first == b'c' {
+        /* C: `get_line_type(text) == LINE_COMMIT`, else (two branches further down)
+         * `get_line_type(text) == LINE_COMMITTER`. */
+        let type_ = get_line_type(text);
+
+        if type_ == LINE_COMMIT {
+            string_copy_rev_from_commit_line(&mut state.commit, text);
+        } else if type_ == LINE_COMMITTER {
+            parse_author_line(text.get("committer ".len()..).unwrap_or(b""), Some(&mut state.committer), Some(&mut state.commit_time));
+        }
+    } else if first == b'a' {
+        if get_line_type(text) == LINE_AUTHOR {
+            parse_author_line(text.get("author ".len()..).unwrap_or(b""), Some(&mut state.author), Some(&mut state.author_time));
+        }
     } else if first == b':' {
         let Some(pos) = strrchr(text, b'\t') else {
             return true;
