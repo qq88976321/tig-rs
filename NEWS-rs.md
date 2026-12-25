@@ -23,6 +23,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1431 (issue #1430): new option `terminal-title` (bool, default no); when on, the terminal window title is set to `tig (<repo>): <view>` with OSC 0 and the previous title is saved/restored with the xterm title stack.
 - #271: the options menu (`o`) also accepts `j`/`k` to move and `q` to leave, next to the arrow keys and Escape; item hotkeys keep precedence.
 - #1296: rev-list flags in `main-options` that do not work with the revision graph (`--follow`, `--no-merges`, `--author=`, `--grep=`, `-S`, `-G`, `-L`) now disable the graph like they do on the command line, instead of drawing a broken graph.
+- #335: when a terminal resize changes the width of a displayed diff, stage or log view that shows (or is still loading) a diffstat, the view is reloaded so that the diffstat is laid out for the new width.
 
 ## 0.1.0
 

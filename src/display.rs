@@ -1058,6 +1058,23 @@ fn update_views() -> bool {
     is_loading
 }
 
+/// Issue #335: the width of a diffstat is fixed when git is started (`--stat=<width>`, see
+/// `view_exec()`), so reload the displayed views that show one (or may still read one)
+/// when their width changed.
+#[cold]
+fn reload_resized_stat_views(old_widths: [Option<i32>; 2]) {
+    for (i, old_width) in old_widths.into_iter().enumerate() {
+        let Some(view) = display()[i] else { break };
+
+        if old_width != Some(view.width)
+            && crate::view::view_has_flags(view, crate::view::VIEW_FLEX_WIDTH)
+            && (view.pipe || view.line.iter().any(|line| line.type_ == crate::line::LINE_DIFF_STAT))
+        {
+            crate::view::reload_view(view);
+        }
+    }
+}
+
 /// C `get_input(prompt_position, key)`: wait for one key press, updating views and handling
 /// resizes meanwhile.  Returns the key value, or `OK` for a multibyte key.
 pub fn get_input(prompt_position: i32, key: &mut Key) -> i32 {
@@ -1135,12 +1152,14 @@ pub fn get_input(prompt_position: i32, key: &mut Key) -> i32 {
             }
         } else if key_value == KEY_RESIZE {
             let (height, width) = getmaxyx(stdscr());
+            let old_widths = [display()[0].map(|view| view.width), display()[1].map(|view| view.width)];
 
             wresize(status_win(), 1, width);
             mvwin(status_win(), height - 1, 0);
             wnoutrefresh(status_win());
             resize_display();
             redraw_display(true);
+            reload_resized_stat_views(old_widths);
         } else if key_value == key_ctl(b'z' as i32) {
             unsafe {
                 libc::raise(libc::SIGTSTP);
