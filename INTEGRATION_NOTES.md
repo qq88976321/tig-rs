@@ -30,7 +30,7 @@ Verified combinations (suite = all 18 upstream test dirs, 602 assertions with th
 | tree | result |
 |------|--------|
 | this branch alone (main view, graph-v1, blame, tree, grep, test-graph still stubs) | every assertion that does not reach a `todo!()` passes; the failures are exactly the tests that open one of the stubbed views |
-| this branch + `port/maingraph` (01c0a93) + `port/misc` (3eef260), files copied over a scratch copy | **602/602 assertions pass, 0 failures** (3 tests skip themselves, as with C) |
+| this branch + `port/maingraph` (d1f1802; also 01c0a93) + `port/misc` (8e3d598; also 3eef260), their files copied over a scratch copy; a trial octopus merge of the three branches is conflict-free | **602/602 assertions pass, 0 failures** (3 tests skip themselves, as with C) |
 
 What the differential runs covered without finding a difference (C vs Rust, byte-identical
 screens incl. colour attributes unless noted): status/stage (update, revert, split chunk,
