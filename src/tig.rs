@@ -249,7 +249,7 @@ fn view_driver(view: Option<V>, request: Request) -> bool {
         REQ_NEXT | REQ_PREVIOUS => {
             let view = current();
 
-            if let Some(parent) = view.parent {
+            if let Some(parent) = view.parent.filter(|_| !*crate::display::CURRENT_VIEW_FOCUSED_BY_USER.get()) {
                 let line = parent.pos.lineno;
 
                 view_request(Some(parent), request);
@@ -281,6 +281,7 @@ fn view_driver(view: Option<V>, request: Request) -> bool {
             let next = next.expect("displayed view");
 
             set_current_view(next_view);
+            *crate::display::CURRENT_VIEW_FOCUSED_BY_USER.get() = true;
             /* Blur out the title and cursor of the previous view. */
             update_view_title(view);
             draw_view_line(view, view.pos.lineno.wrapping_sub(view.pos.offset) as u32);

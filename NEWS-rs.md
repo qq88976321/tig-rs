@@ -17,6 +17,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1149: with `wrap-lines` and `diff-highlight` both on, diff lines marked up by diff-highlight are wrapped like all other lines (the highlight is carried over to the continuation lines).
 - #1479 (fixes #1283): `tig --follow <file>` no longer fails after the file filter is toggled off with `%`; --follow is left out of the git command while the filter is disabled.
 - #1466: tig exits with "Lost connection to the terminal" instead of spinning at 100% CPU when the terminal has gone away without a SIGHUP reaching tig.
+- #1477: after moving focus with view-next (Tab) in a split view, next/previous (Up/Down) move the cursor in the focused view instead of always driving the parent view; opening or maximizing a view restores the old behaviour.
 
 ## 0.1.0
 

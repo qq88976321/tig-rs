@@ -1,0 +1,87 @@
+#!/bin/sh
+#
+# Test that next/previous act on the view focused with view-next (PR #1477).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=16
+
+tigrc <<EOF
+set vertical-split = no
+EOF
+
+steps '
+	:957f2b368e6fa5c0757f36b1441e32729ee5e9c7
+	<Enter>
+	<Down>
+	:save-display split-next.screen
+	:view-next
+	:view-next
+	<Down>
+	<Down>
+	:save-display focused-next.screen
+	:view-next
+	<Down>
+	<Enter>
+	<Down>
+	:save-display reopened-next.screen
+'
+
+git_clone 'repo-one'
+
+test_tig
+
+assert_equals 'split-next.screen' <<EOF
+2010-01-03 13:33 +0000 Jørgen Thygesen Brahe o Commit 8 D
+2009-12-26 01:11 +0000 作者                  o Commit 8 C
+2009-12-17 12:49 +0000 René Lévesque         o <v1.0> Commit 8 B
+2009-12-09 00:27 +0000 A. U. Thor            o Commit 8 A
+[main] bb547b114762a30235cee10ca364edcef8c2595c - commit 15 of 50            30%
+commit bb547b114762a30235cee10ca364edcef8c2595c
+Author:     A. U. Thor <a.u.thor@example.com>
+AuthorDate: Wed Dec 9 00:27:20 2009 +0000
+Commit:     Committer <c.ommitter@example.net>
+CommitDate: Wed Dec 9 00:27:20 2009 +0000
+ 
+    Commit 8 A
+ 
+ 
+[diff] bb547b114762a30235cee10ca364edcef8c2595c - line 1 of 7               100%
+EOF
+
+assert_equals 'focused-next.screen' <<EOF
+2010-01-03 13:33 +0000 Jørgen Thygesen Brahe o Commit 8 D
+2009-12-26 01:11 +0000 作者                  o Commit 8 C
+2009-12-17 12:49 +0000 René Lévesque         o <v1.0> Commit 8 B
+2009-12-09 00:27 +0000 A. U. Thor            o Commit 8 A
+[main] bb547b114762a30235cee10ca364edcef8c2595c - commit 15 of 50            30%
+commit bb547b114762a30235cee10ca364edcef8c2595c
+Author:     A. U. Thor <a.u.thor@example.com>
+AuthorDate: Wed Dec 9 00:27:20 2009 +0000
+Commit:     Committer <c.ommitter@example.net>
+CommitDate: Wed Dec 9 00:27:20 2009 +0000
+ 
+    Commit 8 A
+ 
+ 
+[diff] bb547b114762a30235cee10ca364edcef8c2595c - line 3 of 7               100%
+EOF
+
+assert_equals 'reopened-next.screen' <<EOF
+2009-12-17 12:49 +0000 René Lévesque         o <v1.0> Commit 8 B
+2009-12-09 00:27 +0000 A. U. Thor            o Commit 8 A
+2009-11-30 12:05 +0000 Max Power             o Commit 7 E
+2009-11-21 23:43 +0000 Jørgen Thygesen Brahe o Commit 7 D
+[main] e2a0a1c278f898404f90836f6c948ccac6482858 - commit 17 of 50            34%
+commit e2a0a1c278f898404f90836f6c948ccac6482858
+Author:     Jørgen Thygesen Brahe <brache@example.dk>
+AuthorDate: Sat Nov 21 23:43:00 2009 +0000
+Commit:     Committer <c.ommitter@example.net>
+CommitDate: Sat Nov 21 23:43:00 2009 +0000
+ 
+    Commit 7 D
+ 
+ 
+[diff] e2a0a1c278f898404f90836f6c948ccac6482858 - line 1 of 7               100%
+EOF

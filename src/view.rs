@@ -1855,6 +1855,7 @@ pub fn split_view(mut prev: V, mut view: V) {
 
     display()[1] = Some(view);
     set_current_view(if opt().focus_child { 1 } else { 0 });
+    *crate::display::CURRENT_VIEW_FOCUSED_BY_USER.get() = false;
     view.parent = Some(prev);
     resize_display();
 
@@ -1886,6 +1887,7 @@ pub fn maximize_view(view: V, redraw: bool) {
 
     *display() = [None, None];
     set_current_view(0);
+    *crate::display::CURRENT_VIEW_FOCUSED_BY_USER.get() = false;
     display()[current_view()] = Some(view);
     resize_display();
     if redraw {

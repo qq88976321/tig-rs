@@ -38,6 +38,9 @@ pub static DISPLAY: Global<[Option<V>; 2]> = Global::new([None, None]);
 
 /// `unsigned int current_view`: the index of the current view in `display`.
 pub static CURRENT_VIEW: Global<usize> = Global::new(0);
+/// C `current_view_focused_by_user` (PR #1477): true when the user moved focus with
+/// view-next (Tab).  Next/previous then act on the focused view instead of the parent view.
+pub static CURRENT_VIEW_FOCUSED_BY_USER: Global<bool> = Global::new(false);
 
 /// `static WINDOW *display_win[2]`.
 static DISPLAY_WIN: Global<[*mut WINDOW; 2]> = Global::new([std::ptr::null_mut(); 2]);
