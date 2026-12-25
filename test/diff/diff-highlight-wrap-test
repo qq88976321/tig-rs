@@ -41,7 +41,7 @@ test_tig show
 
 assert_equals 'wrapped.screen' <<EOF
 commit 4e95cbad970ef374a429f897e55a66509
-383a940
++383a940
 Refs: [master]
 Author:     A. U. Thor <a.u.thor@example
 +.com>

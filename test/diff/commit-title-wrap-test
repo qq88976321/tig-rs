@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 
 . libtest.sh
 . libgit.sh
@@ -24,7 +25,7 @@ EOF
 
 assert_equals 'wrapped-commit-title.screen' <<EOF
 commit 1b4c64b595aeb4de1d317d669faacd3c1
-d82f0b0
++d82f0b0
 Author: A. U. Thor <author@example.com>
 Date:   Sun Jul 2 15:01:24 2017 +0200
 

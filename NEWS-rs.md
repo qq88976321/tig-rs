@@ -4,6 +4,7 @@
 
 Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas/tig).
 
+- With `wrap-lines` enabled, the continuation lines of the first line of a view are marked with `+` and count as part of that line, like those of all other lines.
 - #779, #1238: with `wrap-lines` enabled, the stage view can stage, unstage and revert single lines, partial chunks, whole chunks and split chunks that contain wrapped lines (the patch is rebuilt from the unwrapped text); the "Staging is not supported for wrapped lines" refusal is gone.
 - #1233: in a stage view showing several files, `status-update` on a file whose diff has no chunks (empty new or deleted file, pure rename or copy, mode change) now updates that file by applying its diff header; updating all files from a stage view opened from the main view includes such files instead of failing with "Failed to update files".
 - #1017: the stage view of an untracked symbolic link shows `symbolic link to <target>` instead of the content of the file the link points to (dangling links and links to directories can be shown too).

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 
 . libtest.sh
 . libgit.sh
@@ -20,7 +21,7 @@ test_tig show
 
 assert_equals 'wrapped.screen' <<EOF
 commit ee912870202200a0b9cf4fd86ba572432
-12d341e
++12d341e
 Refs: [master]
 Author:     Jonas Fonseca <jonas.fonseca
 +@gmail.com>

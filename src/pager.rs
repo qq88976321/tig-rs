@@ -79,28 +79,23 @@ fn add_pager_refs(view: V, commit_id: &[u8]) {
 #[inline(never)]
 fn pager_wrap_line(view: V, data: &[u8], type_: LineType) -> Option<usize> {
     let mut view = view;
-    let mut first_line = 0;
-    let mut has_first_line = false;
+    let mut first_line = None;
     let mut data = cstr(data);
     let mut lineno = 0;
 
-    while !data.is_empty() || !has_first_line {
+    while !data.is_empty() || first_line.is_none() {
         let mut width = 0;
         let mut trimmed = 0;
         let mut start = 0;
-        let wrapped = first_line != 0;
+        let wrapped = first_line.is_some();
         let linelen = utf8_length(data, &mut start, 0, &mut width, view.width as usize, &mut trimmed, wrapped, opt().tab_size);
         let data_start = &data[start..];
 
         let Some(line) = add_line_text_at_(view, view.lines(), data_start, linelen, type_, 1, wrapped) else {
             break;
         };
-        if !has_first_line {
-            first_line = view.lines() - 1;
-            has_first_line = true;
-        }
-
         if !wrapped {
+            first_line = Some(line);
             lineno = view.line[line].lineno();
         }
 
@@ -110,11 +105,7 @@ fn pager_wrap_line(view: V, data: &[u8], type_: LineType) -> Option<usize> {
         data = &data_start[linelen..];
     }
 
-    if has_first_line {
-        Some(first_line)
-    } else {
-        None
-    }
+    first_line
 }
 
 /// C `pager_common_read(view, data, type, &line)`: add `data` (`None`: C `NULL`, nothing to
