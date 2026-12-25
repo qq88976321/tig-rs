@@ -31,6 +31,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #408: refs view keeps the sort field chosen with `:toggle sort-field` across reloads (it used to fall back to the ref name while keeping the sort order).
 - #984: graph v1 (`commit-title-graph = v1`) no longer draws branch points with the initial-commit symbol; only commits without parents get it, as in graph v2.
 - #862: `color.branch.plain` from the git configuration no longer overrides the colour set by `color.branch.local` (both map to `main-ref` in the default `git-colors`); it still applies when `color.branch.local` is not set.
+- #1279: a cursor colour defined by an attribute instead of a background colour (`color cursor default default reverse`, also `underline`/`standout`) now covers the whole line, not only the drawn text.
 
 ## 0.1.0
 

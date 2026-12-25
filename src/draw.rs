@@ -84,9 +84,15 @@ struct ChgatState {
     row: i32,
     /// The colour pair of the held back call; -1: none.
     color: i32,
+    /// The attributes of the held back call: 0 as in C, except for the cursor line
+    /// (see [`set_view_attr`]).
+    attr: curses::attr_t,
 }
 
-static CHGAT: Global<ChgatState> = Global::new(ChgatState { row: -1, color: -1 });
+static CHGAT: Global<ChgatState> = Global::new(ChgatState { row: -1, color: -1, attr: 0 });
+
+/// The attributes that can be seen on a blank cell.
+const BLANK_VISIBLE_ATTRS: curses::attr_t = curses::A_REVERSE | curses::A_STANDOUT | curses::A_UNDERLINE;
 
 /// Start holding back the `wchgat()` calls for window line `row` of `view`.
 #[inline]
@@ -103,7 +109,7 @@ fn flush_view_attr(view: V) {
     let state = CHGAT.get();
 
     if state.row >= 0 && state.color >= 0 && curses::getyx(view.win).0 == state.row {
-        curses::wchgat(view.win, -1, 0, state.color);
+        curses::wchgat(view.win, -1, state.attr, state.color);
     }
     state.row = -1;
     state.color = -1;
@@ -126,6 +132,15 @@ fn set_view_attr(mut view: V, type_: LineType) {
         let info = get_line_info(Some(view.keymap.expect("view keymap").name), type_);
         let color = color_id(info.color_pair);
         let state = CHGAT.get();
+        /* Upstream issue #1279: C recolours the rest of the line with the colour pair only
+         * (attribute 0), so a cursor defined by an attribute instead of a background
+         * colour (`color cursor default default reverse`) covered just the text.  The
+         * cursor line takes its visible attributes along to the right edge. */
+        let fill = if type_ == LINE_CURSOR || type_ == LINE_CURSOR_BLUR {
+            info.attr as curses::attr_t & BLANK_VISIBLE_ATTRS
+        } else {
+            0
+        };
 
         curses::wattrset(view.win, curses::COLOR_PAIR(color) | info.attr as curses::attr_t);
         if state.row >= 0 && curses::getyx(view.win).0 == state.row {
@@ -133,12 +148,13 @@ fn set_view_attr(mut view: V, type_: LineType) {
                 curses::touchline(view.win, state.row, 1);
             }
             state.color = color;
+            state.attr = fill;
         } else {
             /* Not (or no longer) on the line: whatever was held back for it has been
              * overwritten up to the right edge. */
             state.row = -1;
             state.color = -1;
-            curses::wchgat(view.win, -1, 0, color);
+            curses::wchgat(view.win, -1, fill, color);
         }
         view.curtype = type_;
     }
