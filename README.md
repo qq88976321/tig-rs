@@ -5,8 +5,9 @@
 A Rust port of [tig](https://github.com/jonas/tig), the text-mode interface for Git.
 
 It is based on upstream commit `fb7835f` (2.6.1-27) and keeps tig's command line, key
-bindings and `~/.tigrc`. It behaves the same, with less time and memory. This is an independent
-project, not an official tig release.
+bindings and `~/.tigrc`. On top of that it fixes a number of upstream bugs and includes
+several pull requests that upstream has not merged. This is an independent project, not
+an official tig release.
 
 ## Install
 
@@ -64,17 +65,24 @@ These environment variables matter at build time:
 
 ## Differences from upstream
 
-Only the name of the program and an additional configuration file, see
-[NEWS-rs.md](NEWS-rs.md).
+[NEWS-rs.md](NEWS-rs.md) has the full list. Some highlights:
 
-The usage is that of tig: see the [manual](doc/manual.adoc) and
+- Stage, unstage and revert single lines in the stage view with `wrap-lines` enabled.
+- Unstage empty and renamed files from the stage view.
+- SHA-256 repositories, and repositories without commits.
+- `j`, `k` and `q` work in the options menu.
+- New options `show-loading` and `terminal-title`, the `--describe` argument and the
+  `TIGRC_EXTRA` environment variable.
+
+The usage is otherwise that of tig: see the [manual](doc/manual.adoc) and
 [tigrc(5)](doc/tigrc.5.adoc).
 
 ## Configuration
 
 tig-rs reads your tig configuration, `~/.tigrc` or `~/.config/tig/config`, and then
 `~/.config/tig-rs/config`, which has the same syntax and takes precedence. The original tig does
-not read the second file, so it is the place for everything that should differ between the two.
+not read the second file, so it is the place for options that only tig-rs knows (tig warns about
+them) and for everything that should differ between the two.
 
 If `XDG_CONFIG_HOME` is set, it replaces `~/.config`. `TIGRC_EXTRA` names another file to read
 instead of `~/.config/tig-rs/config`; an empty value turns it off. To leave out your tig
@@ -84,7 +92,7 @@ configuration, run tig-rs with an empty `TIGRC_USER`.
 
 ```sh
 cargo build --release
-./run-tests.sh          # upstream's test suite plus tests for the additions
+./run-tests.sh          # upstream's test suite plus tests for the changes
 cargo test --release
 ```
 
@@ -100,6 +108,20 @@ tig-rs is free software under the [GNU General Public License](COPYING), version
 later, like tig itself. [NOTICE](NOTICE) lists the copyright holders and third-party code.
 
 tig is written by Jonas Fonseca and its
-[contributors](https://github.com/jonas/tig/graphs/contributors). `TIGRC_EXTRA` comes from
-[@psprint](https://github.com/psprint)'s pull request
-[#970](https://github.com/jonas/tig/pull/970).
+[contributors](https://github.com/jonas/tig/graphs/contributors). These upstream pull
+requests were ported to tig-rs or used as a reference:
+
+| Author | Pull requests |
+|---|---|
+| [@casabiancayadav](https://github.com/casabiancayadav) | [#1477](https://github.com/jonas/tig/pull/1477) |
+| [@christarazi](https://github.com/christarazi) | [#1461](https://github.com/jonas/tig/pull/1461) |
+| [@iam-TJ](https://github.com/iam-TJ) | [#1436](https://github.com/jonas/tig/pull/1436) |
+| [@ilyagr](https://github.com/ilyagr) | [#1316](https://github.com/jonas/tig/pull/1316), [#1373](https://github.com/jonas/tig/pull/1373) |
+| [@koutcher](https://github.com/koutcher) | [#1302](https://github.com/jonas/tig/pull/1302) |
+| [@liangkarl](https://github.com/liangkarl) | [#1378](https://github.com/jonas/tig/pull/1378), [#1445](https://github.com/jonas/tig/pull/1445) |
+| [@proski](https://github.com/proski) | [#985](https://github.com/jonas/tig/pull/985) |
+| [@psprint](https://github.com/psprint) | [#970](https://github.com/jonas/tig/pull/970) |
+| [@Rafflesiaceae](https://github.com/Rafflesiaceae) | [#1466](https://github.com/jonas/tig/pull/1466) |
+| [@RealThanhNguyxn](https://github.com/RealThanhNguyxn) | [#1479](https://github.com/jonas/tig/pull/1479) |
+| [@sim590](https://github.com/sim590) | [#1431](https://github.com/jonas/tig/pull/1431) |
+| [@stevenyvr987](https://github.com/stevenyvr987) | [#926](https://github.com/jonas/tig/pull/926), [#945](https://github.com/jonas/tig/pull/945) |
