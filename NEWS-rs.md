@@ -9,6 +9,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1461: `e` (edit) on a commit header or message in the diff and log views rewords the commit with `git history reword` (git 2.54 or newer; older git gets a message instead of "Nothing to edit").
 - #1436 (issue #1435): new command-line option `--describe=<args>` (after the subcommand, e.g. `tig show --describe="--exclude 'next-*' --contains"`): the space-separated words are added to the `git describe --tags` call behind the diff view's `Refs:` line; `tig -h` lists it.
 - #946: `e` (edit) on a diff stat line of the log view opens that file (the new name for renames) instead of reporting "Nothing to edit" or opening a file left over from another view; names git truncated to `.../x` still cannot be edited.
+- #524: Enter on a diff stat line of a merge commit jumps to the combined diff of that file (looked up by name, no longer by position, which picked the wrong file or failed); for a file without combined diff the message is now "The merge has no combined diff for this file" and `%(file)` (edit, blame) still names the selected file.
 
 ## 0.1.0
 

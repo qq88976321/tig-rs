@@ -1,0 +1,102 @@
+#!/bin/sh
+
+. libtest.sh
+. libgit.sh
+
+export LINES=24
+
+steps '
+	:12
+	:enter
+	:save-display conflict.screen
+	:11
+	:enter
+	:save-display no-diff.screen
+	:edit
+	:13
+	:enter
+	:edit
+'
+
+git_init
+
+test_setup_work_dir()
+{
+	printf 'a\nb\nc\n' > conflict.txt
+	echo base > aaa.txt
+	echo base > zzz.txt
+	git add .
+	git_commit --author="$IDENT_A" --message="Base"
+	git checkout -q -b side
+	printf 'a\nside\nc\n' > conflict.txt
+	echo side-a > aaa.txt
+	echo side-z > zzz.txt
+	git_commit --author="$IDENT_A" --message="Side" -a
+	git checkout -q master
+	printf 'a\nmaster\nc\n' > conflict.txt
+	git_commit --author="$IDENT_A" --message="Master" -a
+	git merge side >/dev/null 2>&1
+	printf 'a\nmerged\nc\n' > conflict.txt
+	git_commit --author="$IDENT_A" --message="Merge" -a
+}
+
+test_tig show
+
+assert_equals 'conflict.screen' <<EOF
+commit fcb389559c639b843b57af7c0bf310ce3c057b9e
+Refs: [master]
+Merge: a7a7995 acb8115
+Author:     A. U. Thor <a.u.thor@example.com>
+AuthorDate: Wed Mar 11 12:38:00 2009 +0000
+Commit:     Committer <c.ommitter@example.net>
+CommitDate: Wed Mar 11 12:38:00 2009 +0000
+ 
+    Merge
+ 
+ aaa.txt      | 2 +-
+ conflict.txt | 2 +-
+ zzz.txt      | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+ 
+diff --cc conflict.txt
+index 25f62d5,7144f92..f763426
+--- a/conflict.txt
++++ b/conflict.txt
+@@@ -1,3 -1,3 +1,3 @@@
+  a
+- master
+[diff] Changes to 'conflict.txt' - line 16 of 25                             88%
+EOF
+
+assert_equals 'no-diff.screen' <<EOF
+commit fcb389559c639b843b57af7c0bf310ce3c057b9e
+Refs: [master]
+Merge: a7a7995 acb8115
+Author:     A. U. Thor <a.u.thor@example.com>
+AuthorDate: Wed Mar 11 12:38:00 2009 +0000
+Commit:     Committer <c.ommitter@example.net>
+CommitDate: Wed Mar 11 12:38:00 2009 +0000
+ 
+    Merge
+ 
+ aaa.txt      | 2 +-
+ conflict.txt | 2 +-
+ zzz.txt      | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+ 
+diff --cc conflict.txt
+index 25f62d5,7144f92..f763426
+--- a/conflict.txt
++++ b/conflict.txt
+@@@ -1,3 -1,3 +1,3 @@@
+  a
+- master
+[diff] Press '<Enter>' to jump to file diff - line 11 of 25                  88%
+EOF
+
+assert_equals 'editor.log' <<EOF
+aaa.txt
+side-a
+zzz.txt
+side-z
+EOF

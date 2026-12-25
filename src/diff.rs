@@ -468,6 +468,83 @@ pub fn diff_common_read(mut view: V, data: &[u8], state: &mut DiffState) -> bool
     pager_common_read(view, Some(data), type_, None)
 }
 
+/// The file name of a diff stat line (without graph prefix), the new name for a rename.
+/// Names truncated by git are returned as they are (".../name").  False when `text` has
+/// no name part.
+pub fn diff_stat_get_pathname(text: &[u8], file: &mut Vec<u8>) -> bool {
+    let name = match text.iter().rposition(|&c| c == b'|') {
+        Some(pipe) => text[..pipe].trim_ascii(),
+        None => return false,
+    };
+
+    file.clear();
+
+    let Some(arrow) = strstr(name, b" => ") else {
+        file.extend_from_slice(name);
+        return !name.is_empty();
+    };
+
+    /* Renames: "old => new" or "common/{old => new}/common", either side of the braces
+     * may be empty. */
+    let open = name[..arrow].iter().rposition(|&c| c == b'{');
+    let close = name[arrow..].iter().position(|&c| c == b'}').map(|pos| pos + arrow);
+
+    match (open, close) {
+        (Some(open), Some(close)) => {
+            let new = &name[arrow + 4..close];
+            let mut suffix = &name[close + 1..];
+
+            file.extend_from_slice(&name[..open]);
+            file.extend_from_slice(new);
+            if new.is_empty() && suffix.starts_with(b"/") {
+                suffix = &suffix[1..];
+            }
+            file.extend_from_slice(suffix);
+        }
+        _ => file.extend_from_slice(&name[arrow + 4..]),
+    }
+    !file.is_empty()
+}
+
+/// The file name in the header line of a combined diff; `None` for other headers.
+fn diff_combined_header_pathname(text: &[u8]) -> Option<&[u8]> {
+    text.strip_prefix(b"diff --cc ").or_else(|| text.strip_prefix(b"diff --combined "))
+}
+
+/// The diff stat of a merge commit lists the files changed relative to the first parent,
+/// its combined diff only those changed relative to all parents, so the n-th stat line
+/// does not belong to the n-th diff header.  Look the file up by name instead: `header`
+/// is the first diff header after the stat line `stat`.
+#[cold]
+#[inline(never)]
+fn diff_find_combined_header_from_stat(view: V, stat: usize, header: usize) -> Option<usize> {
+    let mut file = Vec::new();
+
+    if !diff_stat_get_pathname(box_text(view, stat), &mut file) {
+        return None;
+    }
+
+    /* git shortens long names to ".../<end of the name>". */
+    let (file, truncated) = match file.strip_prefix(b"...") {
+        Some(end) if end.starts_with(b"/") => (end, true),
+        _ => (&file[..], false),
+    };
+    let mut line = header;
+
+    while view_has_line(view, line) && view.line[line].type_ != LINE_COMMIT {
+        if view.line[line].type_ == LINE_DIFF_HEADER {
+            if let Some(name) = diff_combined_header_pathname(box_text(view, line)) {
+                if if truncated { name.ends_with(file) } else { name == file } {
+                    return Some(line);
+                }
+            }
+        }
+        line += 1;
+    }
+
+    None
+}
+
 fn diff_find_stat_entry(view: V, line: usize, type_: LineType) -> bool {
     let marker = find_next_line_by_type(view, line, type_);
 
@@ -483,7 +560,14 @@ fn diff_find_stat_entry(view: V, line: usize, type_: LineType) -> bool {
 fn diff_find_header_from_stat(view: V, line: usize) -> Option<usize> {
     if view.line[line].type_ == LINE_DIFF_STAT {
         let mut file_number = 0;
+        let stat = line;
         let mut line = line;
+
+        if let Some(header) = find_line_by_type(view, stat, LINE_DIFF_HEADER, 1, LINE_COMMIT) {
+            if diff_combined_header_pathname(box_text(view, header)).is_some() {
+                return diff_find_combined_header_from_stat(view, stat, header);
+            }
+        }
 
         while view_has_line(view, line) && view.line[line].type_ == LINE_DIFF_STAT {
             file_number += 1;
@@ -512,10 +596,21 @@ fn diff_find_header_from_stat(view: V, line: usize) -> Option<usize> {
     None
 }
 
+/// Is the diff stat line `line` part of a merge commit.
+#[cold]
+#[inline(never)]
+fn diff_stat_in_merge(view: V, line: usize) -> bool {
+    find_line_by_type(view, line, LINE_PP_MERGE, -1, LINE_COMMIT).is_some()
+}
+
 pub fn diff_common_enter(view: V, request: Request, line: usize) -> Request {
     if view.line[line].type_ == LINE_DIFF_STAT {
         let Some(line) = diff_find_header_from_stat(view, line) else {
-            report!("Failed to find file diff");
+            if diff_stat_in_merge(view, line) {
+                report!("The merge has no combined diff for this file");
+            } else {
+                report!("Failed to find file diff");
+            }
             return REQ_NONE;
         };
 
@@ -1042,6 +1137,17 @@ pub fn diff_common_select(mut view: V, line: usize, changes_msg: Option<&[u8]>) 
                     None => env.file_old.clear(),
                 }
                 string_ncopy(&mut env.file, SIZEOF_STR, file);
+                env.lineno = 0;
+                env.goto_lineno = 0;
+                env.blob.clear();
+            }
+        } else if diff_stat_in_merge(view, line) {
+            /* A file the merge has no combined diff for. */
+            let mut file = Vec::new();
+
+            if diff_stat_get_pathname(box_text(view, line), &mut file) && !file.starts_with(b".../") {
+                env.file_old.clear();
+                string_ncopy(&mut env.file, SIZEOF_STR, &file);
                 env.lineno = 0;
                 env.goto_lineno = 0;
                 env.blob.clear();
