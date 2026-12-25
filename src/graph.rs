@@ -1,7 +1,7 @@
 //! graph.c / graph.h — the commit graph interface shared by graph-v1 and graph-v2.
 //!
 //! C has `struct graph` with function pointers and a `private` pointer.  Here [`Graph`] owns
-//! the state common to both implementations (the symbol arena and the commit id interner)
+//! the state common to both implementations (the canvas arena and the commit id interner)
 //! plus an enum with the implementation state; the C function pointers are methods that
 //! dispatch with a `match`, so `main_view.rs`, `draw.rs` and `search.rs` use v1 and v2
 //! interchangeably:
@@ -19,18 +19,32 @@
 //!
 //! # Storage
 //!
-//! * A [`GraphCanvas`] (the per-commit row of symbols) is a `Copy` 8 byte `(start, size)`
-//!   range into the graph's symbol arena `Graph.core.symbols`; C has a `malloc`ed array per
-//!   commit that is `realloc`ed for every symbol.  A canvas is filled by a single
-//!   `render_parents()` call, which appends its symbols at the end of the arena
-//!   ([`GraphCore::canvas_begin`] / [`GraphCore::canvas_append_symbol`]).  Canvases are
-//!   never freed individually; the arena goes away with the graph (`done()`).
-//! * A [`GraphSymbol`] is a `u32` bit set (C: a 4 byte bit field struct).  The colour and
-//!   the `commit`/`boundary`/`initial`/`merge` bits are at the same position for v1 and v2;
-//!   the remaining bits are private to each implementation.
+//! The C program keeps a `malloc`ed array of 4 byte symbols per commit and `realloc`s it for
+//! every symbol; rows are wide (git.git: ~150 symbols on average, 300+ at times), so the
+//! canvases dominate the memory of the main view (~600 of ~840 bytes per commit).  Here:
+//!
+//! * What the outside can observe of a symbol is its two characters, its colour, and for
+//!   the commit symbol the `boundary`/`initial`/`merge` bits.  A rendered symbol is therefore
+//!   reduced to a *glyph class* (which of the `graph_symbol_to_*()` cases it hits; computed
+//!   once by the implementation from the full C bit field) plus the colour: one byte
+//!   ([`GraphSymbol::pack`]).
+//! * A row differs from the row above in a handful of columns only, so each row is stored
+//!   in the byte arena `GraphCore.arena` as a delta against the previous row (runs of
+//!   "same as above" + literal bytes), with a full key row every [`KEY_INTERVAL`] rows.
+//!   That is ~15-30 bytes per commit instead of ~600.
+//! * A [`GraphCanvas`] (C: `struct graph_canvas`) is a `Copy` 8 byte `(start, size)`: the
+//!   arena offset of the row record and the number of symbols.  Canvases are never freed
+//!   individually; the arena goes away with the graph (`done()`).
+//! * [`Graph::symbols`] decodes a row into a one-row cache and hands out a slice of
+//!   [`GraphSymbol`]s.  Decoding the row after the cached one (drawing goes top to bottom)
+//!   applies a single delta; a random row needs at most `KEY_INTERVAL` of them.
 //! * Commit ids are interned to [`GraphId`] integers ([`GraphIds`]): columns compare and
 //!   hash 4 byte integers instead of 40 char strings (C v2: `intern_string()` + a string
-//!   keyed colour hash table; v1: `char id[SIZEOF_REV]` per column).
+//!   keyed colour hash table; v1: `char id[SIZEOF_REV]` per column).  The implementations
+//!   renumber the few ids that are still referenced from time to time
+//!   ([`GraphIds::compact`]), so the interner stays small no matter how long the history is.
+
+use std::cell::UnsafeCell;
 
 use crate::curses::chtype;
 use crate::types::GraphDisplay;
@@ -38,7 +52,15 @@ use crate::types::GraphDisplay;
 pub const GRAPH_COLORS: usize = 14;
 pub const GRAPH_COMMIT_COLOR: i32 = -1;
 
-/// `struct graph_symbol`: one cell (two characters) of the graph.
+/// One cell (two characters) of a rendered graph row: what is left of C's
+/// `struct graph_symbol` once it is rendered.
+///
+/// * bits 0-7: the colour (`symbol->color`; always 0 for the commit symbol, whose colour
+///   is never used: its colour id is `GRAPH_COMMIT_COLOR`),
+/// * `COMMIT`, and for the commit symbol `BOUNDARY`/`INITIAL`/`MERGE`.  `MERGE` is also
+///   set on the first symbol of a row whenever C's `graph->is_merge(canvas)` is true,
+/// * from `IMPL_SHIFT`: the glyph class, an implementation specific index into the
+///   implementation's character tables (see `graph_v1.rs`/`graph_v2.rs`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GraphSymbol(pub u32);
 
@@ -49,8 +71,22 @@ impl GraphSymbol {
     pub const BOUNDARY: u32 = 1 << 9;
     pub const INITIAL: u32 = 1 << 10;
     pub const MERGE: u32 = 1 << 11;
-    /// First bit available for implementation specific flags.
+    /// First bit of the glyph class.
     pub const IMPL_SHIFT: u32 = 12;
+    /// Largest glyph class.
+    pub const GLYPH_MAX: u32 = 12;
+
+    /// A non-commit symbol of glyph class `glyph` (`<= GLYPH_MAX`) and colour `color`.
+    #[inline]
+    pub const fn new(glyph: u32, color: u32) -> GraphSymbol {
+        GraphSymbol((glyph << Self::IMPL_SHIFT) | (color & Self::COLOR_MASK))
+    }
+
+    /// The commit symbol.
+    #[inline]
+    pub const fn new_commit(boundary: bool, initial: bool, merge: bool) -> GraphSymbol {
+        GraphSymbol(Self::COMMIT | ((boundary as u32) << 9) | ((initial as u32) << 10) | ((merge as u32) << 11))
+    }
 
     #[inline]
     pub const fn color(self) -> u32 {
@@ -76,7 +112,12 @@ impl GraphSymbol {
     pub const fn merge(self) -> bool {
         self.0 & Self::MERGE != 0
     }
-    /// Test implementation specific or shared flag bits (any of `bits`).
+    /// The glyph class.
+    #[inline]
+    pub const fn glyph(self) -> usize {
+        ((self.0 >> Self::IMPL_SHIFT) & 0xf) as usize
+    }
+    /// Test flag bits (any of `bits`).
     #[inline]
     pub const fn has(self, bits: u32) -> bool {
         self.0 & bits != 0
@@ -100,13 +141,39 @@ impl GraphSymbol {
             self.color() as i32
         }
     }
+
+    /// The one byte arena form: `glyph << 4 | colour` (at most `0xcd`) or, for the commit
+    /// symbol, `0xd0 | merge << 2 | initial << 1 | boundary`.
+    #[inline]
+    pub const fn pack(self) -> u8 {
+        if self.commit() {
+            (PACKED_COMMIT as u32 | ((self.0 >> 9) & 7)) as u8
+        } else {
+            ((((self.0 >> Self::IMPL_SHIFT) & 0xf) << 4) | (self.0 & 0xf)) as u8
+        }
+    }
+
+    /// Inverse of [`GraphSymbol::pack`].
+    #[inline]
+    pub const fn unpack(byte: u8) -> GraphSymbol {
+        if byte >= PACKED_COMMIT {
+            GraphSymbol(Self::COMMIT | ((byte as u32 & 7) << 9))
+        } else {
+            GraphSymbol(((byte as u32 >> 4) << Self::IMPL_SHIFT) | (byte as u32 & 0xf))
+        }
+    }
 }
 
-/// `struct graph_canvas`: the symbols of one row, as a range of the graph's symbol arena.
-/// `GraphCanvas::default()` is the empty canvas (C: zeroed).
+/// First packed value of the commit symbol.
+const PACKED_COMMIT: u8 = 0xd0;
+
+const _: () = assert!(GRAPH_COLORS <= 16 && (GraphSymbol::GLYPH_MAX << 4 | 0xf) < PACKED_COMMIT as u32);
+
+/// `struct graph_canvas`: the symbols of one row, as a reference into the graph's canvas
+/// arena.  `GraphCanvas::default()` is the empty canvas (C: zeroed).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GraphCanvas {
-    /// Index of the first symbol in `Graph.core.symbols`.
+    /// Offset of the row record in the arena (meaningless while `size` is 0).
     pub start: u32,
     /// The width of the graph array.
     pub size: u32,
@@ -264,6 +331,30 @@ impl GraphIds {
         self.spans.clear();
         self.table.clear();
     }
+
+    /// Forget all ids except those yielded by `live`, which are renumbered 1, 2, ... in the
+    /// order of their old numbers.  Returns the mapping: `remap[old.0 as usize]` is the new
+    /// number (0 for a forgotten id and for `GraphId::NONE`).
+    ///
+    /// An id is only ever needed again while a graph column (or the colour map) refers to
+    /// it; renumbering those keeps the interner, and every table indexed by `GraphId`, at
+    /// the size of the graph's width instead of the size of the history.
+    pub fn compact(&mut self, live: impl IntoIterator<Item = GraphId>) -> Vec<u32> {
+        let mut remap = vec![0u32; self.spans.len() + 1];
+        for id in live {
+            remap[id.0 as usize] = 1;
+        }
+        remap[0] = 0;
+
+        let mut ids = GraphIds::new();
+        for old in 1..remap.len() {
+            if remap[old] != 0 {
+                remap[old] = ids.intern(self.get(GraphId(old as u32))).0;
+            }
+        }
+        *self = ids;
+        remap
+    }
 }
 
 impl Default for GraphIds {
@@ -272,39 +363,285 @@ impl Default for GraphIds {
     }
 }
 
+/*
+ * The canvas arena.
+ */
+
+/// A full row is stored at least every `KEY_INTERVAL` rows, which bounds the number of
+/// deltas needed to decode any row.
+pub const KEY_INTERVAL: u32 = 32;
+
+/* Row record: header byte, LEB128 width, then
+ *  - key row:   `width` packed symbols;
+ *  - delta row: LEB128 distance back to the base record, then until `width` symbols are
+ *               produced: LEB128 count of symbols equal to the base row at the same
+ *               position, LEB128 count of literal symbols, the literal symbols. */
+const RECORD_MERGE: u8 = 1 << 0;
+const RECORD_KEY: u8 = 1 << 1;
+
+#[inline]
+fn put_varint(out: &mut Vec<u8>, mut value: u32) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+#[inline]
+fn get_varint(data: &[u8], pos: &mut usize) -> u32 {
+    let mut value = 0u32;
+    let mut shift = 0;
+    loop {
+        let byte = data[*pos];
+        *pos += 1;
+        value |= ((byte & 0x7f) as u32) << shift;
+        if byte < 0x80 {
+            return value;
+        }
+        shift += 7;
+    }
+}
+
+/// The row most recently decoded by [`GraphCore::canvas_symbols`].
+struct DecodeCache {
+    /// Record offset of the decoded row (`u32::MAX`: nothing decoded).
+    start: u32,
+    /// The decoded row in packed form (the delta base for the next record).
+    packed: Vec<u8>,
+    /// The decoded row.
+    symbols: Vec<GraphSymbol>,
+}
+
 /// The graph state shared by both implementations.
 pub struct GraphCore {
-    /// Symbol arena: the canvases of all rows, in rendering order.
-    pub symbols: Vec<GraphSymbol>,
+    /// Canvas arena: the row records of all canvases, in rendering order.
+    arena: Vec<u8>,
+    /// The row being rendered, packed (between `canvas_begin()` and `canvas_end()`).
+    row: Vec<u8>,
+    /// The packed symbols of the last record in the arena and its offset.
+    last: Vec<u8>,
+    last_start: u32,
+    /// Number of delta records since the last key row.
+    chain: u32,
+    /// Number of records (statistics).
+    records: usize,
+    cache: UnsafeCell<DecodeCache>,
     /// Commit id interner.
     pub ids: GraphIds,
 }
 
 impl GraphCore {
     pub const fn new() -> GraphCore {
-        GraphCore { symbols: Vec::new(), ids: GraphIds::new() }
+        GraphCore {
+            arena: Vec::new(),
+            row: Vec::new(),
+            last: Vec::new(),
+            last_start: u32::MAX,
+            chain: 0,
+            records: 0,
+            cache: UnsafeCell::new(DecodeCache { start: u32::MAX, packed: Vec::new(), symbols: Vec::new() }),
+            ids: GraphIds::new(),
+        }
     }
 
-    /// Start filling `canvas`: it becomes an empty range at the end of the arena.
+    /// Start rendering into `canvas`.  Like in C, where symbols are appended to
+    /// `canvas->symbols`, rendering into a canvas that already has symbols appends to them.
     #[inline]
-    pub fn canvas_begin(&mut self, canvas: &mut GraphCanvas) {
-        canvas.start = self.symbols.len() as u32;
-        canvas.size = 0;
+    pub fn canvas_begin(&mut self, canvas: &GraphCanvas) {
+        self.row.clear();
+        if canvas.size != 0 {
+            self.canvas_reload(canvas);
+        }
     }
 
-    /// C `graph_canvas_append_symbol()`.  `canvas` must be the canvas most recently passed
-    /// to [`GraphCore::canvas_begin`].
+    #[cold]
+    fn canvas_reload(&mut self, canvas: &GraphCanvas) {
+        let symbols = self.canvas_symbols(canvas);
+        let mut row = Vec::with_capacity(symbols.len());
+        row.extend(symbols.iter().map(|symbol| symbol.pack()));
+        self.row = row;
+    }
+
+    /// C `graph_canvas_append_symbol()`: append to the row started by `canvas_begin()`.
     #[inline]
-    pub fn canvas_append_symbol(&mut self, canvas: &mut GraphCanvas, symbol: GraphSymbol) {
-        debug_assert_eq!(canvas.start as usize + canvas.size as usize, self.symbols.len());
-        self.symbols.push(symbol);
-        canvas.size += 1;
+    pub fn canvas_append_symbol(&mut self, symbol: GraphSymbol) {
+        self.row.push(symbol.pack());
     }
 
-    /// `canvas->symbols[0 .. canvas->size]`.
+    /// Number of symbols of the row being rendered.
+    #[inline]
+    pub fn canvas_width(&self) -> usize {
+        self.row.len()
+    }
+
+    /// Store the row started by `canvas_begin()` and make `canvas` refer to it.
+    /// `is_merge` is what C's `graph->is_merge(canvas)` returns for the row (the `merge` bit
+    /// of the full first symbol); it is ignored when the canvas already had symbols.
+    pub fn canvas_end(&mut self, canvas: &mut GraphCanvas, is_merge: bool) {
+        let is_merge = if canvas.size != 0 { self.canvas_is_merge(canvas) } else { is_merge };
+        let start = self.arena.len();
+        let width = self.row.len();
+        assert!(start < (u32::MAX - 16) as usize && width < (u32::MAX / 2) as usize, "graph canvas arena overflow");
+
+        let mut header = if is_merge { RECORD_MERGE } else { 0 };
+        let delta = self.last_start != u32::MAX && self.chain < KEY_INTERVAL && self.encode_delta(header, start);
+        if delta {
+            self.chain += 1;
+        } else {
+            header |= RECORD_KEY;
+            self.arena.push(header);
+            put_varint(&mut self.arena, width as u32);
+            self.arena.extend_from_slice(&self.row);
+            self.chain = 0;
+        }
+
+        std::mem::swap(&mut self.last, &mut self.row);
+        self.last_start = start as u32;
+        self.records += 1;
+        canvas.start = start as u32;
+        canvas.size = width as u32;
+    }
+
+    /// Append the delta record of `self.row` against `self.last`.  Returns false (nothing
+    /// appended) when a key row would not be bigger.
+    fn encode_delta(&mut self, header: u8, start: usize) -> bool {
+        let GraphCore { arena, row, last, .. } = self;
+        let width = row.len();
+        let common = width.min(last.len());
+
+        arena.push(header);
+        put_varint(arena, width as u32);
+        put_varint(arena, start as u32 - self.last_start);
+        let ops = arena.len();
+
+        let mut pos = 0;
+        while pos < width {
+            /* Symbols equal to the row above. */
+            let copy_start = pos;
+            while pos < common && row[pos] == last[pos] {
+                pos += 1;
+            }
+            let copy = pos - copy_start;
+            /* Literals: up to the next run of at least 3 equal symbols (shorter runs cost
+             * as much as the literals they save). */
+            let literal_start = pos;
+            let mut equal = 0;
+            while pos < width {
+                if pos < common && row[pos] == last[pos] {
+                    equal += 1;
+                    if equal == 3 {
+                        pos -= 2;
+                        break;
+                    }
+                } else {
+                    equal = 0;
+                }
+                pos += 1;
+            }
+            put_varint(arena, copy as u32);
+            put_varint(arena, (pos - literal_start) as u32);
+            arena.extend_from_slice(&row[literal_start..pos]);
+        }
+
+        if arena.len() - ops > width {
+            arena.truncate(start);
+            return false;
+        }
+        true
+    }
+
+    /// Decode the record at `start` into the cache.
+    fn decode(&self, start: u32) -> &DecodeCache {
+        /* SAFETY: the cache is only touched here; the graph is used from one thread and
+         * slices handed out by `canvas_symbols()` are documented to be invalidated by the
+         * next call. */
+        let cache = unsafe { &mut *self.cache.get() };
+        if cache.start == start {
+            return cache;
+        }
+
+        /* Walk back to the key row or to the cached row. */
+        let mut chain = [0u32; KEY_INTERVAL as usize + 1];
+        let mut depth = 0;
+        let mut record = start;
+        loop {
+            chain[depth] = record;
+            depth += 1;
+            let data = &self.arena[record as usize..];
+            if data[0] & RECORD_KEY != 0 {
+                break;
+            }
+            let mut pos = 1;
+            get_varint(data, &mut pos);
+            record -= get_varint(data, &mut pos);
+            if record == cache.start {
+                break;
+            }
+        }
+
+        let packed = &mut cache.packed;
+        for &record in chain[..depth].iter().rev() {
+            let data = &self.arena[record as usize..];
+            let mut pos = 1;
+            let width = get_varint(data, &mut pos) as usize;
+            if data[0] & RECORD_KEY != 0 {
+                packed.clear();
+                packed.extend_from_slice(&data[pos..pos + width]);
+                continue;
+            }
+            get_varint(data, &mut pos);
+            packed.resize(width, 0);
+            let mut column = 0;
+            while column < width {
+                column += get_varint(data, &mut pos) as usize;
+                let literals = get_varint(data, &mut pos) as usize;
+                packed[column..column + literals].copy_from_slice(&data[pos..pos + literals]);
+                column += literals;
+                pos += literals;
+            }
+        }
+
+        cache.symbols.clear();
+        cache.symbols.extend(packed.iter().map(|&byte| GraphSymbol::unpack(byte)));
+        if self.arena[start as usize] & RECORD_MERGE != 0 {
+            if let Some(first) = cache.symbols.first_mut() {
+                first.0 |= GraphSymbol::MERGE;
+            }
+        }
+        cache.start = start;
+        cache
+    }
+
+    /// `canvas->symbols[0 .. canvas->size]`.  The slice is valid until the next
+    /// `canvas_symbols()` call for another canvas.
     #[inline]
     pub fn canvas_symbols(&self, canvas: &GraphCanvas) -> &[GraphSymbol] {
-        &self.symbols[canvas.start as usize..(canvas.start + canvas.size) as usize]
+        if canvas.size == 0 {
+            return &[];
+        }
+        &self.decode(canvas.start).symbols
+    }
+
+    /// C `graph->is_merge(canvas)`: `canvas->symbols->merge` (false for an empty canvas).
+    #[inline]
+    pub fn canvas_is_merge(&self, canvas: &GraphCanvas) -> bool {
+        canvas.size != 0 && self.arena[canvas.start as usize] & RECORD_MERGE != 0
+    }
+
+    /// Bytes used by the canvases (statistics).
+    pub fn memory_usage(&self) -> usize {
+        self.arena.len()
+    }
+
+    /// Number of rows stored (statistics).
+    pub fn rows(&self) -> usize {
+        self.records
+    }
+
+    /// Release what is only needed while rendering (the canvases stay valid).
+    pub fn done_rendering(&mut self) {
+        self.row = Vec::new();
     }
 }
 
@@ -347,6 +684,7 @@ impl Graph {
     /// `graph->done_rendering(graph)`: release the row buffers once all commits are read.
     /// The canvases stay valid.
     pub fn done_rendering(&mut self) {
+        self.core.done_rendering();
         match &mut self.imp {
             GraphImpl::V1(graph) => crate::graph_v1::done_graph_rendering(graph, &mut self.core),
             GraphImpl::V2(graph) => crate::graph_v2::done_graph_rendering(graph, &mut self.core),
@@ -383,10 +721,11 @@ impl Graph {
     /// `graph->is_merge(canvas)`: `canvas->symbols->merge` (false for an empty canvas).
     #[inline]
     pub fn is_merge(&self, canvas: &GraphCanvas) -> bool {
-        self.symbols(canvas).first().is_some_and(|symbol| symbol.merge())
+        self.core.canvas_is_merge(canvas)
     }
 
-    /// The symbols of `canvas`.
+    /// The symbols of `canvas` (decoded into the graph's one-row cache: the slice is valid
+    /// until `symbols()`/`foreach_symbol()` is called for another canvas of this graph).
     #[inline]
     pub fn symbols(&self, canvas: &GraphCanvas) -> &[GraphSymbol] {
         self.core.canvas_symbols(canvas)
@@ -395,7 +734,9 @@ impl Graph {
     /// `graph->foreach_symbol(graph, canvas, fn, data)`.  (Iterating [`Graph::symbols`]
     /// directly with [`GraphSymbol::color_id`] is equivalent and avoids the indirect call.)
     pub fn foreach_symbol(&self, canvas: &GraphCanvas, f: GraphSymbolIteratorFn<'_>) {
-        for (i, &symbol) in self.symbols(canvas).iter().enumerate() {
+        for i in 0..canvas.size as usize {
+            /* Re-fetched for every symbol (a cache hit) in case `f` looks at another row. */
+            let symbol = self.symbols(canvas)[i];
             if f(self, symbol, symbol.color_id(), i == 0) {
                 break;
             }
@@ -475,14 +816,18 @@ mod tests {
         let mut core = GraphCore::new();
         let mut first = GraphCanvas::default();
         let mut second = GraphCanvas::default();
-        core.canvas_begin(&mut first);
-        core.canvas_append_symbol(&mut first, GraphSymbol(GraphSymbol::COMMIT | 3));
-        core.canvas_append_symbol(&mut first, GraphSymbol(5));
-        core.canvas_begin(&mut second);
-        core.canvas_append_symbol(&mut second, GraphSymbol(GraphSymbol::MERGE | GraphSymbol::COMMIT));
+        core.canvas_begin(&first);
+        core.canvas_append_symbol(GraphSymbol::new(4, 3));
+        core.canvas_append_symbol(GraphSymbol::new(0, 5));
+        core.canvas_end(&mut first, false);
+        core.canvas_begin(&second);
+        core.canvas_append_symbol(GraphSymbol::new_commit(false, false, true));
+        core.canvas_end(&mut second, true);
+        assert_eq!(core.canvas_symbols(&first)[0].color_id(), 3);
         assert_eq!(core.canvas_symbols(&first).len(), 2);
-        assert_eq!(core.canvas_symbols(&first)[0].color_id(), GRAPH_COMMIT_COLOR);
         assert_eq!(core.canvas_symbols(&first)[1].color_id(), 5);
+        assert_eq!(core.canvas_symbols(&second)[0].color_id(), GRAPH_COMMIT_COLOR);
         assert!(core.canvas_symbols(&second)[0].merge());
+        assert!(core.canvas_is_merge(&second) && !core.canvas_is_merge(&first));
     }
 }
