@@ -1843,6 +1843,10 @@ pub fn update_view_title(view: V) {
     bwrite!(*buf, " %u%%", lines);
     curses::mvwaddstr(window, 0, view.width - count_digits(lines as u64) - 2, buf);
 
+    if display()[current_view()] == Some(view) {
+        crate::display::update_terminal_title(view.name);
+    }
+
     curses::wnoutrefresh(window);
 }
 

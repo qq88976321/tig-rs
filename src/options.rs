@@ -186,6 +186,8 @@ pub struct Options {
     pub status_view: *mut ViewColumn,
     /// `opt_tab_size` (`int`)
     pub tab_size: i32,
+    /// `terminal-title` (`bool`, PR #1431 made optional)
+    pub terminal_title: bool,
     /// `opt_tree_view` (`view_settings`)
     pub tree_view: *mut ViewColumn,
     /// `opt_truncation_delimiter` (`const char *`)
@@ -260,6 +262,7 @@ impl Options {
             status_show_untracked_files: false,
             status_view: std::ptr::null_mut(),
             tab_size: 0,
+            terminal_title: false,
             tree_view: std::ptr::null_mut(),
             truncation_delimiter: None,
             vertical_split: VerticalSplit::HORIZONTAL,
@@ -440,6 +443,7 @@ macro_rules! option_info_table {
         OptionInfo::new("status_show_untracked_files", "bool", OptionValue::Bool(&mut $opt.status_show_untracked_files), ViewFlag::from_bits(ViewFlag::STATUS_LIKE.bits())),
         OptionInfo::new("status_view", "view_settings", OptionValue::ViewSettings(&mut $opt.status_view), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("tab_size", "int", OptionValue::Int(&mut $opt.tab_size), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
+        OptionInfo::new("terminal_title", "bool", OptionValue::Bool(&mut $opt.terminal_title), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("tree_view", "view_settings", OptionValue::ViewSettings(&mut $opt.tree_view), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("truncation_delimiter", "const char *", OptionValue::Str(&mut $opt.truncation_delimiter), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("vertical_split", "enum vertical_split", OptionValue::Enum(&mut $opt.vertical_split as *mut VerticalSplit as *mut i32), ViewFlag::from_bits(ViewFlag::RESET_DISPLAY.bits() | ViewFlag::DIFF_LIKE.bits())),
@@ -449,7 +453,7 @@ macro_rules! option_info_table {
 }
 
 /// Number of `OPTION_INFO` entries.
-pub const OPTION_INFO_SIZE: usize = 61;
+pub const OPTION_INFO_SIZE: usize = 62;
 
 /// A fresh expansion of `OPTION_INFO` over the global options (what C spells
 /// `struct option_info x[] = { OPTION_INFO(DEFINE_...) }`), e.g. for prompt.c's

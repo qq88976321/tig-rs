@@ -214,6 +214,7 @@ opt status_show_untracked_dirs|bool|8192
 opt status_show_untracked_files|bool|8192
 opt status_view|view_settings|0
 opt tab_size|int|0
+opt terminal_title|bool|0
 opt tree_view|view_settings|0
 opt truncation_delimiter|const char *|0
 opt vertical_split|enum vertical_split|262272

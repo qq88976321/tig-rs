@@ -131,6 +131,7 @@ fn open_external_viewer_do(argv: &[&[u8]], dir: Option<&[u8]>, silent: bool, con
         curses::clear();
         curses::refresh();
         endwin(); /* restore original tty modes */
+        restore_terminal_title();
         tty_restore_attr();
         ok = io_run_fg(argv, dir, tty_fd);
         if confirm || !ok {
@@ -681,6 +682,7 @@ fn done_display() {
         }
         curs_set(1);
         endwin();
+        restore_terminal_title();
     }
     *CURSED.get() = false;
 
@@ -711,6 +713,126 @@ fn set_terminal_modes() {
     noecho(); /* Don't echo input */
     curs_set(0);
     leaveok(stdscr(), false);
+}
+
+/*
+ * Terminal window title (PR #1431).
+ *
+ * Differences from the upstream patch: it is only done when the `terminal-title` option is
+ * set; the escape sequences are only written when the title changes, not on every title
+ * bar update; nothing is written under TIG_NO_DISPLAY; the previous title is saved when
+ * the first title is set (instead of in init_display()) and also restored while an
+ * external command owns the terminal; control characters in the repository name are
+ * replaced so that it cannot smuggle escape sequences to the terminal.
+ */
+
+struct TerminalTitle {
+    /// The title pushed on the terminal's title stack is ours to restore.
+    saved: bool,
+    /// View name of the title that is currently set.
+    view_name: &'static str,
+    /// C `get_repo_name()`'s static buffer.
+    repo_name: Option<BString>,
+}
+
+static TERMINAL_TITLE: Global<TerminalTitle> = Global::new(TerminalTitle { saved: false, view_name: "", repo_name: None });
+
+fn write_tty(bytes: &[u8]) {
+    let fd = OPT_TTY.get().fd;
+
+    if fd >= 0 {
+        unsafe {
+            libc::write(fd, bytes.as_ptr().cast(), bytes.len());
+        }
+    }
+}
+
+/// C `get_repo_name()` (src/view.c in the patch) on an explicit git directory: the name of
+/// the directory that holds `.git`, else the name of the git directory itself.
+fn repo_name_from_git_dir(git_dir: &[u8]) -> BString {
+    let git_dir = cstr(git_dir);
+    let resolved = if git_dir.is_empty() { None } else { std::fs::canonicalize(std::ffi::OsStr::from_bytes(git_dir)).ok() };
+    let Some(resolved) = resolved else {
+        return b"unknown".to_vec();
+    };
+
+    /* basename("/") is "/". */
+    let base_of = |path: &std::path::Path| path.file_name().map_or(b"/".to_vec(), |name| name.as_bytes().to_vec());
+    let mut name = base_of(&resolved);
+
+    if name == b".git" {
+        name = resolved.parent().map_or(b"/".to_vec(), base_of);
+    }
+    name.truncate(crate::tig::SIZEOF_REF - 1);
+    for c in name.iter_mut() {
+        if *c < 0x20 || *c == 0x7f {
+            *c = b'?';
+        }
+    }
+    name
+}
+
+/// C `set_terminal_title(title)`.
+fn set_terminal_title(title: &[u8]) {
+    let mut buf = BString::with_capacity(title.len() + 5);
+
+    buf.extend_from_slice(b"\x1b]0;");
+    buf.extend_from_slice(title);
+    buf.push(0x07);
+    if buf.len() < SIZEOF_STR {
+        write_tty(&buf);
+    }
+}
+
+/// C `save_terminal_title()`.
+fn save_terminal_title() {
+    write_tty(b"\x1b[22;2t");
+}
+
+/// C `restore_terminal_title()`; does nothing unless a title has been set.
+fn restore_terminal_title() {
+    let state = TERMINAL_TITLE.get();
+
+    if state.saved {
+        state.saved = false;
+        state.view_name = "";
+        write_tty(b"\x1b[23;2t");
+    }
+}
+
+/// The part of the patch's `update_view_title()` that names the focused view in the
+/// terminal title.  Called for every title bar update of the current view.
+#[inline]
+pub fn update_terminal_title(view_name: &'static str) {
+    if !opt().terminal_title {
+        if TERMINAL_TITLE.get().saved {
+            restore_terminal_title();
+        }
+    } else if TERMINAL_TITLE.get().view_name != view_name {
+        change_terminal_title(view_name);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn change_terminal_title(view_name: &'static str) {
+    if !*CURSED.get() || getenv("TIG_NO_DISPLAY").is_some() {
+        return;
+    }
+
+    let state = TERMINAL_TITLE.get();
+
+    if state.repo_name.is_none() {
+        state.repo_name = Some(repo_name_from_git_dir(&repo().git_dir));
+    }
+    if !state.saved {
+        save_terminal_title();
+        state.saved = true;
+    }
+    state.view_name = view_name;
+
+    let title = crate::bformat!("tig (%s): %s", state.repo_name.as_deref().unwrap_or(b"unknown"), view_name);
+    set_terminal_title(&title);
 }
 
 pub fn init_tty() {
@@ -1139,4 +1261,26 @@ pub fn get_cursor_pos() -> (i32, i32) {
 #[inline]
 pub fn set_cursor_pos(cursor_y: i32, cursor_x: i32) -> i32 {
     curses::wmove(curses::newscr(), cursor_y, cursor_x)
+}
+
+#[cfg(test)]
+mod terminal_title_tests {
+    use super::repo_name_from_git_dir;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn repo_name() {
+        let root = std::env::temp_dir().join(format!("tig-title-test-{}", std::process::id()));
+        let git_dir = root.join("my\x1b]0;repo").join(".git");
+        let bare = root.join("bare.git");
+
+        std::fs::create_dir_all(git_dir.join("worktrees").join("wt")).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(repo_name_from_git_dir(git_dir.as_os_str().as_bytes()), b"my?]0;repo");
+        assert_eq!(repo_name_from_git_dir(git_dir.join("worktrees/wt").as_os_str().as_bytes()), b"wt");
+        assert_eq!(repo_name_from_git_dir(bare.as_os_str().as_bytes()), b"bare.git");
+        assert_eq!(repo_name_from_git_dir(root.join("missing").as_os_str().as_bytes()), b"unknown");
+        assert_eq!(repo_name_from_git_dir(b""), b"unknown");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

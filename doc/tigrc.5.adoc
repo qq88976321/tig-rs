@@ -404,6 +404,13 @@ The following variables can be set:
 	show the elapsed loading time in its title. Enabled by default. When
 	disabled, the previous contents remain visible until new output arrives.
 
+'terminal-title' (bool)::
+
+	Whether to set the title of the terminal window to `tig (<repo>): <view>`
+	using the OSC 0 escape sequence. The previous title is saved and
+	restored with the xterm title stack where the terminal supports it.
+	Disabled by default.
+
 'recurse-tree' (bool)::
 
 	Whether to show all files recursively in the tree view.
