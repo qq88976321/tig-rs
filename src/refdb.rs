@@ -1,7 +1,6 @@
 //! refdb.c / refdb.h — the reference (branch/tag/remote) database.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::Hasher;
 
 use crate::argv::{argv_from_string_no_quotes, Argv, ArgvEnv};
 use crate::io::{io_run_load, Io};
@@ -25,8 +24,9 @@ pub struct Ref {
     pub id: Rev,
     /// Is the ref still valid?
     pub valid: bool,
-    /// Ref name; tag or head names are shortened.
-    pub name: BString,
+    /// Ref name; tag or head names are shortened.  (C: flexible array member; here the
+    /// bytes live in a name arena, see [`new_ref`].)
+    pub name: &'static [u8],
 }
 
 impl Ref {
@@ -121,7 +121,144 @@ impl Hasher for IdHasher {
     }
 }
 
-type IdMap = HashMap<Rev, *mut Ref, BuildHasherDefault<IdHasher>>;
+/// One slot of [`IdTable`]: the head of the ref list of one commit id (`NULL` = free) and
+/// the hash of that id.
+#[derive(Clone, Copy)]
+struct IdSlot {
+    hash: u64,
+    list: *mut Ref,
+}
+
+/// `refs_by_id`: commit id -> list of refs.  Like the C string map it stores only the list
+/// head and reads the key (`ref->id`) through it; open addressing with linear probing and
+/// 16 byte slots (the general purpose hash map needs 56 bytes per id for the inline key).
+struct IdTable {
+    slots: Vec<IdSlot>,
+    len: usize,
+}
+
+const ID_SLOT_FREE: IdSlot = IdSlot { hash: 0, list: std::ptr::null_mut() };
+
+#[inline]
+fn id_hash(id: &[u8]) -> u64 {
+    let mut hasher = IdHasher(0);
+
+    hasher.write(id);
+    hasher.finish()
+}
+
+impl IdTable {
+    const fn new() -> IdTable {
+        IdTable { slots: Vec::new(), len: 0 }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn clear(&mut self) {
+        self.slots.fill(ID_SLOT_FREE);
+        self.len = 0;
+    }
+
+    /// The slot index of `id`.
+    #[inline]
+    fn find(&self, id: &[u8]) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+
+        let hash = id_hash(id);
+        let mask = self.slots.len() - 1;
+        let mut index = hash as usize & mask;
+
+        loop {
+            let slot = self.slots[index];
+
+            if slot.list.is_null() {
+                return None;
+            }
+            if slot.hash == hash && unsafe { &(*slot.list).id } == id {
+                return Some(index);
+            }
+            index = (index + 1) & mask;
+        }
+    }
+
+    /// The ref list of `id` (`NULL` when there is none).
+    #[inline]
+    fn get(&self, id: &[u8]) -> *mut Ref {
+        match self.find(id) {
+            Some(index) => self.slots[index].list,
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    /// Make `list` (not `NULL`; its head carries the id) the ref list of its id.
+    fn set(&mut self, list: *mut Ref) {
+        let id = unsafe { (*list).id };
+
+        if let Some(index) = self.find(&id) {
+            self.slots[index].list = list;
+            return;
+        }
+
+        if (self.len + 1) * 4 > self.slots.len() * 3 {
+            let size = (self.slots.len() * 2).max(16);
+            let old = std::mem::replace(&mut self.slots, vec![ID_SLOT_FREE; size]);
+
+            for slot in old {
+                if !slot.list.is_null() {
+                    self.insert_new(slot);
+                }
+            }
+        }
+        self.insert_new(IdSlot { hash: id_hash(&id), list });
+        self.len += 1;
+    }
+
+    fn insert_new(&mut self, slot: IdSlot) {
+        let mask = self.slots.len() - 1;
+        let mut index = slot.hash as usize & mask;
+
+        while !self.slots[index].list.is_null() {
+            index = (index + 1) & mask;
+        }
+        self.slots[index] = slot;
+    }
+
+    /// Remove the entry of `id` and return its ref list (`NULL` when there was none).
+    fn remove(&mut self, id: &[u8]) -> *mut Ref {
+        let Some(mut hole) = self.find(id) else {
+            return std::ptr::null_mut();
+        };
+        let list = self.slots[hole].list;
+        let mask = self.slots.len() - 1;
+
+        /* Backward shift deletion: close the gap so that probe sequences stay intact. */
+        let mut next = hole;
+        loop {
+            self.slots[hole] = ID_SLOT_FREE;
+            loop {
+                next = (next + 1) & mask;
+                let slot = self.slots[next];
+                if slot.list.is_null() {
+                    self.len -= 1;
+                    return list;
+                }
+                /* Leave the entry when its home slot lies cyclically in (hole, next]. */
+                let home = slot.hash as usize & mask;
+                let stays = if hole <= next { hole < home && home <= next } else { hole < home || home <= next };
+                if !stays {
+                    break;
+                }
+            }
+            self.slots[hole] = self.slots[next];
+            hole = next;
+        }
+    }
+}
 
 /// `static struct ref *refs_head`
 static REFS_HEAD: Global<*mut Ref> = Global::new(std::ptr::null_mut());
@@ -133,9 +270,9 @@ static REFS_TAGS: Global<usize> = Global::new(0);
 static REFS_BY_NAME: Global<StringMap<RefPtr>> = Global::new(StringMap::new(32));
 
 /// `DEFINE_STRING_MAP(refs_by_id, struct ref *, id, 16)`.  Never iterated in C, only looked
-/// up (once per commit while loading and drawing), so this is a plain hash map keyed by the
-/// inline id; the value is the head of the ref list for that id.
-static REFS_BY_ID: Global<IdMap> = Global::new(HashMap::with_hasher(BuildHasherDefault::new()));
+/// up (once per commit while loading and drawing), so this is a plain open addressing table;
+/// the value is the head of the ref list for that id.
+static REFS_BY_ID: Global<IdTable> = Global::new(IdTable::new());
 
 /// The map key of a C string id; `None` when no ref can have that id (ids are stored in
 /// `char id[SIZEOF_REV]`, i.e. at most 40 bytes).
@@ -200,10 +337,7 @@ pub fn get_ref_list(id: &[u8]) -> Option<&'static Ref> {
         return None;
     }
     let key = id_key(id)?;
-    match map.get(&key) {
-        Some(&list) => unsafe { list.as_ref() },
-        None => None,
-    }
+    unsafe { map.get(&key).as_ref() }
 }
 
 pub fn get_canonical_ref(id: &[u8]) -> Option<&'static Ref> {
@@ -232,7 +366,10 @@ struct RefOpt<'a> {
 
 fn add_ref_to_id_map(ref_: *mut Ref) -> StatusCode {
     unsafe {
-        let ref_lists_slot: &mut *mut Ref = REFS_BY_ID.get().entry((*ref_).id).or_insert(std::ptr::null_mut());
+        /* The list head is edited in a local and stored when the list is complete (the
+         * table reads the id through the head, so it never holds an empty list). */
+        let mut head: *mut Ref = REFS_BY_ID.get().get(&(*ref_).id);
+        let ref_lists_slot: &mut *mut Ref = &mut head;
 
         /* First remove the ref from the ID list, to ensure that it is
          * reinserted at the right position if the type changes. */
@@ -271,6 +408,8 @@ fn add_ref_to_id_map(ref_: *mut Ref) -> StatusCode {
             (*ref_).next = (*list).next;
             (*list).next = ref_;
         }
+
+        REFS_BY_ID.get().set(head);
     }
 
     SUCCESS
@@ -280,9 +419,11 @@ fn remove_ref_from_id_map(ref_: *mut Ref) {
     unsafe {
         let map = REFS_BY_ID.get();
         let key = (*ref_).id;
-        let Some(ref_slot) = map.get_mut(&key) else {
+        let mut head = map.get(&key);
+        if head.is_null() {
             return;
-        };
+        }
+        let ref_slot: &mut *mut Ref = &mut head;
         let mut list = *ref_slot;
         let mut prev: *mut Ref = std::ptr::null_mut();
 
@@ -302,8 +443,11 @@ fn remove_ref_from_id_map(ref_: *mut Ref) {
             break;
         }
 
-        if ref_slot.is_null() {
+        /* `ref_` still carries the id, whether or not it is the entry's head. */
+        if head.is_null() {
             map.remove(&key);
+        } else {
+            map.set(head);
         }
     }
 }
@@ -316,6 +460,39 @@ fn ref_memcmp(ref1: &Ref, ref2: &Ref) -> bool {
         || ref1.id != ref2.id
         || ref1.valid != ref2.valid
         || ref1.name.first().copied().unwrap_or(0) != ref2.name.first().copied().unwrap_or(0)
+}
+
+/// Storage of the refs and their names.  Refs are never freed or moved (see [`Ref`]), so
+/// they are carved out of chunks that are leaked when full instead of being allocated one
+/// by one (C: one `calloc` per ref with the name appended).
+struct RefArena {
+    refs: Vec<Ref>,
+    names: Vec<u8>,
+}
+
+static REF_ARENA: Global<RefArena> = Global::new(RefArena { refs: Vec::new(), names: Vec::new() });
+
+/// C `calloc(1, sizeof(*ref) + namelen)` + `strncpy(ref->name, name, namelen)`: type 0
+/// (`REFERENCE_HEAD`), empty id, not valid.
+fn new_ref(name: &[u8]) -> *mut Ref {
+    let arena = REF_ARENA.get();
+
+    if arena.names.capacity() - arena.names.len() < name.len() {
+        let size = name.len().max(if arena.names.capacity() == 0 { 512 } else { 4096 });
+        std::mem::forget(std::mem::replace(&mut arena.names, Vec::with_capacity(size)));
+    }
+    let start = arena.names.len();
+    arena.names.extend_from_slice(name);
+    // SAFETY: the chunk is never reallocated (the capacity was checked) nor freed.
+    let name: &'static [u8] = unsafe { std::slice::from_raw_parts(arena.names.as_ptr().add(start), name.len()) };
+
+    if arena.refs.len() == arena.refs.capacity() {
+        let size = (arena.refs.capacity() * 2).clamp(16, 512);
+        std::mem::forget(std::mem::replace(&mut arena.refs, Vec::with_capacity(size)));
+    }
+    arena.refs.push(Ref { next: std::ptr::null_mut(), type_: ReferenceType::HEAD, id: Rev::new(), valid: false, name });
+    // SAFETY: as above, the element stays where it is for the rest of the program.
+    unsafe { arena.refs.as_mut_ptr().add(arena.refs.len() - 1) }
 }
 
 fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
@@ -380,7 +557,7 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
      * before the commit id it points to. */
     if type_ == ReferenceType::REPLACE {
         ref_ = match id_key(id) {
-            Some(key) => REFS_BY_ID.get().remove(&key).unwrap_or(std::ptr::null_mut()),
+            Some(key) => REFS_BY_ID.get().remove(&key),
             None => std::ptr::null_mut(),
         };
     } else {
@@ -397,13 +574,7 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
 
     if ref_.is_null() {
         /* calloc(): type 0 (REFERENCE_HEAD), empty id, not valid. */
-        ref_ = Box::into_raw(Box::new(Ref {
-            next: std::ptr::null_mut(),
-            type_: ReferenceType::HEAD,
-            id: Rev::new(),
-            valid: false,
-            name: name.to_vec(),
-        }));
+        ref_ = new_ref(name);
         if let Some(slot) = ref_slot {
             slot.0 = ref_;
         }
@@ -675,8 +846,53 @@ pub fn format_ref_formats(formats: &RefFormats, buf: &mut BString, bufsize: usiz
 mod tests {
     use super::*;
 
-    fn new_ref(type_: ReferenceType, name: &[u8]) -> Ref {
-        Ref { next: std::ptr::null_mut(), type_, id: Rev::new(), valid: true, name: name.to_vec() }
+    fn new_ref(type_: ReferenceType, name: &'static [u8]) -> Ref {
+        Ref { next: std::ptr::null_mut(), type_, id: Rev::new(), valid: true, name }
+    }
+
+    /// The id table against a model (`HashMap`), with enough churn to exercise growth and
+    /// the backward shift deletion.
+    #[test]
+    fn id_table() {
+        let mut refs: Vec<Ref> = (0..600)
+            .map(|n| {
+                let mut ref_ = new_ref(ReferenceType::BRANCH, b"x");
+                ref_.id = Rev::from_bytes(format!("{:040x}", (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)).as_bytes());
+                ref_
+            })
+            .collect();
+        let ptrs: Vec<*mut Ref> = refs.iter_mut().map(|ref_| ref_ as *mut Ref).collect();
+        let mut table = IdTable::new();
+        let mut model: std::collections::HashMap<Vec<u8>, *mut Ref> = std::collections::HashMap::new();
+        let mut state = 12345u32;
+        let check = |table: &IdTable, model: &std::collections::HashMap<Vec<u8>, *mut Ref>| {
+            assert_eq!(table.len, model.len());
+            for &ptr in &ptrs {
+                let id = unsafe { (*ptr).id };
+                assert_eq!(table.get(&id), model.get(&id[..]).copied().unwrap_or(std::ptr::null_mut()));
+            }
+        };
+
+        assert!(table.get(b"0123").is_null());
+        for round in 0..6000 {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            let ptr = ptrs[(state >> 8) as usize % ptrs.len()];
+            let id = unsafe { (*ptr).id };
+
+            if (state >> 5) % 3 == 0 {
+                assert_eq!(table.remove(&id), model.remove(&id[..]).unwrap_or(std::ptr::null_mut()));
+            } else {
+                table.set(ptr);
+                model.insert(id.to_vec(), ptr);
+            }
+            if round % 500 == 0 {
+                check(&table, &model);
+            }
+        }
+        check(&table, &model);
+        table.clear();
+        assert!(table.is_empty());
+        assert!(table.get(unsafe { &(*ptrs[0]).id }).is_null());
     }
 
     #[test]

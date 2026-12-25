@@ -295,7 +295,7 @@ fn refs_open(view: V, flags: OpenFlags) -> StatusCode {
             type_: ReferenceType::HEAD,
             id: Rev::new(),
             valid: false,
-            name: name.as_bytes().to_vec(),
+            name: name.as_bytes(),
         }));
 
         *REFS_ALL.get() = Some(ref_);

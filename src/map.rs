@@ -2,7 +2,9 @@
 //!
 //! C stores `void *` values and derives the key from the value through `key_fn`
 //! (`DEFINE_STRING_MAP(name, type, key_member, init_size)`).  Here the map is generic over
-//! the value type and owns a copy of each key:
+//! the value type and owns a copy of each key (all keys of a map live NUL-terminated in one
+//! buffer, a slot refers to its key by offset, which keeps a slot at 16 bytes for a pointer
+//! sized value):
 //! `static REFS_BY_ID: Global<StringMap<&'static Ref>> = Global::new(StringMap::new(32));`
 //!
 //! C builds on libiberty's `hashtab` (`compat/hashtab.c`) with `htab_hash_string()`.  The
@@ -21,7 +23,7 @@
 //!   behind; here the remove finds the entry and leaves a deleted marker.  Lookups give the
 //!   same results either way.
 
-use crate::string::{cstr, BString};
+use crate::string::cstr;
 
 /// `string_map_key_t`.
 #[allow(non_camel_case_types)]
@@ -37,6 +39,27 @@ pub struct StringMap<T> {
     pub n_deleted: usize,
     /// Index into hashtab's prime table.
     pub size_prime_index: usize,
+    /// The keys of the used slots, each followed by a NUL.  (Keys of removed entries stay
+    /// until the map is cleared.)
+    keys: Vec<u8>,
+}
+
+/// The key of a used slot: its offset in the map's key buffer.
+#[derive(Clone, Copy)]
+pub struct KeyRef(u32);
+
+/// `!strcmp(entry_key, key)` for the stored key `entry`.
+#[inline]
+fn key_equals(keys: &[u8], entry: KeyRef, key: &[u8]) -> bool {
+    let stored = &keys[entry.0 as usize..];
+
+    stored.len() > key.len() && stored[key.len()] == 0 && stored[..key.len()] == *key
+}
+
+/// The stored key `entry`.
+#[inline]
+fn key_bytes(keys: &[u8], entry: KeyRef) -> &[u8] {
+    cstr(&keys[entry.0 as usize..])
 }
 
 /// One hash table slot.
@@ -45,13 +68,13 @@ pub enum Slot<T> {
     Empty,
     /// `HTAB_DELETED_ENTRY`
     Deleted,
-    Used(BString, T),
+    Used(KeyRef, T),
 }
 
 impl<T> StringMap<T> {
     /// `DEFINE_STRING_MAP(.., init_size)`.
     pub const fn new(init_size: usize) -> StringMap<T> {
-        StringMap { init_size, slots: Vec::new(), n_elements: 0, n_deleted: 0, size_prime_index: 0 }
+        StringMap { init_size, slots: Vec::new(), n_elements: 0, n_deleted: 0, size_prime_index: 0, keys: Vec::new() }
     }
 
     /// `htab_elements()`: the number of entries in the map.
@@ -151,6 +174,7 @@ fn htab_empty<T>(htab: &mut StringMap<T>) {
     }
     htab.n_deleted = 0;
     htab.n_elements = 0;
+    htab.keys.clear();
 }
 
 /// Similar to htab_find_slot, but without several unwanted side effects:
@@ -207,7 +231,7 @@ fn htab_expand<T>(htab: &mut StringMap<T>) {
 
     for x in oentries {
         if let Slot::Used(key, value) = x {
-            let q = find_empty_slot_for_expand(htab, string_map_hash_helper(&key));
+            let q = find_empty_slot_for_expand(htab, string_map_hash_helper(key_bytes(&htab.keys, key)));
 
             htab.slots[q] = Slot::Used(key, value);
         }
@@ -222,7 +246,7 @@ fn htab_find_with_hash<T>(htab: &StringMap<T>, key: &[u8], hash: u32) -> Option<
 
     match &htab.slots[index] {
         Slot::Empty => return None,
-        Slot::Used(entry, _) if entry.as_slice() == key => return Some(index),
+        Slot::Used(entry, _) if key_equals(&htab.keys, *entry, key) => return Some(index),
         _ => {}
     }
 
@@ -235,7 +259,7 @@ fn htab_find_with_hash<T>(htab: &StringMap<T>, key: &[u8], hash: u32) -> Option<
 
         match &htab.slots[index] {
             Slot::Empty => return None,
-            Slot::Used(entry, _) if entry.as_slice() == key => return Some(index),
+            Slot::Used(entry, _) if key_equals(&htab.keys, *entry, key) => return Some(index),
             _ => {}
         }
     }
@@ -280,7 +304,7 @@ fn htab_find_slot_with_hash<T>(htab: &mut StringMap<T>, key: &[u8], hash: u32, i
             Slot::Empty => break 'found_empty,
             Slot::Deleted => first_deleted_slot = Some(index),
             Slot::Used(entry, _) => {
-                if entry.as_slice() == key {
+                if key_equals(&htab.keys, *entry, key) {
                     return FoundSlot::Existing(index);
                 }
             }
@@ -301,7 +325,7 @@ fn htab_find_slot_with_hash<T>(htab: &mut StringMap<T>, key: &[u8], hash: u32, i
                     }
                 }
                 Slot::Used(entry, _) => {
-                    if entry.as_slice() == key {
+                    if key_equals(&htab.keys, *entry, key) {
                         return FoundSlot::Existing(index);
                     }
                 }
@@ -405,7 +429,12 @@ fn string_map_put_slot<'a, T>(map: &'a mut StringMap<T>, key: &[u8], new_value: 
     match htab_find_slot_with_hash(map, key, htab_hash_string(key), InsertOption::Insert) {
         FoundSlot::Existing(index) => (slot_value(&mut map.slots[index]).unwrap(), false),
         FoundSlot::New(index) => {
-            map.slots[index] = Slot::Used(key.to_vec(), new_value());
+            assert!(map.keys.len() + key.len() < u32::MAX as usize, "string map keys exceed 4 GB");
+            let entry = KeyRef(map.keys.len() as u32);
+
+            map.keys.extend_from_slice(key);
+            map.keys.push(0);
+            map.slots[index] = Slot::Used(entry, new_value());
             (slot_value(&mut map.slots[index]).unwrap(), true)
         }
         FoundSlot::None => unreachable!(),
@@ -474,6 +503,7 @@ mod tests {
         assert!(string_map_remove(&mut map, b"a").is_none());
         assert_eq!(string_map_put(&mut map, b"a", 1).copied(), Some(1));
         assert_eq!(map.slots.len(), 61);
+        assert_eq!(std::mem::size_of::<Slot<*mut u8>>(), 16);
         assert_eq!(string_map_put(&mut map, b"b", 2).copied(), Some(2));
         assert_eq!(string_map_put(&mut map, b"a", 3).copied(), Some(3));
         assert_eq!(map.len(), 2);

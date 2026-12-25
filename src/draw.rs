@@ -482,7 +482,7 @@ fn draw_ref(view: V, column: &ViewColumn, ref_: Option<&Ref>) -> bool {
         Some(ref_) if ref_.valid => get_line_type_from_ref(ref_),
         _ => LINE_DEFAULT,
     };
-    let name = ref_.map(|ref_| ref_.name.as_slice());
+    let name = ref_.map(|ref_| ref_.name);
 
     draw_field(view, type_, name, column.width, ALIGN_LEFT, false)
 }

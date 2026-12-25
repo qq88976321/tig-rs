@@ -2260,7 +2260,7 @@ fn view_column_text(view: V, column_data: &ViewColumnData, column: &ViewColumn) 
 
         ViewColumnType::REF => {
             if let Some(ref_) = column_data.ref_ {
-                text = Some(ref_.name.as_slice());
+                text = Some(ref_.name);
             }
         }
 
@@ -2308,7 +2308,7 @@ fn grep_refs(view: V, column: &ViewColumn, ref_: Option<&'static Ref>) -> bool {
     /* C: regexec(view->regex, ref->name, ...) for each ref of the list. */
     let mut ref_ = ref_;
     while let Some(r) = ref_ {
-        if grep_text(view, &[r.name.as_slice()]) {
+        if grep_text(view, &[r.name]) {
             return true;
         }
         ref_ = r.next();
