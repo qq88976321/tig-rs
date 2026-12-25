@@ -1,0 +1,51 @@
+#!/bin/sh
+#
+# Test that tig-rs reads its own configuration file after the one it shares with tig.
+
+. libtest.sh
+
+check()
+{
+	tig_script "$1" '<Ctrl-t>'
+	test_tig status
+	printf '%s\n' "$2" > "$TEST_NAME.out.expected"
+	assert_equals "$TEST_NAME.out" < "$TEST_NAME.out.expected"
+	assert_equals "$TEST_NAME.stderr" < /dev/null
+}
+
+bind()
+{
+	echo "bind generic $1 @sh -c 'echo $2 >> $HOME/\$TEST_NAME.out'"
+}
+
+mkdir -p "$HOME/.config/tig-rs" "$HOME/xdg/tig-rs"
+
+bind '<Ctrl-t>' shared > "$HOME/.tigrc"
+check no-own-file shared
+
+bind '<Ctrl-t>' own > "$HOME/.config/tig-rs/config"
+check own-file own
+
+bind '<Ctrl-t>' custom-user > "$HOME/custom.tigrc"
+export TIGRC_USER="$HOME/custom.tigrc"
+check own-file-after-custom-user own
+unset TIGRC_USER
+
+bind '<Ctrl-x>' own > "$HOME/.config/tig-rs/config"
+check shared-settings-stay shared
+
+bind '<Ctrl-t>' own > "$HOME/.config/tig-rs/config"
+bind '<Ctrl-t>' xdg > "$HOME/xdg/tig-rs/config"
+export XDG_CONFIG_HOME="$HOME/xdg"
+check xdg-config-home xdg
+
+export XDG_CONFIG_HOME=
+check empty-xdg-config-home own
+unset XDG_CONFIG_HOME
+
+export TIGRC_EXTRA=
+check turned-off shared
+
+bind '<Ctrl-x>' extra > "$HOME/extra.tigrc"
+export TIGRC_EXTRA="$HOME/extra.tigrc"
+check replaced-by-extra shared

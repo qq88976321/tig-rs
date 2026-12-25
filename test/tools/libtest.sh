@@ -60,7 +60,7 @@ unset GIT_NOTES_REF GIT_NOTES_DISPLAY_REF
 # Tig env
 export TIG_TRACE=
 export TIGRC_SYSTEM=
-unset TIGRC_USER
+unset TIGRC_USER TIGRC_EXTRA
 
 # Ncurses env
 export ESCDELAY=200

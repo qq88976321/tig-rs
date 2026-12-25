@@ -271,6 +271,12 @@ TIGRC_USER::
 TIGRC_SYSTEM::
 	Path of the system wide configuration file.
 
+After these files, tig-rs reads one that the original tig does not know,
+`~/.config/tig-rs/config` or `$XDG_CONFIG_HOME/tig-rs/config`:
+
+TIGRC_EXTRA::
+	Path of the file to read instead. If empty, none is read.
+
 [[history-files]]
 History Files
 ~~~~~~~~~~~~~

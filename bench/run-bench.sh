@@ -14,7 +14,7 @@ mkdir -p "$work/home"
 
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 TERM=xterm-256color LINES=50 COLUMNS=160
 export HOME="$work/home" TIGRC_SYSTEM= TZ=UTC PAGER=cat EDITOR=true
-unset TIGRC TIGRC_USER TIG_TRACE GIT_DIR GIT_WORK_TREE
+unset TIGRC TIGRC_USER TIGRC_EXTRA XDG_CONFIG_HOME TIG_TRACE GIT_DIR GIT_WORK_TREE
 
 rep() { i=0; while [ "$i" -lt "$1" ]; do printf '%s\n' "$2"; i=$((i+1)); done; }
 

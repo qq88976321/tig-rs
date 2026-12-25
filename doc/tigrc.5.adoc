@@ -38,6 +38,10 @@ In some environments, a user's configuration will be stored in the alternate
 location `$XDG_CONFIG_HOME/tig/config`.  For brevity, this document will
 refer only to `~/.tigrc`.
 
+After that file, tig-rs reads `$XDG_CONFIG_HOME/tig-rs/config`, or
+`~/.config/tig-rs/config` if the variable is not set. It has the same syntax,
+its settings take precedence, and the original tig does not read it.
+
 Git configuration
 -----------------
 

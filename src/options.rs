@@ -1931,6 +1931,26 @@ fn load_option_file(path: &[u8]) -> StatusCode {
     SUCCESS
 }
 
+/// Not in C: the configuration file that only tig-rs reads, so that it can have options
+/// which upstream's tig would warn about.  `$TIGRC_EXTRA` (PR #970) replaces the default path.
+fn load_tig_rs_option_file() -> StatusCode {
+    if let Some(tigrc_extra) = getenv("TIGRC_EXTRA") {
+        return load_option_file(tigrc_extra);
+    }
+
+    match getenv("XDG_CONFIG_HOME") {
+        Some(xdg_config_home) if !xdg_config_home.is_empty() => {
+            let mut path = BString::new();
+
+            if !string_format!(path, SIZEOF_STR, "%s/tig-rs/config", xdg_config_home) {
+                return error!("Failed to expand $XDG_CONFIG_HOME");
+            }
+            load_option_file(detach(&path[..]))
+        }
+        _ => load_option_file(b"~/.config/tig-rs/config"),
+    }
+}
+
 #[inline(never)]
 pub fn load_options() -> StatusCode {
     let mut tigrc_user = getenv("TIGRC_USER");
@@ -1977,6 +1997,8 @@ pub fn load_options() -> StatusCode {
             load_option_file(TIG_USER_CONFIG.as_bytes());
         }
     }
+
+    load_tig_rs_option_file();
 
     if let Some(tig_diff_opts) = tig_diff_opts {
         if !diff_opts_from_args && !tig_diff_opts.is_empty() {

@@ -1,0 +1,37 @@
+#!/bin/sh
+#
+# Test that $TIGRC_EXTRA is loaded after the system and user configuration (PR #970).
+
+. libtest.sh
+
+check()
+{
+	tig_script "$1" '<Ctrl-t>'
+	test_tig status
+	printf '%s\n' "$2" > "$TEST_NAME.out.expected"
+	assert_equals "$TEST_NAME.out" < "$TEST_NAME.out.expected"
+	assert_equals "$TEST_NAME.stderr" < /dev/null
+}
+
+bind()
+{
+	echo "bind generic <Ctrl-t> @sh -c 'echo $1 >> $HOME/\$TEST_NAME.out'"
+}
+
+bind user > "$HOME/.tigrc"
+bind extra > "$HOME/extra.tigrc"
+bind custom-user > "$HOME/custom.tigrc"
+
+check unset user
+
+export TIGRC_EXTRA="$HOME/extra.tigrc"
+check after-default-user extra
+
+export TIGRC_USER="$HOME/custom.tigrc"
+check after-custom-user extra
+
+export TIGRC_EXTRA="$HOME/missing.tigrc"
+check missing custom-user
+
+export TIGRC_EXTRA=
+check empty custom-user
