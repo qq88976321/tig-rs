@@ -22,3 +22,69 @@ pub extern "C" fn main(argc: std::os::raw::c_int, argv: *const *const std::os::r
     let status = tig::tig::main(argv);
     std::process::exit(status);
 }
+
+/// The unwinder interface of `libgcc_s.so.1`, stubbed out.
+///
+/// The program is built with `panic = "abort"`, so no frame is ever unwound, but the
+/// precompiled std still references the `_Unwind_*` functions (landing pads that are never
+/// reached, the personality routine, the panic backtrace printer).  Linking the real ones
+/// makes the dynamic loader map and relocate `libgcc_s.so.1` at every start: about 100 kB
+/// of resident memory, an `openat`/`mmap` round and symbol lookups that the C tig does not
+/// have.  With these definitions in the executable the linker (`--as-needed`) drops the
+/// library.  The only observable difference is in a *Rust panic* message (a bug by
+/// definition): `RUST_BACKTRACE=1` prints no stack frames.
+#[cfg(not(test))]
+mod unwind_stubs {
+    use std::os::raw::{c_int, c_void};
+
+    const URC_END_OF_STACK: c_int = 5;
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_Backtrace(_trace: *const c_void, _arg: *mut c_void) -> c_int {
+        URC_END_OF_STACK
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_Resume(_exception: *mut c_void) -> ! {
+        std::process::abort()
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_GetIP(_context: *mut c_void) -> usize {
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_GetIPInfo(_context: *mut c_void, ip_before_insn: *mut c_int) -> usize {
+        if !ip_before_insn.is_null() {
+            unsafe { *ip_before_insn = 0 };
+        }
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_GetLanguageSpecificData(_context: *mut c_void) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_GetRegionStart(_context: *mut c_void) -> usize {
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_GetTextRelBase(_context: *mut c_void) -> usize {
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_GetDataRelBase(_context: *mut c_void) -> usize {
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_SetGR(_context: *mut c_void, _index: c_int, _value: usize) {}
+
+    #[no_mangle]
+    pub extern "C" fn _Unwind_SetIP(_context: *mut c_void, _value: usize) {}
+}
