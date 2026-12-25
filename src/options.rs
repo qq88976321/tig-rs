@@ -209,7 +209,9 @@ impl Options {
             blob_view: std::ptr::null_mut(),
             commit_order: CommitOrder::AUTO,
             diff_context: 0,
-            diff_indicator: false,
+            /* Not in the system-wide tigrc of older tig packages, which replaces the
+             * built-in one: without this default it would hide the signs. */
+            diff_indicator: true,
             diff_noprefix: false,
             diff_options: Argv::new(),
             diff_highlight: None,

@@ -1,0 +1,37 @@
+#!/bin/sh
+#
+# A system-wide tigrc from an older tig, which does not know all options, replaces the
+# built-in configuration: diffs still have to show their signs.
+
+. libtest.sh
+
+export LINES=8
+
+file "$HOME/old-tigrc" <<EOF
+set pager-view = text
+bind generic : prompt
+EOF
+export TIGRC_SYSTEM="$HOME/old-tigrc"
+
+steps '
+	:save-display signs.screen
+'
+
+test_tig <<EOF
+diff --git a/file b/file
+--- a/file
++++ b/file
+@@ -1 +1 @@
+-old
++new
+EOF
+
+assert_equals 'signs.screen' <<EOF
+diff --git a/file b/file
+--- a/file
++++ b/file
+@@ -1 +1 @@
+-old
++new
+[pager] - line 1 of 6                                                        100%
+EOF
