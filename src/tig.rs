@@ -448,6 +448,38 @@ fn filter_rev_parse(args: &mut Argv, arg1: &str, arg2: &str, argv: &[BString]) -
     io.status == 0
 }
 
+/// Issue #1174: git rejected the arguments.  Ask it again for the reason and say so when an
+/// abbreviated object id is ambiguous, instead of only claiming that nothing matches.
+#[cold]
+fn die_no_revisions(argv: &[BString]) -> ! {
+    use crate::io::{io_done, io_exec, io_get, IO_RD, IO_RD_WITH_STDERR};
+
+    let rev_parse_argv = argv!["git", "rev-parse", "--no-revs", "--no-flags"];
+    let mut all_argv = Argv::new();
+    let mut io = Io::new();
+    let mut reason = BString::new();
+
+    if argv_append_array(&mut all_argv, &rev_parse_argv)
+        && argv_append_array(&mut all_argv, argv)
+        && io_exec(&mut io, IO_RD, None, &[b"LC_ALL=C".to_vec()], &all_argv, IO_RD_WITH_STDERR)
+    {
+        while let Some(line) = io_get(&mut io, b'\n', true) {
+            let line = crate::string::cstr(line);
+
+            /* "error: short object ID 1234 is ambiguous" ("short SHA1" before git 2.31) */
+            if reason.is_empty() && line.starts_with(b"error: short ") && line.ends_with(b" is ambiguous") {
+                reason.extend_from_slice(&line[b"error: ".len()..]);
+            }
+        }
+        io_done(&mut io);
+    }
+
+    if !reason.is_empty() {
+        die!("No revisions match the given arguments: %s.", reason);
+    }
+    die!("No revisions match the given arguments.");
+}
+
 #[inline(never)]
 fn filter_options(argv: Argv, request: Request) {
     let mut argv = argv;
@@ -493,7 +525,7 @@ fn filter_options(argv: Argv, request: Request) {
     }
 
     if !filter_rev_parse(&mut opt().file_args, "--no-revs", "--no-flags", &argv) && request != REQ_VIEW_BLAME {
-        die!("No revisions match the given arguments.");
+        die_no_revisions(&argv);
     }
     filter_rev_parse(&mut flags, "--flags", "--no-revs", &argv);
 

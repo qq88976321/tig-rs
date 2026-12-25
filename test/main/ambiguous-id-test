@@ -1,0 +1,28 @@
+#!/bin/sh
+#
+# Test the error message for an ambiguous abbreviated object ID (issue #1174).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=5
+expected_status_code=1
+
+steps '
+	:save-display tig-did-not-exit-as-expected
+'
+
+in_work_dir create_dirty_workdir
+
+# The blobs with the content "195" and "389" both have IDs starting with 6bb2.
+for content in 195 389; do
+	echo "$content" | in_work_dir git hash-object -w --stdin > /dev/null
+done
+
+test_tig 6bb2
+
+assert_equals stderr <<EOF
+tig-rs: No revisions match the given arguments: short object ID 6bb2 is ambiguous.
+EOF
+
+assert_not_exists 'tig-did-not-exit-as-expected'

@@ -25,6 +25,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1296: rev-list flags in `main-options` that do not work with the revision graph (`--follow`, `--no-merges`, `--author=`, `--grep=`, `-S`, `-G`, `-L`) now disable the graph like they do on the command line, instead of drawing a broken graph.
 - #335: when a terminal resize changes the width of a displayed diff, stage or log view that shows (or is still loading) a diffstat, the view is reloaded so that the diffstat is laid out for the new width.
 - #445: `tig` no longer exits with "No revisions match the given arguments." in a repository without commits; it opens an empty main view with the message "No commits yet" (exit code 0), from which e.g. the status view can be used.
+- #1174: `tig <id>` with an ambiguous abbreviated object ID now dies with "No revisions match the given arguments: short object ID <id> is ambiguous." instead of only the generic message.
 
 ## 0.1.0
 
