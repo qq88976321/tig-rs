@@ -1,5 +1,11 @@
 # tig-rs news
 
+## 0.2.0
+
+Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas/tig).
+
+- #1461: `e` (edit) on a commit header or message in the diff and log views rewords the commit with `git history reword` (git 2.54 or newer; older git gets a message instead of "Nothing to edit").
+
 ## 0.1.0
 
 First release: a port of upstream tig 2.6.1-27-gfb7835f to Rust. It behaves the same, with less

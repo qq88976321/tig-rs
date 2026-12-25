@@ -13,7 +13,7 @@
 
 //! log.c / log.h — the log view.
 
-use crate::diff::{diff_common_add_diff_stat, diff_common_edit, open_diff_view};
+use crate::diff::{diff_common_add_diff_stat, diff_common_edit, diff_common_reword, open_diff_view};
 use crate::display::{display, view_is_displayed};
 use crate::io::encoding_arg;
 use crate::line::{get_line_type, LineType, LINE_COMMIT, LINE_DEFAULT, LINE_DIFF_START};
@@ -78,9 +78,8 @@ pub fn open_log_view(prev: Option<V>, flags: OpenFlags) {
 fn log_copy_rev(view: V, line: usize) {
     let mut view = view;
     let text = box_text(view, line);
-    let offset = get_graph_indent(text);
 
-    string_copy_rev_from_commit_line(&mut view.ref_, &text[offset..]);
+    string_copy_rev_from_commit_line(&mut view.ref_, text);
     view.env().blob.clear();
 }
 
@@ -146,7 +145,12 @@ fn log_request(view: V, request: Request, line: usize) -> Request {
             REQ_NONE
         }
 
-        REQ_EDIT => diff_common_edit(view, request, line),
+        REQ_EDIT => {
+            if diff_common_reword(view, line) {
+                return REQ_NONE;
+            }
+            diff_common_edit(view, request, line)
+        }
 
         REQ_ENTER => {
             if display()[1].is_none_or(|other| strcmp(&other.vid, &view.ref_) != 0) {

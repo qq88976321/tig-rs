@@ -1026,7 +1026,7 @@ pub fn string_copy_rev<D: StrBuf + ?Sized>(dst: &mut D, src: &[u8]) {
 
 /// C `string_copy_rev_from_commit_line(dst, src)`: `src` is a "commit <id>" line.
 pub fn string_copy_rev_from_commit_line<D: StrBuf + ?Sized>(dst: &mut D, src: &[u8]) {
-    let mut src = src.get("commit ".len()..).unwrap_or(b"");
+    let mut src = src.get(get_graph_indent(src) + "commit ".len()..).unwrap_or(b"");
     while let [c, rest @ ..] = src {
         if *c == 0 || isalnum(*c) {
             break;

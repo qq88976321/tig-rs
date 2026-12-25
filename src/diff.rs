@@ -15,15 +15,16 @@
 
 use crate::apps::app_diff_highlight_load;
 use crate::argv::{argv_size, DIFF_ARGS};
-use crate::display::{open_editor, report_clear};
+use crate::display::{foreach_displayed_view, open_editor, open_external_viewer, report_clear, view_is_displayed};
 use crate::draw::redraw_view;
-use crate::io::{encoding_arg, io_done, io_error, io_exec, io_get, io_kill, io_run, Io, IO_RD, IO_RP};
+use crate::io::{encoding_arg, io_done, io_error, io_exec, io_get, io_kill, io_run, io_run_buf, io_run_load, Io, IO_RD, IO_RP};
 use crate::keys::get_view_key;
 use crate::line::*;
 use crate::options::{diff_context_arg, ignore_space_arg, opt, show_notes_arg, use_mailmap_arg, word_diff_arg};
 use crate::pager::{pager_common_read, pager_request, pager_select};
 use crate::parse::{chunk_header_marker_length, parse_blame_header, parse_blame_info, parse_chunk_header, parse_chunk_lineno, BlameCommit, BlameHeader, ChunkHeader};
-use crate::refdb::ref_list_contains_tag;
+use crate::refdb::{load_refs, ref_list_contains_tag};
+use crate::watch::watch_dirty;
 use crate::repo::repo;
 use crate::request::*;
 use crate::string::{cstr, strcmp, string_concat_path, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, string_trim, strstr, to_cstring, BString, Rev};
@@ -869,6 +870,94 @@ pub fn diff_get_pathname(view: V, line: usize, old: bool) -> Option<&'static [u8
     None
 }
 
+/// git history was added in git 2.54.
+#[cold]
+#[inline(never)]
+fn git_has_history_command() -> bool {
+    static CHECKED: Global<bool> = Global::new(false);
+    static FOUND: Global<bool> = Global::new(false);
+
+    if !*CHECKED.get() {
+        let list_cmds_argv = argv!["git", "--list-cmds=main"];
+        let mut io = Io::new();
+
+        io_run_load(&mut io, &list_cmds_argv, b"\n", &mut |name, _value| {
+            if strcmp(name, b"history") == 0 {
+                *FOUND.get() = true;
+            }
+            SUCCESS
+        });
+        *CHECKED.get() = true;
+    }
+
+    *FOUND.get()
+}
+
+/// C `diff_common_reword(view, line)`: reword the commit whose header or message `line`
+/// belongs to; false when `line` is not part of a commit header or message.
+pub fn diff_common_reword(view: V, line: usize) -> bool {
+    let commit_line = find_line_by_type(view, line, LINE_COMMIT, -1, LINE_DIFF_HEADER);
+    let mut id = Rev::new();
+    let mut name = BString::new();
+    let mut rev = BString::new();
+
+    let Some(commit_line) = commit_line else {
+        return false;
+    };
+    if find_line_by_type(view, line, LINE_DIFF_STAT, -1, LINE_COMMIT).is_some() {
+        return false;
+    }
+
+    reword_commit(view, commit_line, &mut id, &mut name, &mut rev)
+}
+
+#[cold]
+#[inline(never)]
+fn reword_commit(view: V, commit_line: usize, id: &mut Rev, name: &mut BString, rev: &mut BString) -> bool {
+    if !git_has_history_command() {
+        report!("Rewording commits requires git history (git 2.54 or newer)");
+        return true;
+    }
+
+    string_copy_rev_from_commit_line(id, box_text(view, commit_line));
+
+    /* Name the diff view's commit relative to a branch so that it can
+     * be found after the rewrite. git history refuses merges, so the
+     * name will point to the rewritten commit. */
+    if view_is_displayed(diff_view()) && diff_view().prev.is_some() {
+        let vid = diff_view().vid.clone();
+        let name_rev_argv = argv!["git", "name-rev", "--name-only", "--no-undefined", "--refs=refs/heads/*", &vid];
+
+        io_run_buf(&name_rev_argv, name, SIZEOF_REF, None, false);
+    }
+
+    let reword_argv = argv!["git", "history", "reword", &*id];
+    if !open_external_viewer(&reword_argv, Some(&repo().cdup[..]), false, false, false, false, false, b"") {
+        return true;
+    }
+
+    /* The descendants were rewritten too, so refresh all views and clear
+     * their watches to avoid refreshing them twice. */
+    load_refs(true);
+    for (_, mut other) in foreach_displayed_view() {
+        watch_dirty(&mut other.watch);
+
+        if other == diff_view() {
+            if !cstr(name).is_empty() && string_format!(*rev, SIZEOF_STR, "refs/heads/%s", &name[..]) {
+                let rev_parse_argv = argv!["git", "rev-parse", "--verify", "--quiet", &*rev];
+
+                io_run_buf(&rev_parse_argv, &mut other.env().commit, SIZEOF_REV, None, false);
+            }
+            reload_view(other);
+        } else if view_can_refresh(other) {
+            refresh_view(other);
+        }
+    }
+
+    report!("Reworded commit %s", &*id);
+    true
+}
+
 pub fn diff_common_edit(view: V, request: Request, line: usize) -> Request {
     let file: Option<BString>;
     let mut path = BString::new();
@@ -913,7 +1002,12 @@ fn diff_request(view: V, request: Request, line: usize) -> Request {
             diff_trace_origin(view, request, line)
         }
 
-        REQ_EDIT => diff_common_edit(view, request, line),
+        REQ_EDIT => {
+            if diff_common_reword(view, line) {
+                return REQ_NONE;
+            }
+            diff_common_edit(view, request, line)
+        }
 
         REQ_ENTER => diff_common_enter(view, request, line),
 
