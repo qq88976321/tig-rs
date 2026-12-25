@@ -1,14 +1,36 @@
 //! main.c / main.h — the main (commit log) view; its row type and read/select functions are
 //! shared with the reflog and stash views.
 
-use crate::request::Request;
-use crate::types::ViewColumnType;
-use crate::util::{Global, StatusCode};
+use crate::argv::{argv_append, argv_parse_rev_flag, RevFlags};
+use crate::diff::{diff_view, open_diff_view};
+use crate::display::{display, view_is_displayed};
+use crate::draw::redraw_view;
+use crate::graph::{init_graph, Graph, GraphCanvas};
+use crate::io::{encoding_arg, io_memchr};
+use crate::line::{
+    get_line_type, LineType, LINE_AUTHOR, LINE_COMMIT, LINE_COMMITTER, LINE_MAIN_ANNOTATED, LINE_MAIN_COMMIT, LINE_PARENT, LINE_PP_REFLOG,
+    LINE_PP_REFLOGMSG, LINE_STAT_STAGED, LINE_STAT_UNSTAGED, LINE_STAT_UNTRACKED,
+};
+use crate::options::{commit_order_arg_with_graph, log_custom_pretty_arg, opt, opt_log_follow, show_notes_arg};
+use crate::parse::parse_author_line;
+use crate::refdb::{get_ref_list, is_head_commit, load_refs, ref_update_env, Ref};
+use crate::repo::{index_diff, repo, IndexDiff};
+use crate::request::{
+    Request, REQ_BACK, REQ_ENTER, REQ_MOVE_NEXT_MERGE, REQ_MOVE_PREV_MERGE, REQ_NONE, REQ_PARENT, REQ_REFRESH, REQ_VIEW_BLAME, REQ_VIEW_DIFF,
+    REQ_VIEW_STAGE,
+};
+use crate::search::find_merge;
+use crate::stage::open_stage_view;
+use crate::status::{open_status_view, status_stage_info};
+use crate::string::{cstr, isalnum, isspace, memchr, strcmp, string_copy_rev, string_expand, string_ncopy, string_rev_is_null, strncmp, BString, Rev};
+use crate::tig::{NULL_ID, SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
+use crate::types::{CommitOrder, GraphDisplay, ViewColumnType};
+use crate::util::{detach, time_now, unknown_ident, Global, Ident, StatusCode, Time, Timezone, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::view::*;
-use crate::graph::{Graph, GraphCanvas};
-use crate::line::LineType;
-use crate::string::{BString, Rev};
-use crate::util::{Ident, Time};
+use crate::watch::{
+    watch_apply, watch_register, WATCH_HEAD, WATCH_INDEX, WATCH_INDEX_STAGED_NO, WATCH_INDEX_STAGED_YES, WATCH_INDEX_UNSTAGED_NO,
+    WATCH_INDEX_UNSTAGED_YES, WATCH_INDEX_UNTRACKED_NO, WATCH_INDEX_UNTRACKED_YES, WATCH_NONE, WATCH_REFS,
+};
 
 /// `struct commit`: the row type of the main, reflog and stash views
 /// (`view.rows::<Commit>()`, `view.row::<Commit>(line)`).
@@ -51,9 +73,281 @@ pub struct MainState {
     pub has_notes: bool,
 }
 
+/*
+ * Main view backend
+ */
+
+/// `static struct view_history main_view_history = { sizeof(unsigned long) }`.
+static MAIN_VIEW_HISTORY: Global<ViewHistory<usize>> = Global::new(ViewHistory::new());
+
+/// Scratch buffer of `main_add_commit()` (C: `char buf[SIZEOF_STR / 2]` on the stack).
+static TITLE_BUF: Global<BString> = Global::new(Vec::new());
+
 /// C `main_status_exists(view, type)`.
 pub fn main_status_exists(view: V, type_: LineType) -> bool {
-    todo!("main_status_exists")
+    refresh_view(view);
+
+    let state = view.private::<MainState>();
+    state.goto_line_type = type_;
+    if type_ == LINE_STAT_STAGED && state.add_changes_staged {
+        return true;
+    }
+    if type_ == LINE_STAT_UNSTAGED && state.add_changes_unstaged {
+        return true;
+    }
+    if type_ == LINE_STAT_UNTRACKED && state.add_changes_untracked {
+        return true;
+    }
+
+    false
+}
+
+/// C `main_register_commit(view, commit, ids, is_boundary)`.  `ids` is the C string at the
+/// commit id of the `commit ` line (the id followed by the parents).  `commit` must not be
+/// `state.current` itself (callers work on a copy): the changes commits are added from here.
+fn main_register_commit(view: V, commit: &mut Commit, ids: &[u8], is_boundary: bool) {
+    let state = view.private::<MainState>();
+
+    string_copy_rev(&mut commit.id, ids);
+
+    /* FIXME: lazily check index state here instead of in main_open. */
+    if state.add_changes_untracked || state.add_changes_unstaged || state.add_changes_staged {
+        /* When filtering by file, history simplification may prune
+         * the HEAD commit from the log. Anchor the changes commits
+         * to the first commit of the filtered log instead, so they
+         * stay at the top of the view. The changes commits have a
+         * null id and must not trigger this themselves. */
+        let anchor = is_head_commit(&commit.id) || (!opt().file_args.is_null() && opt().file_filter && strcmp(&commit.id, NULL_ID.as_bytes()) != 0);
+
+        if anchor {
+            main_add_changes(view, ids);
+            let state = view.private::<MainState>();
+            state.add_changes_untracked = false;
+            state.add_changes_unstaged = false;
+            state.add_changes_staged = false;
+        }
+    }
+
+    let state = view.private::<MainState>();
+    if state.with_graph {
+        if let Some(graph) = state.graph.as_deref_mut() {
+            graph.add_commit(&mut commit.graph, &commit.id, ids, is_boundary);
+        }
+    }
+}
+
+/// C `main_add_commit(view, type, template, title, custom)`: the line of the new commit.
+fn main_add_commit(view: V, type_: LineType, template: &mut Commit, title: &[u8], custom: bool) -> Option<usize> {
+    /* FIXME: More graceful handling of titles; append "..." to
+     * shortened titles, etc. */
+    let buf = TITLE_BUF.get();
+    string_expand(buf, SIZEOF_STR / 2, cstr(title), 1);
+    let title = cstr(buf);
+
+    let mut commit = *template;
+    commit.title = view.rows::<Commit>().add_text(title);
+    let line = add_line_alloc(view, commit, type_, custom)?;
+
+    *template = Commit::default();
+    view.private::<MainState>().reflogmsg.clear();
+
+    view_column_info_update(view, line);
+
+    let env = view.env();
+    if !env.goto_id.is_empty() && strncmp(&env.goto_id, &commit.id, SIZEOF_REV - 1) == 0 {
+        select_view_line(view, view.line[line].lineno() as usize + 1);
+        view.env().goto_id.clear();
+    } else if opt().start_on_head && is_head_commit(&commit.id) {
+        select_view_line(view, view.line[line].lineno() as usize + 1);
+        opt().start_on_head = false;
+    }
+
+    Some(line)
+}
+
+#[inline]
+fn main_flush_commit(view: V, commit: &mut Commit) {
+    if !commit.id.is_empty() {
+        main_add_commit(view, LINE_MAIN_COMMIT, commit, b"", false);
+    }
+}
+
+/// C `main_add_changes_commit(view, type, parent, title)`; `parent` `None` is C `NULL`.
+fn main_add_changes_commit(view: V, type_: LineType, parent: Option<&[u8]>, title: &str) -> bool {
+    /* char ids[SIZEOF_STR] = NULL_ID " "; */
+    let mut ids = [0u8; 2 * SIZEOF_REV];
+    let mut ids_len = SIZEOF_REV;
+    let mut commit = Commit::default();
+    let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    let mut tz = Timezone::default();
+
+    let Some(parent) = parent else {
+        return true;
+    };
+    let parent = cstr(parent);
+
+    ids[..SIZEOF_REV - 1].copy_from_slice(NULL_ID.as_bytes());
+    ids[SIZEOF_REV - 1] = b' ';
+    if !parent.is_empty() {
+        let mut rev = Rev::new();
+        string_copy_rev(&mut rev, parent);
+        ids[SIZEOF_REV..SIZEOF_REV + rev.len()].copy_from_slice(&rev);
+        ids_len += rev.len();
+    } else {
+        ids_len = SIZEOF_REV - 1;
+    }
+    let ids = &ids[..ids_len];
+
+    if time_now(&mut now, Some(&mut tz)) == 0 {
+        commit.author_time.tz = tz.tz_minuteswest * 60;
+        commit.commit_time.tz = commit.author_time.tz;
+        commit.author_time.sec = now.tv_sec - commit.author_time.tz as libc::time_t;
+        commit.commit_time.sec = commit.author_time.sec;
+    }
+
+    commit.author = Some(unknown_ident());
+    commit.committer = Some(unknown_ident());
+    main_register_commit(view, &mut commit, ids, false);
+    let state = view.private::<MainState>();
+    if state.with_graph && !parent.is_empty() {
+        if let Some(graph) = state.graph.as_deref_mut() {
+            graph.render_parents(&mut commit.graph);
+        }
+    }
+
+    if main_add_commit(view, type_, &mut commit, title.as_bytes(), true).is_none() {
+        return false;
+    }
+
+    if view.private::<MainState>().goto_line_type == type_ {
+        select_view_line(view, view.lines().wrapping_sub(1));
+    }
+
+    true
+}
+
+fn main_check_index(mut view: V) -> bool {
+    let mut diff = IndexDiff::default();
+    let files = if opt().file_filter { opt().file_args.as_option() } else { None };
+
+    if !index_diff(&mut diff, opt().show_untracked, false, files) {
+        return false;
+    }
+
+    if diff.untracked == 0 {
+        watch_apply(&mut view.watch, WATCH_INDEX_UNTRACKED_NO);
+    } else {
+        watch_apply(&mut view.watch, WATCH_INDEX_UNTRACKED_YES);
+        view.private::<MainState>().add_changes_untracked = true;
+    }
+
+    if diff.unstaged == 0 {
+        watch_apply(&mut view.watch, WATCH_INDEX_UNSTAGED_NO);
+    } else {
+        watch_apply(&mut view.watch, WATCH_INDEX_UNSTAGED_YES);
+        view.private::<MainState>().add_changes_unstaged = true;
+    }
+
+    if diff.staged == 0 {
+        watch_apply(&mut view.watch, WATCH_INDEX_STAGED_NO);
+    } else {
+        watch_apply(&mut view.watch, WATCH_INDEX_STAGED_YES);
+        view.private::<MainState>().add_changes_staged = true;
+    }
+
+    true
+}
+
+/// C `main_add_changes(view, state, parent)`.
+fn main_add_changes(view: V, parent: &[u8]) -> bool {
+    let state = view.private::<MainState>();
+    let mut staged_parent = Some(parent);
+    let mut unstaged_parent = Some(NULL_ID.as_bytes());
+    let mut untracked_parent = Some(NULL_ID.as_bytes());
+
+    if !state.add_changes_staged {
+        staged_parent = None;
+        unstaged_parent = Some(parent);
+    }
+
+    if !state.add_changes_unstaged {
+        unstaged_parent = None;
+        if !state.add_changes_staged {
+            untracked_parent = Some(parent);
+        }
+    }
+
+    if !state.add_changes_untracked {
+        untracked_parent = None;
+    }
+
+    main_add_changes_commit(view, LINE_STAT_UNTRACKED, untracked_parent, "Untracked changes")
+        && main_add_changes_commit(view, LINE_STAT_UNSTAGED, unstaged_parent, "Unstaged changes")
+        && main_add_changes_commit(view, LINE_STAT_STAGED, staged_parent, "Staged changes")
+}
+
+/// C `main_check_argv(view, argv)` with `argv == opt_rev_args` (the only caller).
+fn main_check_argv(view: V) -> bool {
+    let mut with_reflog = false;
+    let mut i = 0;
+
+    /* C walks the NULL terminated array while "--merge" appends to it. */
+    while i < opt().rev_args.len() {
+        let arg = opt().rev_args[i].clone();
+        let mut arg = &arg[..];
+        let mut rev_flags = RevFlags::default();
+        i += 1;
+
+        if strcmp(arg, b"--graph") == 0 {
+            if let Some(column) = get_view_column(view, ViewColumnType::COMMIT_TITLE) {
+                /* C: `graph = true`. */
+                column.opt.commit_title.graph = GraphDisplay::V2;
+                if opt().commit_order != CommitOrder::REVERSE {
+                    view.private::<MainState>().with_graph = true;
+                }
+            }
+            opt().rev_args.vec()[i - 1] = BString::new();
+            continue;
+        }
+
+        if strcmp(arg, b"--merge") == 0 {
+            argv_append(&mut opt().rev_args, b"--boundary");
+            continue;
+        }
+
+        if strcmp(arg, b"--first-parent") == 0 {
+            view.private::<MainState>().first_parent = true;
+            argv_append(&mut opt().diff_options, arg);
+        }
+
+        if !argv_parse_rev_flag(arg, Some(&mut rev_flags)) {
+            continue;
+        }
+
+        if rev_flags.with_reflog {
+            with_reflog = true;
+        }
+        if !rev_flags.with_graph {
+            view.private::<MainState>().with_graph = false;
+        }
+        arg = arg.get(rev_flags.search_offset..).unwrap_or(b"");
+        /* Copy the pattern to search buffer only when starting
+         * from the main view. */
+        if !cstr(arg).is_empty() && view.ref_.is_empty() && view.prev.is_none() {
+            string_ncopy(&mut view.env().search, SIZEOF_STR, arg);
+        }
+    }
+
+    with_reflog
+}
+
+fn main_with_graph(column: Option<&ViewColumn>, flags: OpenFlags) -> GraphDisplay {
+    match column {
+        Some(column) if opt().commit_order != CommitOrder::REVERSE && !open_in_pager_mode(flags) && !*opt_log_follow() => {
+            column.opt.commit_title.graph
+        }
+        _ => GraphDisplay::NO,
+    }
 }
 
 /// `main_ops`
@@ -90,30 +384,453 @@ pub fn open_main_view(prev: Option<V>, flags: OpenFlags) {
 
 /// `main_ops.open`: Open and read in all view content.
 fn main_open(view: V, flags: OpenFlags) -> StatusCode {
-    todo!("main_open")
-}
+    let mut view = view;
+    let graph_display = main_with_graph(get_view_column(view, ViewColumnType::COMMIT_TITLE).as_deref(), flags);
+    let pretty_custom_argv = GIT_MAIN_LOG!(
+        encoding_arg(),
+        commit_order_arg_with_graph(graph_display),
+        "%(mainargs)",
+        "%(cmdlineargs)",
+        "%(revargs)",
+        "%(fileargs)",
+        show_notes_arg(),
+        log_custom_pretty_arg()
+    );
+    let pretty_raw_argv = GIT_MAIN_LOG_RAW!(
+        encoding_arg(),
+        commit_order_arg_with_graph(graph_display),
+        "%(mainargs)",
+        "%(cmdlineargs)",
+        "%(revargs)",
+        "%(fileargs)",
+        show_notes_arg()
+    );
+    let mut main_argv = &pretty_custom_argv;
+    let mut changes_triggers = WATCH_NONE;
 
-/// `main_ops.read`: Read one line (`None`: end of data); updates `view.line`.
-pub fn main_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
-    todo!("main_read")
-}
+    if opt().show_changes && (repo().is_inside_work_tree || !repo().worktree.is_empty()) {
+        changes_triggers = changes_triggers | WATCH_INDEX;
+    }
 
-/// `main_ops.request`: Handle a request for the selected line.
-pub fn main_request(view: V, request: Request, line: usize) -> Request {
-    todo!("main_request")
-}
+    view.private::<MainState>().with_graph = graph_display != GraphDisplay::NO;
 
-/// `main_ops.select`: Select a line.
-pub fn main_select(view: V, line: usize) {
-    todo!("main_select")
+    if !opt().rev_args.is_null() && main_check_argv(view) {
+        main_argv = &pretty_raw_argv;
+    }
+
+    if view.private::<MainState>().with_graph {
+        let display = get_view_column(view, ViewColumnType::COMMIT_TITLE).map_or(GraphDisplay::NO, |column| column.opt.commit_title.graph);
+        let graph = init_graph(display);
+        if graph.is_none() {
+            return ERROR_OUT_OF_MEMORY;
+        }
+        view.private::<MainState>().graph = graph;
+    }
+
+    if open_in_pager_mode(flags) {
+        changes_triggers = WATCH_NONE;
+    }
+
+    {
+        /* This calls reset_view() so must be before adding changes commits. */
+        let code = begin_update(view, None, Some(&main_argv[..]), flags);
+
+        if code != SUCCESS {
+            return code;
+        }
+    }
+
+    /* Register watch before changes commits are added to record the
+     * start. */
+    if view_can_refresh(view) {
+        watch_register(&mut view.watch, WATCH_HEAD | WATCH_REFS | changes_triggers);
+    }
+
+    if !changes_triggers.is_empty() {
+        main_check_index(view);
+    }
+
+    SUCCESS
 }
 
 /// `main_ops.done`: Release resources when reloading the view.
 pub fn main_done(view: V) {
-    todo!("main_done")
+    let state = view.private::<MainState>();
+
+    /* The canvases of the commits live in the graph's arena. */
+    if let Some(graph) = state.graph.take() {
+        graph.done();
+    }
+
+    state.reflog = Vec::new();
+}
+
+#[inline]
+fn main_get_commit_refs(mut view: V, line: usize, id: &[u8]) -> Option<&'static Ref> {
+    let mut refs = None;
+
+    if !view.line[line].no_commit_refs() {
+        refs = get_ref_list(id);
+        if refs.is_none() {
+            view.line[line].set_no_commit_refs(true);
+        }
+    }
+
+    refs
 }
 
 /// `main_ops.get_column_data`: Extract the column data of a line.
 pub fn main_get_column_data(view: V, line: usize, column_data: &mut ViewColumnData) -> bool {
-    todo!("main_get_column_data")
+    let state = view.private::<MainState>();
+    let commit: &'static Commit = view.row::<Commit>(line);
+    let use_author_date = get_view_column(view, ViewColumnType::DATE).is_some_and(|column| column.opt.date.use_author);
+
+    column_data.author = commit.author;
+    column_data.committer = commit.committer;
+    column_data.date = Some(if use_author_date { commit.author_time } else { commit.commit_time });
+    column_data.id = Some(commit.id.as_bytes());
+
+    column_data.commit_title = Some(detach(view.rows::<Commit>().text(commit.title)));
+    if state.with_graph {
+        column_data.graph = state.graph.as_deref().map(|graph| detach(graph));
+        column_data.graph_canvas = Some(commit.graph);
+    }
+
+    column_data.refs = main_get_commit_refs(view, line, &commit.id);
+
+    true
+}
+
+/// C `main_add_reflog(view, state, reflog)`.
+fn main_add_reflog(mut view: V, reflog: &[u8]) -> bool {
+    let state = view.private::<MainState>();
+    let reflog = cstr(reflog);
+
+    let Some(end) = memchr(reflog, b'}') else {
+        return false;
+    };
+    let reflog = &reflog[..end + 1];
+
+    state.reflog.push(reflog.to_vec());
+    let id_width = reflog.len() as i32;
+    if state.reflog_width < id_width {
+        state.reflog_width = id_width;
+        if get_view_column(view, ViewColumnType::ID).is_some_and(|column| column.opt.id.display) {
+            view.force_redraw = true;
+        }
+    }
+
+    true
+}
+
+/// `main_ops.read`: Reads git log --pretty=raw output and parses it into the commit struct
+/// (`None`: end of data).
+pub fn main_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
+    let state = view.private::<MainState>();
+
+    let Some(buf) = buf else {
+        let mut commit = state.current;
+        main_flush_commit(view, &mut commit);
+        view.private::<MainState>().current = commit;
+
+        /* The filtered log may be empty, e.g. when the paths have no
+         * commit history; add the changes commits on their own. */
+        let state = view.private::<MainState>();
+        if !opt().file_args.is_null() && opt().file_filter && (state.add_changes_untracked || state.add_changes_unstaged || state.add_changes_staged) {
+            let head_id = repo().head_id;
+            main_add_changes(view, &head_id);
+            let state = view.private::<MainState>();
+            state.add_changes_untracked = false;
+            state.add_changes_unstaged = false;
+            state.add_changes_staged = false;
+        }
+
+        if !force_stop && failed_to_load_initial_view(view) {
+            die!("No revisions match the given arguments.");
+        }
+        if view.lines() > 0 {
+            let last = view.lines() - 1;
+
+            view.line[last].set_dirty(true);
+            if view.row::<Commit>(last).author.is_none() {
+                view.line.pop();
+            }
+        }
+
+        if let Some(graph) = view.private::<MainState>().graph.as_deref_mut() {
+            graph.done_rendering();
+        }
+        return true;
+    };
+    let buf: &[u8] = buf;
+
+    /* Skip remaining lines of notes until <ETX>. */
+    if state.has_notes {
+        if cstr(buf) == b"\x03" {
+            state.has_notes = false;
+        }
+        return true;
+    }
+
+    let type_ = get_line_type(buf);
+    if type_ == LINE_COMMIT {
+        state.in_header = true;
+        let mut pos = "commit ".len().min(buf.len());
+        let is_boundary = buf.get(pos) == Some(&b'-');
+        while pos < buf.len() && buf[pos] != 0 && !isalnum(buf[pos]) {
+            pos += 1;
+        }
+
+        let mut commit = state.current;
+        main_flush_commit(view, &mut commit);
+
+        let author = io_memchr(buf, Some(pos), 0);
+
+        let mut ids = cstr(&buf[pos..]);
+        if view.private::<MainState>().first_parent {
+            let parent = memchr(ids, b' ');
+            let parent_end = parent.and_then(|parent| memchr(&ids[parent + 1..], b' ').map(|end| parent + 1 + end));
+
+            if let Some(parent_end) = parent_end {
+                ids = &ids[..parent_end];
+            }
+        }
+
+        main_register_commit(view, &mut commit, ids, is_boundary);
+
+        if let Some(author) = author {
+            let committer = io_memchr(buf, Some(author), 0);
+            let title = io_memchr(buf, committer, 0);
+            let state = view.private::<MainState>();
+
+            parse_author_line(&buf[author..], Some(&mut commit.author), Some(&mut commit.author_time));
+            if let Some(committer) = committer {
+                parse_author_line(&buf[committer..], Some(&mut commit.committer), Some(&mut commit.commit_time));
+            }
+            if state.with_graph {
+                if let Some(graph) = state.graph.as_deref_mut() {
+                    graph.render_parents(&mut commit.graph);
+                }
+            }
+            if let Some(title) = title {
+                let notes = io_memchr(buf, Some(title), 0);
+
+                state.has_notes = notes.is_some_and(|notes| buf.get(notes) != Some(&b'\x03'));
+                let type_ = if state.has_notes { LINE_MAIN_ANNOTATED } else { LINE_MAIN_COMMIT };
+                main_add_commit(view, type_, &mut commit, &buf[title..], false);
+            }
+        }
+
+        view.private::<MainState>().current = commit;
+        return true;
+    }
+
+    let commit = &mut state.current;
+    if commit.id.is_empty() {
+        return true;
+    }
+
+    /* Empty line separates the commit header from the log itself. */
+    if buf.first().map_or(true, |&c| c == 0) {
+        state.in_header = false;
+    }
+
+    match type_ {
+        LINE_PP_REFLOG => {
+            if !main_add_reflog(view, buf.get("Reflog: ".len()..).unwrap_or(b"")) {
+                return false;
+            }
+        }
+
+        LINE_PP_REFLOGMSG => {
+            let line = cstr(buf.get("Reflog message: ".len()..).unwrap_or(b""));
+            string_ncopy(&mut state.reflogmsg, SIZEOF_STR / 2, line);
+        }
+
+        LINE_PARENT => {
+            if state.with_graph {
+                if let Some(graph) = state.graph.as_deref_mut() {
+                    graph.add_parent(Some(buf.get("parent ".len()..).unwrap_or(b"")));
+                }
+            }
+        }
+
+        LINE_AUTHOR => {
+            parse_author_line(buf.get("author ".len()..).unwrap_or(b""), Some(&mut commit.author), Some(&mut commit.author_time));
+            if state.with_graph {
+                if let Some(graph) = state.graph.as_deref_mut() {
+                    graph.render_parents(&mut commit.graph);
+                }
+            }
+        }
+
+        LINE_COMMITTER => {
+            parse_author_line(buf.get("committer ".len()..).unwrap_or(b""), Some(&mut commit.committer), Some(&mut commit.commit_time));
+        }
+
+        _ => {
+            /* Fill in the commit title if it has not already been set. */
+            /* (C: `*commit->title`, which is never set for `state->current`.) */
+
+            /* Skip lines in the commit header. */
+            if state.in_header {
+                return true;
+            }
+
+            /* Require titles to start with a non-space character at the
+             * offset used by git log. */
+            if strncmp(buf, b"    ", 4) != 0 {
+                return true;
+            }
+            let mut line = &buf[4..];
+            /* Well, if the title starts with a whitespace character,
+             * try to be forgiving.  Otherwise we end up with no title. */
+            while let [c, rest @ ..] = line {
+                if !isspace(*c) {
+                    break;
+                }
+                line = rest;
+            }
+            if line.first().map_or(true, |&c| c == 0) {
+                return true;
+            }
+            let mut commit = state.current;
+            if !cstr(&state.reflogmsg).is_empty() {
+                /* main_add_commit() clears the reflog message. */
+                let reflogmsg = std::mem::take(&mut state.reflogmsg);
+                main_add_commit(view, LINE_MAIN_COMMIT, &mut commit, &reflogmsg, false);
+            } else {
+                main_add_commit(view, LINE_MAIN_COMMIT, &mut commit, line, false);
+            }
+            view.private::<MainState>().current = commit;
+        }
+    }
+
+    true
+}
+
+/// `main_ops.request`: Handle a request for the selected line.
+pub fn main_request(mut view: V, request: Request, line: usize) -> Request {
+    let line_type = view.line[line].type_;
+    let flags = if request != REQ_VIEW_DIFF
+        && (view_is_displayed(view)
+            || ((line_type == LINE_MAIN_COMMIT || line_type == LINE_MAIN_ANNOTATED) && !view_is_displayed(diff_view()))
+            || line_type == LINE_STAT_UNSTAGED
+            || line_type == LINE_STAT_STAGED
+            || line_type == LINE_STAT_UNTRACKED)
+    {
+        OPEN_SPLIT
+    } else {
+        OPEN_DEFAULT
+    };
+
+    match request {
+        REQ_VIEW_DIFF | REQ_ENTER => {
+            if (view_is_displayed(view) && display()[0] != Some(view)) || (!view_is_displayed(view) && flags == OPEN_SPLIT) {
+                maximize_view(view, true);
+                if view.parent.is_some() {
+                    view.parent = None;
+                }
+            }
+
+            if line_type == LINE_STAT_UNSTAGED || line_type == LINE_STAT_STAGED {
+                open_stage_view(Some(view), None, line_type, flags);
+            } else if line_type == LINE_STAT_UNTRACKED {
+                open_status_view(Some(view), true, flags);
+            } else {
+                open_diff_view(Some(view), flags);
+            }
+        }
+
+        REQ_VIEW_STAGE => {
+            if line_type == LINE_STAT_UNSTAGED || line_type == LINE_STAT_STAGED {
+                open_stage_view(Some(view), None, line_type, OPEN_DEFAULT);
+            } else {
+                return request;
+            }
+        }
+
+        REQ_VIEW_BLAME => {
+            let id = view.row::<Commit>(line).id;
+
+            if string_rev_is_null(&id) {
+                view.env().ref_.clear();
+            } else {
+                string_copy_rev(&mut view.env().ref_, &id);
+            }
+            return request;
+        }
+
+        REQ_REFRESH => {
+            load_refs(true);
+            refresh_view(view);
+        }
+
+        REQ_PARENT => {
+            let pos = view.pos;
+
+            if push_view_history_state(MAIN_VIEW_HISTORY.get(), &pos, Some(&pos.lineno)).is_some() {
+                goto_id(view, b"%(commit)^", true, false);
+            } else {
+                report!("Failed to save current view state");
+            }
+        }
+
+        REQ_BACK => {
+            let mut pos = view.pos;
+
+            if pop_view_history_state(MAIN_VIEW_HISTORY.get(), Some(&mut pos), None) {
+                view.pos = pos;
+                redraw_view(view);
+            } else {
+                report!("Already at start of history");
+            }
+        }
+
+        REQ_MOVE_NEXT_MERGE | REQ_MOVE_PREV_MERGE => {
+            find_merge(view, request);
+        }
+
+        _ => return request,
+    }
+
+    REQ_NONE
+}
+
+/// `main_ops.select`: Select a line.
+pub fn main_select(mut view: V, line: usize) {
+    let commit = *view.row::<Commit>(line);
+    let line_type = view.line[line].type_;
+
+    if line_type == LINE_STAT_STAGED || line_type == LINE_STAT_UNSTAGED || line_type == LINE_STAT_UNTRACKED {
+        let title = detach(view.rows::<Commit>().text(commit.title));
+
+        string_ncopy(&mut view.ref_, SIZEOF_REF, title);
+        status_stage_info(&mut view.env().status, SIZEOF_STR, line_type, None);
+    } else {
+        let state = view.private::<MainState>();
+        let ref_ = main_get_commit_refs(view, line, &commit.id);
+
+        if !state.reflog.is_empty() {
+            /* C: `assert(state->reflogs >= line->lineno)`, compiled out by NDEBUG. */
+            let lineno = view.line[line].lineno() as usize;
+            let reflog: &[u8] = state.reflog.get(lineno.wrapping_sub(1)).map_or(b"", |reflog| &reflog[..]);
+
+            string_ncopy(&mut view.ref_, SIZEOF_REF, reflog);
+        } else {
+            string_copy_rev(&mut view.ref_, &commit.id);
+        }
+        let env = view.env();
+        if let Some(ref_) = ref_ {
+            ref_update_env(env, ref_, true);
+        } else {
+            env.tag.clear();
+            env.remote.clear();
+            env.branch.clear();
+            env.refname.clear();
+        }
+        env.status.clear();
+    }
+    string_copy_rev(&mut view.env().commit, &commit.id);
+    view.env().blob.clear();
 }
