@@ -1232,6 +1232,45 @@ pub fn string_expand(dst: &mut BString, dstlen: usize, src: &[u8], tabsize: i32)
     pos
 }
 
+/// Like [`string_expand`] for a piece of a line that starts at the display column `column` of
+/// the line, which is advanced past the piece.  Tab stops are counted in display columns
+/// from the start of the line, as in [`utf8_length`]; C counts the bytes of the piece.
+pub fn string_expand_at(dst: &mut BString, dstlen: usize, src: &[u8], tabsize: i32, column: &mut usize) -> usize {
+    let limit = dstlen - 1;
+    let tabsize = tabsize as usize;
+    let mut pos = 0;
+
+    dst.clear();
+    while pos < src.len() && src[pos] != 0 {
+        let c = src[pos];
+        let (mut bytes, mut width) = (1, 1);
+
+        if c == b'\t' {
+            width = (tabsize - *column % tabsize).min(limit);
+        } else if c >= 0x80 {
+            let (length, unicode) = utf8proc_iterate(&src[pos..]);
+
+            if unicode >= 0 {
+                bytes = length as usize;
+                width = utf8data::charwidth(unicode as u32) as usize;
+            }
+        }
+
+        if dst.len() + bytes.max(width) > limit {
+            break;
+        }
+        if bytes == 1 && (isspace(c) || iscntrl(c)) {
+            dst.resize(dst.len() + width, b' ');
+        } else {
+            dst.extend_from_slice(&src[pos..pos + bytes]);
+        }
+        *column += width;
+        pos += bytes;
+    }
+
+    pos
+}
+
 /// C `string_trim_end(name)`: strip trailing blanks.  NB: like C, never shortens below one
 /// byte (`while (namelen > 0 && ...)`), so `" "` stays `" "`.
 pub fn string_trim_end(name: &[u8]) -> &[u8] {
@@ -1740,6 +1779,16 @@ mod tests {
         assert_eq!(dst, b"ab");
         assert_eq!(string_expand(&mut dst, 64, b"\xc3\xa9\t|", 4), 4);
         assert_eq!(dst, b"\xc3\xa9  |");
+
+        let mut column = 0;
+        assert_eq!(string_expand_at(&mut dst, 64, b"ab\xc3\xa9", 8, &mut column), 4);
+        assert_eq!(column, 3);
+        assert_eq!(string_expand_at(&mut dst, 64, b"\t|\x01", 8, &mut column), 3);
+        assert_eq!((&dst[..], column), (&b"     | "[..], 10));
+        assert_eq!(string_expand_at(&mut dst, 4, "中文".as_bytes(), 8, &mut column), 3);
+        assert_eq!(column, 12);
+        /* Always makes progress. */
+        assert_eq!(string_expand_at(&mut dst, 4, b"\t", 8, &mut 0), 1);
 
         /* Values computed with the C implementation. */
         assert_eq!(strcmp_numeric(b"v1.10", b"v1.9"), -1);

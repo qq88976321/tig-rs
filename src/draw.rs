@@ -26,7 +26,7 @@ use crate::line::*;
 use crate::options::{opt, opt_iconv_out};
 use crate::refdb::{get_ref_format, Ref};
 use crate::string::{
-    cstr, format_buffer, get_graph_indent, string_expand, string_trim_end_vec, utf8_length, utf8_width, utf8_width_max, utf8_width_of, BString,
+    cstr, format_buffer, get_graph_indent, string_expand_at, string_trim_end_vec, utf8_length, utf8_width, utf8_width_max, utf8_width_of, BString,
 };
 use crate::repo::repo_sizeof_rev;
 use crate::tig::{ICONV_NONE, SIZEOF_REV, SIZEOF_STR};
@@ -237,12 +237,18 @@ static EXPANDED_TEXT: Global<BString> = Global::new(Vec::new());
 /// C `draw_text_expanded(view, type, string, length, max_width, use_tilde)`: `string` is
 /// the text (C: `length` bytes); as in C it ends at the first NUL.
 fn draw_text_expanded(view: V, type_: LineType, string: &[u8], max_width: i32, use_tilde: bool) -> bool {
+    draw_text_expanded_at(view, type_, string, max_width, use_tilde, &mut 0)
+}
+
+/// `draw_text_expanded()` for a piece of a line that starts at the display column
+/// `text_column` of the line, which is advanced past the piece.
+fn draw_text_expanded_at(view: V, type_: LineType, string: &[u8], max_width: i32, use_tilde: bool, text_column: &mut usize) -> bool {
     let text = EXPANDED_TEXT.get();
     let mut string = string;
     let mut max_width = max_width;
 
     loop {
-        let pos = string_expand(text, SIZEOF_STR, string, opt().tab_size);
+        let pos = string_expand_at(text, SIZEOF_STR, string, opt().tab_size, text_column);
         let col = view.col;
 
         if draw_chars(view, type_, text, max_width, use_tilde) {
@@ -875,6 +881,7 @@ pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
                     }
                 } else if let Some(box_) = &column_data.box_ {
                     let mut offset: usize = 0;
+                    let mut text_column = 0;
 
                     for cell in box_.cells() {
                         let mut length = cell.length as isize;
@@ -885,7 +892,14 @@ pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
                             indent = 0;
                         }
 
-                        if draw_textn(view, cell.type_, box_cell_text(box_, offset, length)) {
+                        if draw_text_expanded_at(
+                            view,
+                            cell.type_,
+                            box_cell_text(box_, offset, length),
+                            view_max_len(view) as i32,
+                            false,
+                            &mut text_column,
+                        ) {
                             return true;
                         }
 

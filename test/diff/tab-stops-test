@@ -1,0 +1,51 @@
+#!/bin/sh
+#
+# Tab stops are counted from the start of the line in columns, not from the last colour
+# change or in bytes, so that wrapped lines fit into the view.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=40
+export LINES=12
+
+# Mark the changed number like diff-highlight does.
+executable 'mark-numbers' <<EOF
+#!/bin/sh
+esc="\$(printf '\\033')"
+exec sed -e "s/^\\([-+]a \\)\\([0-9]*\\)/\\1\$esc[7m\\2\$esc[27m/"
+EOF
+
+tigrc <<EOF
+set diff-highlight = mark-numbers
+set wrap-lines = yes
+EOF
+
+steps '
+	:save-display tabs.screen
+'
+
+test_tig <<EOF
+diff --git a/file b/file
+--- a/file
++++ b/file
+@@ -1,2 +1,2 @@
+-a 1	tab	0123456789abcdefghijklmn
++a 22	tab	0123456789abcdefghijklmn
+ 中文字	tab
+ abc	tab
+EOF
+
+assert_equals 'tabs.screen' <<EOF
+diff --git a/file b/file
+--- a/file
++++ b/file
+@@ -1,2 +1,2 @@
+-a 1    tab     0123456789abcdefghijklmn
++a 22   tab     0123456789abcdefghijklmn
+ 中文字 tab
+ abc    tab
+ 
+ 
+[pager] - line 1 of 8               100%
+EOF
