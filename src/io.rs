@@ -468,13 +468,11 @@ struct IoWait {
     hold_until: i64,
     /// Consecutive waits that ended with data (or end of file) on the pipe.
     streak: u32,
-    /// The last wait was an idle wait that ran into its bound (see [`io_idle_begin`]).
-    idle: bool,
 }
 
 impl IoWait {
     const fn new() -> IoWait {
-        IoWait { pipe_cap: 0, small_reads: 0, coalesce: false, hold_until: 0, streak: 0, idle: false }
+        IoWait { pipe_cap: 0, small_reads: 0, coalesce: false, hold_until: 0, streak: 0 }
     }
 }
 
@@ -993,53 +991,6 @@ fn wait_timer_fd(timer: &mut WaitTimer) -> i32 {
 
 /// Reads below `capacity / IO_SMALL_READ_DIV` count as "the writer trickles".
 const IO_SMALL_READ_DIV: i32 = 16;
-/// Most descriptors an idle wait watches besides the pipe itself.
-const IO_IDLE_FDS: usize = 7;
-/// Bound of an idle wait.
-const IO_IDLE_WAIT_NSEC: i64 = 10 * 1000 * 1000;
-
-/// What [`io_can_read`] may sleep on once a pipe has been silent for the 500 us of C.
-struct IdleWait {
-    enabled: bool,
-    count: usize,
-    fds: [c_int; IO_IDLE_FDS],
-}
-
-static IDLE_WAIT: Global<IdleWait> = Global::new(IdleWait { enabled: false, count: 0, fds: [-1; IO_IDLE_FDS] });
-
-/// Declare that until [`io_idle_end`] the caller does nothing but serve `fds` (the pipes of
-/// all loading views and, when keys are read, the terminal) and checks the clock no finer
-/// than seconds.
-///
-/// C polls each loading view with a 500 us `select()`, 2000 wake-ups a second for as long
-/// as git computes without printing (`git blame`, `git log --topo-order`: seconds).  With
-/// this declaration a bounded wait that found nothing goes on sleeping, up to
-/// `IO_IDLE_WAIT_NSEC` a time, on *all* the descriptors: whatever the loop would have
-/// noticed in its next rounds -- output or the end of any command, a key -- still ends the
-/// wait at once, and the time-driven updates (the seconds in the title of a loading view,
-/// periodic refresh) are at most 10 ms late.  Too many descriptors: plain C behaviour.
-pub fn io_idle_begin(fds: &[c_int]) {
-    let idle = IDLE_WAIT.get();
-
-    idle.enabled = fds.len() <= IO_IDLE_FDS;
-    idle.count = 0;
-    if idle.enabled {
-        idle.fds[..fds.len()].copy_from_slice(fds);
-        idle.count = fds.len();
-    }
-}
-
-/// End of the loop round declared with [`io_idle_begin`].
-pub fn io_idle_end() {
-    IDLE_WAIT.get().enabled = false;
-}
-
-/// The descriptor of a running command's pipe (`-1`: none).
-#[inline]
-pub fn io_pipe_fd(io: &Io) -> c_int {
-    io.pipe
-}
-
 /// Number of consecutive waits that found data after which the shared timer replaces the
 /// per-call timeout.
 const IO_TIMER_AFTER: u32 = 8;
@@ -1081,38 +1032,11 @@ fn pollin_ready(revents: libc::c_short) -> bool {
 /// first one that did not; short commands never create it.
 fn io_wait_readable(io: &mut Io) -> Option<bool> {
     if io.wait.streak < IO_TIMER_AFTER {
-        let idle = IDLE_WAIT.get();
+        let mut fds = libc::pollfd { fd: io.pipe, events: libc::POLLIN, revents: 0 };
+        let ts = libc::timespec { tv_sec: 0, tv_nsec: IO_WAIT_NSEC };
+        let readable = unsafe { libc::ppoll(&mut fds, 1, &ts, std::ptr::null()) } > 0 && pollin_ready(fds.revents);
 
-        if !(idle.enabled && io.wait.idle) {
-            let mut fds = libc::pollfd { fd: io.pipe, events: libc::POLLIN, revents: 0 };
-            let ts = libc::timespec { tv_sec: 0, tv_nsec: IO_WAIT_NSEC };
-            let readable = unsafe { libc::ppoll(&mut fds, 1, &ts, std::ptr::null()) } > 0 && pollin_ready(fds.revents);
-
-            io.wait.streak = if readable { io.wait.streak + 1 } else { 0 };
-            if readable || !idle.enabled {
-                io.wait.idle = false;
-                return Some(readable);
-            }
-        }
-
-        /* Nothing within the 500 us: sleep on, but on everything the caller's loop serves. */
-        let mut fds = [libc::pollfd { fd: io.pipe, events: libc::POLLIN, revents: 0 }; IO_IDLE_FDS + 1];
-        let mut count = 1;
-
-        for &fd in &idle.fds[..idle.count] {
-            if fd != io.pipe {
-                fds[count].fd = fd;
-                count += 1;
-            }
-        }
-        let ts = libc::timespec { tv_sec: 0, tv_nsec: IO_IDLE_WAIT_NSEC };
-        let ready = unsafe { libc::ppoll(fds.as_mut_ptr(), count as libc::nfds_t, &ts, std::ptr::null()) };
-        let readable = ready > 0 && pollin_ready(fds[0].revents);
-
-        /* Only a wait that ran into its bound is continued by the next call; after anything
-         * else (another descriptor, a signal) the next call starts like C again. */
-        io.wait.idle = ready == 0;
-        io.wait.streak = readable as u32;
+        io.wait.streak = if readable { io.wait.streak + 1 } else { 0 };
         return Some(readable);
     }
 

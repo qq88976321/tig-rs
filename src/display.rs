@@ -753,7 +753,6 @@ pub fn init_display() {
             die!("Failed to open tty for output");
         }
         *CURSED.get() = !newterm(None, out_tty, tty_file).is_null();
-        *INPUT_FD.get() = unsafe { libc::fileno(tty_file) };
     }
 
     if !*CURSED.get() {
@@ -897,36 +896,15 @@ pub fn get_input_char() -> i32 {
 fn update_views() -> bool {
     let mut is_loading = false;
 
-    /* Everything this loop waits for: the pipes of the loading views and, unless a script
-     * supplies the keys, the terminal (see io_idle_begin()). */
-    let mut fds = [-1; 16];
-    let mut count = 0;
-
-    for view in foreach_view() {
-        if view.pipe && crate::io::io_pipe_fd(&view.io) >= 0 {
-            fds[count] = crate::io::io_pipe_fd(&view.io);
-            count += 1;
-        }
-    }
-    if !is_script_executing() {
-        fds[count] = *INPUT_FD.get();
-        count += 1;
-    }
-    crate::io::io_idle_begin(&fds[..count]);
-
     for view in foreach_view() {
         update_view(view);
         if view.pipe || (view_is_displayed(view) && !view.watch.changed.is_empty()) {
             is_loading = true;
         }
     }
-    crate::io::io_idle_end();
 
     is_loading
 }
-
-/// The descriptor curses reads keys from: standard input after `initscr()`, else the tty.
-static INPUT_FD: Global<i32> = Global::new(libc::STDIN_FILENO);
 
 /// C `get_input(prompt_position, key)`: wait for one key press, updating views and handling
 /// resizes meanwhile.  Returns the key value, or `OK` for a multibyte key.
