@@ -593,6 +593,11 @@ fn init_line_info(
         die!("Failed to allocate line info");
     }
 
+    if rules.is_empty() {
+        /* The builtin line types are all registered at start-up: one exact allocation
+         * instead of doubling past them (C: chunks of 8 `struct line_rule`). */
+        rules.reserve_exact(LINE_INFO.len());
+    }
     rules.push(LineRule { name: name.to_vec(), by_name: false, line, regex, info: LineInfo::new(prefix) });
     let info: *mut LineInfo = &mut rules.last_mut().unwrap().info;
     unsafe { &mut *info }

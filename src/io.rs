@@ -408,10 +408,11 @@ pub enum IoType {
 }
 pub use IoType::*;
 
-/// Size of the first read buffer allocation.  C reads in `BUFSIZ` (8k) chunks; a full pipe
-/// holds 64k on Linux, so this drains it with one `read(2)`.  Only the number of system calls
+/// Size of the read buffer of a stream.  C reads in `BUFSIZ` (8k) chunks; a full pipe holds
+/// 64k on Linux, so this drains it with one `read(2)`.  Only the number of system calls
 /// differs: records are still handed out one by one and nothing is read while complete
-/// records are buffered.
+/// records are buffered.  The first allocation is `BUFSIZ` like in C (most runs return one
+/// line); the buffer gets this size as soon as one `read(2)` fills it.
 const IO_BUFSIZE: usize = 8 * BUFSIZ;
 
 /// `struct io`.
@@ -864,6 +865,20 @@ fn io_count_line(lineno: *mut usize) {
     }
 }
 
+/// Replace the read buffer (whose unread bytes start at offset 0) by one of `bufalloc` bytes.
+///
+/// A fresh zeroed allocation instead of `Vec::resize`: the allocator hands out new memory
+/// without writing to it, so the part of the buffer that no `read(2)` ever fills costs
+/// neither a `memset` nor resident pages.
+#[cold]
+#[inline(never)]
+fn io_grow_buf(io: &mut Io, bufalloc: usize) {
+    let mut buf = vec![0u8; bufalloc];
+
+    buf[..io.bufsize].copy_from_slice(&io.buf[..io.bufsize]);
+    io.buf = buf;
+}
+
 /// C `io_get_line(io, buf, c, lineno, can_read, eol_char)`.  Returns the record as
 /// `(start, end)` offsets into `io.buf` (C: `buf->data`, `buf->data + buf->size`).
 fn io_get_line(io: &mut Io, c: u8, lineno: *mut usize, can_read: bool, eol_char: u8) -> Option<(usize, usize)> {
@@ -928,13 +943,13 @@ fn io_get_line(io: &mut Io, c: u8, lineno: *mut usize, can_read: bool, eol_char:
 
         if io.buf.len() == io.bufsize {
             /* C grows by BUFSIZ; grow geometrically so that huge records stay linear. */
-            let bufalloc = if io.buf.is_empty() { IO_BUFSIZE } else { io.buf.len() * 2 };
-            io.buf.resize(bufalloc, 0);
+            let bufalloc = if io.buf.is_empty() { BUFSIZ } else { io.buf.len() * 2 };
+            io_grow_buf(io, bufalloc);
         }
 
         io.bufpos = 0;
+        let room = io.buf.len() - io.bufsize;
         let readsize = unsafe {
-            let room = io.buf.len() - io.bufsize;
             let dst = io.buf.as_mut_ptr().add(io.bufsize);
             io_read_raw(io, dst, room)
         };
@@ -942,6 +957,11 @@ fn io_get_line(io: &mut Io, c: u8, lineno: *mut usize, can_read: bool, eol_char:
             return None;
         }
         io.bufsize += readsize as usize;
+        if readsize as usize == room && io.buf.len() < IO_BUFSIZE {
+            /* The producer filled the small first buffer: this is a stream, not one of the
+             * one-line answers (`git rev-parse` ...) that most runs are. */
+            io_grow_buf(io, IO_BUFSIZE);
+        }
     }
 }
 

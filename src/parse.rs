@@ -369,6 +369,7 @@ struct Arena {
 
 impl Arena {
     const CHUNK_SIZE: usize = 32 * 1024;
+    const FIRST_CHUNK_SIZE: usize = 1024;
 
     const fn new() -> Arena {
         Arena { chunk: std::ptr::null_mut(), used: 0, size: 0 }
@@ -384,7 +385,11 @@ impl Arena {
             if bytes.len() > Arena::CHUNK_SIZE / 4 {
                 return Box::leak(bytes.to_vec().into_boxed_slice());
             }
-            let chunk: &'static mut [u8] = Box::leak(vec![0u8; Arena::CHUNK_SIZE].into_boxed_slice());
+            /* Start small (a start-up or a tiny repository needs a few names) and double up
+             * to the full chunk size. */
+            let size = if self.size == 0 { Arena::FIRST_CHUNK_SIZE } else { (self.size * 2).min(Arena::CHUNK_SIZE) };
+            let size = size.max(bytes.len());
+            let chunk: &'static mut [u8] = Box::leak(vec![0u8; size].into_boxed_slice());
             self.chunk = chunk.as_mut_ptr();
             self.used = 0;
             self.size = chunk.len();
