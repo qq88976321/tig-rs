@@ -207,14 +207,17 @@ pub fn die(msg: &[u8]) -> ! {
 }
 
 #[inline]
-pub fn count_digits(mut i: u64) -> i32 {
-    if i == 0 {
-        return 1;
-    }
-    let mut digits = 0;
-    while i != 0 {
-        i /= 10;
+pub fn count_digits(i: u64) -> i32 {
+    /* Compare with powers of ten instead of dividing (C: `do { i /= 10; } while (i)`). */
+    let mut digits = 1;
+    let mut limit: u64 = 10;
+
+    while i >= limit {
         digits += 1;
+        if digits == 20 {
+            break;
+        }
+        limit *= 10;
     }
     digits
 }
@@ -788,4 +791,31 @@ pub fn s_isgitlink(mode: libc::mode_t) -> bool {
 pub extern "C" fn sigsegv_handler(sig: libc::c_int) {
     let _ = sig;
     unsafe { libc::abort() }
+}
+
+#[cfg(test)]
+mod count_digits_tests {
+    use super::count_digits;
+
+    #[test]
+    fn count_digits_matches_division() {
+        let mut values = vec![0u64, 1, 9, u64::MAX, u64::MAX - 1];
+        let mut power = 1u64;
+        for _ in 0..19 {
+            power *= 10;
+            values.extend([power - 1, power, power + 1]);
+        }
+        for value in values {
+            let mut i = value;
+            let mut digits = 0;
+            loop {
+                i /= 10;
+                digits += 1;
+                if i == 0 {
+                    break;
+                }
+            }
+            assert_eq!(count_digits(value), digits, "{value}");
+        }
+    }
 }

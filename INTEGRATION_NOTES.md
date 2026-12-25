@@ -123,3 +123,44 @@ Was red after the merge of the interrupted ports; state now (this branch + maing
 * `src/main.rs` is `no_main` only outside `cfg(test)` (libtest brings its own `main`).
 * On this branch alone the lib tests do not compile because of a stale test in `graph.rs`
   (fixed on `port/maingraph`).
+
+## Hot-path pass (loading, drawing, per-row memory)
+
+Findings that are not obvious from the code (details are in the doc comments named here):
+
+* **CPU time while a view loads was mostly wake-ups, not work.**  `git log` flushes after
+  every commit; a reader that keeps up sleeps and is woken once per write (~77000 times for
+  git.git, both in C and in the first port).  Callgrind showed 0.55 G instructions for the
+  no-graph main view (C: 1.46 G) while the measured CPU time was 0.71 s vs 0.80 s, and with
+  the same data fed from a file the port needed 0.06 s (C: 0.18 s).  Two costs, measured
+  with a 30-line reader (`select`+`read` loop on `git log`): a `select()` *timeout* arms and
+  cancels an hrtimer per sleep (0.52 s CPU vs 0.26 s without), and the writer pays for every
+  wake-up (git: 1.0 s into `/dev/null`, 1.7 s into a reader that sleeps between writes).
+  `io.rs::io_wait_readable` therefore (a) bounds the wait with one standing timerfd instead
+  of a per-call timeout and (b) once the output is a trickle (32 consecutive small reads)
+  sleeps to the end of the 500 us period or the hang-up instead of to the next write.
+  Main view without graph on git.git: wall 1.45 s -> 1.0 s (C 1.45 s), CPU 0.71 s -> 0.11 s.
+  The first data of a load, a writer that pauses and the end of output are not delayed.
+* `bench/measure` CPU numbers are tick based; use `valgrind --tool=callgrind` totals for
+  the work itself, but remember that the number of read cycles under valgrind differs from
+  a native run (fewer, larger reads), so per-cycle costs (title update, dirty redraw) are
+  under-represented there.  A fake `git` in `PATH` that `cat`s a recorded `git log` output
+  gives deterministic input.
+* **Comparing screens including attributes:** `tmux capture-pane -e` of the C and the Rust
+  binary differ in harmless ways with a normal terminfo entry, because ncurses emits
+  `ech`/`rep`/`el` depending on what was on the screen before (the history of intermediate
+  frames is timing dependent) and tmux then reports erased cells with default attributes.
+  Use a terminfo entry without `ech`, `rep`, `el`, `el1`, `ed`, `bce`, insert/delete and
+  scrolling capabilities (`infocmp -1 xterm-256color | grep -v ... | tic -x -o dir -`): then
+  every cell is written explicitly and the dumps are byte-identical when the windows are.
+* `draw.rs`: C calls `wchgat(win, -1, ...)` (recolour to end of line) on every attribute
+  change; only the last call of a line leaves a trace.  `ChgatState` holds them back and
+  makes one call per line (26 % of the instructions of a scrolling main view), with the C
+  sequence as fallback wherever the left-to-right argument does not hold.
+* Rows of the main view are `CommitRow` (68 bytes; ids as 20 binary bytes when they are 40
+  lower case hex digits, verbatim otherwise); `main_commit(view, line)` returns the 112-byte
+  working form `Commit` by value.  `ViewColumnData.id` of the main view points into one of
+  four rotating slots, valid for the usual "until the next few calls" lifetime.
+* Left alone on purpose: ncurses itself is now most of a scrolling main view (`waddnstr`
+  costs ~600 instructions per character, `wnoutrefresh` compares the whole window);
+  `BoxRec` could drop its length field (4 of 24 bytes per pager line).

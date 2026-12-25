@@ -107,7 +107,8 @@ without changing output:
 * graph: intern commit ids to integers (compare/hash ints, not 40-char strings), no
   per-symbol reallocation, compact per-row symbol storage in an arena.
 * lines: 12-byte `Line`, arena-backed row/text storage (see above), no per-line malloc/free.
-* io: large reusable read buffer, lines handed out as slices into it (no copies).
+* io: large reusable read buffer, lines handed out as slices into it (no copies); waits
+  for git output are coalesced (`io_wait_readable`, see INTEGRATION_NOTES "Hot-path pass").
 * drawing: do not recompute what has not changed; keep per-line work allocation-free.
 * build: `opt-level=3`, LTO, `codegen-units=1`, `panic=abort`.
 
