@@ -148,6 +148,127 @@ def text_symbols(binary):
     return symbols
 
 
+GRAIN = 64          # executed code is recorded in units of this many bytes
+PAGE = 4096
+WINDOW = 16         # pages the kernel maps around a file fault (fault_around_bytes = 64 kB)
+CHILD_CODE = ("2io10child_main", "2io10child_exec")
+# How much a kB of each scenario counts in the layout.  The small scenarios are where the
+# fixed footprint is all there is; the first three are the tightest against the C binary.
+WEIGHTS = {"help": 1.0, "tree": 1.0, "status": 1.0, "startup-tiny": 0.6, "blame": 0.4, "refs": 0.4}
+OTHER_WEIGHT = 0.15
+
+
+def optimize(order, masks, symbols, touched, weights, names, text_offset, restarts=4, steps=8000):
+    """Lay out the text: returns (head, tail), the executed functions to place before and
+    after the block of functions that no scenario executes (`order`: the executed functions,
+    lowest address first).
+
+    What a scenario costs is not the pages it executes but the 64 kB windows the kernel maps
+    around them: with the pages p0 < p1 < ... touched and the window grid at a random
+    offset, the expected number of mapped pages is 1 + sum(min(p[k] - p[k-1], WINDOW)) plus
+    the overhang before p0 and after the last page, on average (WINDOW - 1) / 2 pages each
+    but never beyond the mapping.  So every separate cluster of a scenario's code costs up
+    to 64 kB extra, and a good layout keeps the code of each scenario in one run, or in two
+    that sit at the two ends of the text (where there is no overhang): the code every run
+    needs at the very end, next to .init/.fini/.plt, the parts specific to some views
+    next to it or at the very start, the unused functions in between.  The weighted sum over
+    the scenarios is minimised by simulated annealing over the order of the *groups* of
+    functions used by the same set of scenarios (the unused functions are one more group),
+    starting from the given order.  Deterministic (fixed seed)."""
+    import math
+    import random
+    import numpy as np
+
+    n = len(order)
+    hot = set(order)
+    slot = {i: k for k, i in enumerate(order)}
+    aligned = lambda i: (symbols[i][1] + 15) & ~15
+    cold_size = sum(aligned(i) for i in range(len(symbols)) if i not in hot)
+    # index n: the unused functions; index n + 1: .init/.fini/.plt behind the last function
+    sizes = np.array([aligned(i) for i in order] + [cold_size], dtype=np.int64)
+    per_scenario = []
+    for used in touched:
+        func = [n + 1]
+        offs = [0]
+        for i, grains in used.items():
+            for grain in grains:
+                func.append(slot[i])
+                offs.append(grain * GRAIN)
+        per_scenario.append((np.array(func, dtype=np.int64), np.array(offs, dtype=np.int64)))
+
+    groups = [[n]]                   # the unused block, then runs with the same scenario set
+    for k, i in enumerate(order):
+        if len(groups) > 1 and masks[order[groups[-1][-1]]] == masks[i]:
+            groups[-1].append(k)
+        else:
+            groups.append([k])
+    groups = [np.array(group, dtype=np.int64) for group in groups]
+    overhang = [sum(min(u, d) for u in range(WINDOW)) / WINDOW for d in range(WINDOW + 1)]
+
+    def cost(group_order, detail=False):
+        perm = np.concatenate([groups[g] for g in group_order])
+        ends = text_offset + np.cumsum(sizes[perm])
+        start = np.empty(n + 2, dtype=np.int64)
+        start[perm] = np.concatenate(([text_offset], ends[:-1]))
+        start[n + 1] = ends[-1]
+        last_page = (int(ends[-1]) + 0x60) // PAGE
+        total = 0.0
+        costs = []
+        for (func, offs), weight in zip(per_scenario, weights):
+            pages = np.unique((start[func] + offs) // PAGE)
+            mapped = (1 + int(np.minimum(np.diff(pages), WINDOW).sum())
+                      + overhang[min(WINDOW, int(pages[0]))] + overhang[min(WINDOW, last_page - int(pages[-1]))])
+            costs.append(mapped)
+            total += weight * mapped
+        return (total, costs) if detail else total
+
+    rng = random.Random(20261225)
+    count = len(groups)
+    initial = list(range(count))
+    first_total, first = cost(initial, True)
+    best, best_order = first_total, initial
+    t0, t1 = 1.5, 0.02
+    for _ in range(restarts):
+        current_order = initial[:]
+        current = first_total
+        for step in range(steps):
+            temperature = t0 * (t1 / t0) ** (step / steps)
+            candidate = current_order[:]
+            kind = rng.random()
+            if kind < 0.5:
+                group = candidate.pop(rng.randrange(count))
+                candidate.insert(rng.randrange(count), group)
+            elif kind < 0.8:
+                a, b = rng.randrange(count), rng.randrange(count)
+                candidate[a], candidate[b] = candidate[b], candidate[a]
+            else:
+                a, b = sorted((rng.randrange(count), rng.randrange(count)))
+                candidate[a:b + 1] = candidate[a:b + 1][::-1]
+            value = cost(candidate)
+            if value <= current or rng.random() < math.exp((current - value) / temperature):
+                current_order, current = candidate, value
+                if current < best:
+                    best, best_order = current, current_order[:]
+    _, last = cost(best_order, True)
+    print("layout: expected kB of text mapped per scenario, all at the end -> optimised", file=sys.stderr)
+    for name, a, b in zip(names, first, last):
+        print("  %-14s %5d -> %5d" % (name, a * PAGE // 1024, b * PAGE // 1024), file=sys.stderr)
+    split = best_order.index(0)
+    head = [order[k] for g in best_order[:split] for k in groups[g]]
+    tail = [order[k] for g in best_order[split + 1:] for k in groups[g]]
+    return head, tail
+
+
+def text_page_offset(binary):
+    """Offset of .text within its first page."""
+    out = subprocess.run(["readelf", "-SW", binary], capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        parts = line.replace("[", " ").replace("]", " ").split()
+        if len(parts) > 3 and parts[1] == ".text":
+            return int(parts[3], 16) % PAGE
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default=os.environ.get("BENCH_REPO", "/home/user/upstream/bench-git"))
@@ -175,34 +296,43 @@ def main():
         symbols = text_symbols(binary)
         starts = [s[0] for s in symbols]
         masks = {}
+        touched = []
         todo = scenarios(tiny, dirty, os.path.realpath(options.repo), work)
         for bit, (name, cwd, stdin, lines, args, tigrc) in enumerate(todo):
             profile = os.path.join(work, name + ".cg")
             run_callgrind(binary, profile, cwd, stdin, lines, args, tigrc, work)
-            used = set()
+            used = {}
             for address in executed_addresses(profile, binary):
                 i = bisect.bisect_right(starts, address) - 1
                 if i >= 0 and address < symbols[i][0] + symbols[i][1]:
-                    used.add(i)
+                    used.setdefault(i, set()).add((address - symbols[i][0]) // GRAIN)
+            # The code a spawned child runs before it execs runs in the address space of tig
+            # (CLONE_VM), but valgrind follows the parent only.
+            for i, (_, size, symbol) in enumerate(symbols):
+                if any(marker in symbol for marker in CHILD_CODE):
+                    used.setdefault(i, set()).update(range((size + GRAIN - 1) // GRAIN))
             for i in used:
                 masks[i] = masks.get(i, 0) | (1 << bit)
+            touched.append(used)
             print("%-14s %4d functions, %7d bytes" % (name, len(used), sum(symbols[i][1] for i in used)), file=sys.stderr)
 
-        # Most widely used first; functions used by the same set of scenarios stay together,
-        # sets that include the earlier (small) scenarios first.
+        # Starting point: most widely used first; functions used by the same set of scenarios
+        # stay together, sets that include the earlier (small) scenarios first.
         def key(i):
             mask = masks[i]
             low_first = int(format(mask, "0%db" % len(todo))[::-1], 2)
             return (-bin(mask).count("1"), -low_first, symbols[i][0])
 
-        order = sorted(masks, key=key)
+        order = sorted(masks, key=key)[::-1]
+        weights = [WEIGHTS.get(name, OTHER_WEIGHT) for name, *_ in todo]
+        head, tail = optimize(order, masks, symbols, touched, weights, [name for name, *_ in todo], text_page_offset(binary))
         used = set(order)
         cold = [i for i in range(len(symbols)) if i not in used]
         with open(options.output, "w") as f:
             f.write("# Generated by tools/gen-symbol-order.py -- do not edit.  See that script and build.rs.\n")
-            f.write("# Functions no profiled scenario executes, then the executed ones, most widely used last.\n")
+            f.write("# Executed functions at both ends of the text, the ones no profiled scenario executes between.\n")
             seen = set()
-            for i in cold + order[::-1]:
+            for i in head + cold + tail:
                 name = symbols[i][2]
                 if name not in seen:
                     seen.add(name)

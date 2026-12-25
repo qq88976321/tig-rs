@@ -56,7 +56,11 @@ fn errno() -> i32 {
 /// C `strcspn(s, reject)` on a byte slice (the end of the slice is the terminating NUL).
 #[inline]
 fn strcspn(s: &[u8], reject: &[u8]) -> usize {
-    s.iter().position(|c| reject.contains(c)).unwrap_or(s.len())
+    match *reject {
+        [a] => crate::string::memchr(s, a).unwrap_or(s.len()),
+        [a, b] => s.iter().position(|&c| c == a || c == b).unwrap_or(s.len()),
+        _ => s.iter().position(|c| reject.contains(c)).unwrap_or(s.len()),
+    }
 }
 
 /*
