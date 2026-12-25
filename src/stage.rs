@@ -999,7 +999,7 @@ fn stage_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     }
 
     let Some(buf) = buf else {
-        if !diff_done_highlight(&mut state.diff) {
+        if !diff_done_highlight(view, &mut state.diff) {
             if !force_stop {
                 report!("Failed to run the diff-highlight program: %s", opt().diff_highlight);
             }

@@ -118,7 +118,7 @@ fn pager_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     }
 
     let Some(buf) = buf else {
-        if !diff_done_highlight(view.private::<DiffState>()) {
+        if !diff_done_highlight(view, view.private::<DiffState>()) {
             if !force_stop {
                 report!("Failed to run the diff-highlight program: %s", opt().diff_highlight);
             }

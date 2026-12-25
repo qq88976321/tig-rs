@@ -1,0 +1,73 @@
+#!/bin/sh
+#
+# `diff-highlight = yes` does not use the external program and shows every line of the
+# diff in order.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=40
+export LINES=30
+
+executable 'diff-highlight' <<EOF
+#!/bin/sh
+echo 'the external program was used'
+EOF
+
+tigrc <<EOF
+set diff-highlight = yes
+set diff-options = --format=%s
+set wrap-lines = yes
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	printf '%s\n' 'one 1' 'The quick brown fox jumps over the sleepyhead dog' 'gone' 'same' > file
+	printf 'last 1' >> file
+	git add file
+	git_commit -m 'Initial commit'
+	printf '%s\n' 'one 2' 'The slow brown fox jumps over the enthusiastic dog' 'new' 'same' > file
+	printf 'last 2' >> file
+	git_commit -a -m 'Change'
+}
+
+tig_script 'show' '
+	:save-display show.screen
+'
+test_tig show
+
+sed -n '/^@@/,/^ *$/p' < show.screen > diff.screen
+sed -i '/^ *$/d' "$HOME/diff.screen"
+assert_equals 'diff.screen' <<EOF
+@@ -1,5 +1,5 @@
+-one 1
+-The quick brown fox jumps over the slee
++pyhead dog
+-gone
++one 2
++The slow brown fox jumps over the enthu
++siastic dog
++new
+ same
+-last 1
+\\ No newline at end of file
++last 2
+\\ No newline at end of file
+EOF
+
+in_work_dir git reset -q HEAD^
+tig_script 'stage-line' '
+	:5
+	:enter
+	:/one 2
+	:stage-update-line
+'
+test_tig status
+in_work_dir git diff --cached -U0 | sed 1,4d > staged.diff
+
+assert_equals 'staged.diff' <<EOF
+@@ -3,0 +4 @@ gone
++one 2
+EOF

@@ -22,7 +22,7 @@ steps '
 '
 
 tigrc <<EOF
-set diff-highlight = true
+set diff-highlight = diff-highlight
 set wrap-lines = true
 EOF
 

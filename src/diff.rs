@@ -17,6 +17,7 @@ use crate::apps::app_diff_highlight_load;
 use crate::argv::{argv_size, DIFF_ARGS};
 use crate::display::{foreach_displayed_view, open_editor, open_external_viewer, report_clear, view_is_displayed};
 use crate::draw::redraw_view;
+use crate::highlight::{self, ChangedLines};
 use crate::io::{encoding_arg, io_done, io_error, io_exec, io_get, io_kill, io_run, io_run_buf, io_run_load, Io, IO_RD, IO_RP};
 use crate::keys::get_view_key;
 use crate::line::*;
@@ -33,6 +34,7 @@ use crate::types::ViewColumnType;
 use crate::util::{get_status_message, Global, StatusCode, SUCCESS};
 use crate::view::*;
 use crate::wrap::add_wrapped_line;
+use std::ops::Range;
 
 /// `struct diff_state`: private state of the diff and pager views; embedded in
 /// `StageState`.
@@ -44,7 +46,10 @@ pub struct DiffState {
     pub reading_diff_stat: bool,
     pub combined_diff: bool,
     pub adding_describe_ref: bool,
+    /// Whether the diff is read from an external highlighter.
     pub highlight: bool,
+    /// State of the built-in highlighter if it is used.
+    pub changed_lines: Option<ChangedLines>,
     pub stage: bool,
     pub parents: u32,
     pub file: Option<BString>,
@@ -74,11 +79,18 @@ fn diff_open(view: V, flags: OpenFlags) -> StatusCode {
 }
 
 pub fn diff_init_highlight(mut view: V, state: &mut DiffState) -> StatusCode {
+    state.changed_lines = None;
+
     let diff_highlight = match opt().diff_highlight {
         Some(diff_highlight) if !cstr(diff_highlight).is_empty() => diff_highlight,
         _ => return SUCCESS,
     };
     if opt().word_diff {
+        return SUCCESS;
+    }
+
+    if diff_highlight == highlight::BUILTIN {
+        state.changed_lines = Some(ChangedLines::default());
         return SUCCESS;
     }
 
@@ -108,7 +120,12 @@ pub fn diff_init_highlight(mut view: V, state: &mut DiffState) -> StatusCode {
     SUCCESS
 }
 
-pub fn diff_done_highlight(state: &mut DiffState) -> bool {
+/// Finish highlighting at the end of the diff: show the lines that are still held back or
+/// check that the external program worked.
+pub fn diff_done_highlight(view: V, state: &mut DiffState) -> bool {
+    if !diff_add_changed_lines(view, state) {
+        return false;
+    }
     if !state.highlight {
         return true;
     }
@@ -377,9 +394,43 @@ fn diff_common_highlight(view: V, text: &[u8], type_: LineType) -> bool {
     diff_common_add_line(view, text, type_, &mut context).is_some()
 }
 
+/// Add a line of type `type_` with the bytes `highlight` marked as changed.
+fn diff_add_highlighted_line(view: V, text: &[u8], type_: LineType, highlight: Range<usize>) -> bool {
+    let highlight_type = if type_ == LINE_DIFF_ADD { LINE_DIFF_ADD_HIGHLIGHT } else { LINE_DIFF_DEL_HIGHLIGHT };
+    let cells = [
+        BoxCell::new(type_, highlight.start),
+        BoxCell::new(highlight_type, highlight.len()),
+        BoxCell::new(type_, text.len() - highlight.end),
+    ];
+
+    if opt().wrap_lines {
+        return add_wrapped_line(view, text, type_, Some(&cells)).is_some();
+    }
+    add_line_text_at(view, view.lines(), text, type_, cells.len()).is_some_and(|line| view.get().boxes.set_cells(view.line[line].data, &cells))
+}
+
+/// Add the lines held back by the built-in highlighter.
+fn diff_add_changed_lines(view: V, state: &mut DiffState) -> bool {
+    let lines = state.changed_lines.as_mut().map(ChangedLines::take).unwrap_or_default();
+
+    lines.into_iter().all(|(line, highlight)| diff_read_line(view, &line, highlight, state))
+}
+
 /// C `diff_common_read(view, data, state)`; `data` is the line (C string).
-pub fn diff_common_read(mut view: V, data: &[u8], state: &mut DiffState) -> bool {
-    let mut data = cstr(data);
+pub fn diff_common_read(view: V, data: &[u8], state: &mut DiffState) -> bool {
+    let data = cstr(data);
+    let reading_diff_chunk = state.reading_diff_chunk;
+    let mut collect = |state: &mut DiffState| {
+        reading_diff_chunk && state.changed_lines.as_mut().is_some_and(|changed_lines| changed_lines.collect(data))
+    };
+
+    collect(state) || (diff_add_changed_lines(view, state) && (collect(state) || diff_read_line(view, data, None, state)))
+}
+
+/// Add one line of the diff, `highlight` being the part marked by the built-in highlighter.
+fn diff_read_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
+    let mut data = data;
+    let mut hidden_indicator = 0;
     let mut type_ = get_line_type(data);
 
     /* ADD2 and DEL2 are only valid in combined diff hunks */
@@ -462,7 +513,12 @@ pub fn diff_common_read(mut view: V, data: &[u8], state: &mut DiffState) -> bool
     }
 
     if !opt().diff_indicator && state.reading_diff_chunk && !state.stage {
-        data = &data[(state.parents as usize).min(data.len())..];
+        hidden_indicator = (state.parents as usize).min(data.len());
+        data = &data[hidden_indicator..];
+    }
+
+    if let Some(Range { start, end }) = highlight {
+        return diff_add_highlighted_line(view, data, type_, start.saturating_sub(hidden_indicator)..end.saturating_sub(hidden_indicator));
     }
 
     if state.highlight && data.contains(&0x1b) {
@@ -727,7 +783,7 @@ fn diff_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     }
 
     let Some(buf) = buf else {
-        if !diff_done_highlight(state) {
+        if !diff_done_highlight(view, state) {
             if !force_stop {
                 report!("Failed to run the diff-highlight program: %s", opt().diff_highlight);
             }

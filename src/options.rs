@@ -1477,7 +1477,7 @@ pub fn parse_option(option: &mut OptionInfo, prefix: &[u8], arg: &[u8]) -> Statu
                         *value = None;
                         return SUCCESS;
                     }
-                    arg = b"diff-highlight";
+                    arg = crate::highlight::BUILTIN;
                 }
             }
 

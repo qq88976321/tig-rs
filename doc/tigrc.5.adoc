@@ -297,11 +297,12 @@ The following variables can be set:
 
 'diff-highlight' (mixed)::
 
-	Whether to highlight diffs using Git's 'diff-highlight' program. Defaults
-	to false. When set to true then 'diff-highlight' is used, else the option
-	value is used as the path. When this option is in effect, highlighted
-	regions are governed by `color diff-add-highlight` and
-	`color diff-del-highlight`.
+	Whether to highlight the part of changed lines that differs between the
+	old and the new version. Defaults to false. When set to true the built-in
+	highlighter is used, else the option value is the name or path of a
+	program to pipe the diff through, such as Git's 'diff-highlight'. When
+	this option is in effect, highlighted regions are governed by
+	`color diff-add-highlight` and `color diff-del-highlight`.
 
 'diff-indicator' (bool)::
 

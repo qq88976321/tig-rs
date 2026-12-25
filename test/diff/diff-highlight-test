@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 
 . libtest.sh
 . libgit.sh
@@ -24,8 +25,8 @@ while (<STDIN>) {
 }
 EOF
 
-test_case diff-highlight-true \
-	--tigrc='set diff-highlight = true' \
+test_case diff-highlight-program \
+	--tigrc='set diff-highlight = diff-highlight' \
 	--args='show master^' \
 	--subshell='export PATH="./bin:$PATH"' \
 	<<EOF
