@@ -878,10 +878,19 @@ pub fn argv_format<S: AsRef<[u8]>>(argv_env: &mut ArgvEnv, dst_argv: &mut Argv, 
                 break;
             }
         } else if arg == b"%(revargs)" || ((flags & argv_flag_first) != 0 && arg == b"%(commit)") {
-            if (flags & argv_flag_rev_filter) != 0
-                && !(if !opt().rev_args.is_null() { argv_append_array(dst_argv, &opt().rev_args) } else { argv_append(dst_argv, b"") })
-            {
-                break;
+            if (flags & argv_flag_rev_filter) != 0 {
+                if opt().rev_args.is_null() && !argv_append(dst_argv, b"") {
+                    return false;
+                }
+                // PR #1479: --follow needs a path; drop it while the file filter is off.
+                for rev_arg in opt().rev_args.iter() {
+                    if (flags & argv_flag_file_filter) == 0 && rev_arg.as_slice() == b"--follow" {
+                        continue;
+                    }
+                    if !argv_append(dst_argv, rev_arg) {
+                        return false;
+                    }
+                }
             }
         } else if !format_append_arg(&mut format, dst_argv, arg) {
             break;

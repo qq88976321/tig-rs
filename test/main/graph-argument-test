@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 
 . libtest.sh
 . libgit.sh
@@ -47,6 +48,24 @@ test_tig_script 'follow' --follow project/Build.scala <<EOF
  
  
 [main] ee912870202200a0b9cf4fd86ba57243212d341e - commit 1 of 8             100%
+EOF
+
+tig_script 'follow-file-filter' '
+	:save-display followed.screen
+	%
+	:save-display unfiltered.screen
+	%
+	:save-display followed-again.screen
+'
+
+test_tig --follow project/Build.scala
+
+sed -n 's/^\[main\].* - \(commit [0-9]* of [0-9]*\).*/\1/p' \
+	followed.screen unfiltered.screen followed-again.screen > follow-file-filter.counts
+assert_equals 'follow-file-filter.counts' <<EOF
+commit 1 of 8
+commit 1 of 48
+commit 1 of 8
 EOF
 
 test_tig_script 'first-parent' --first-parent <<EOF
