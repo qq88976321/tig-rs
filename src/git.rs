@@ -41,10 +41,13 @@ macro_rules! GIT_DIFF_STAGED_INITIAL {
 }
 
 /// `GIT_DIFF_STAGED(encoding_arg, context_arg, prefix_arg, space_arg, word_diff_arg, old_name, new_name)`
+///
+/// Not in C: `--ita-invisible-in-index` (also in `GIT_DIFF_STAGED_FILES`) keeps paths added
+/// with `git add --intent-to-add` out of the staged changes; they are unstaged additions.
 #[macro_export]
 macro_rules! GIT_DIFF_STAGED {
     ($encoding_arg:expr, $context_arg:expr, $prefix_arg:expr, $space_arg:expr, $word_diff_arg:expr, $old_name:expr, $new_name:expr) => {
-        $crate::argv!["git", "diff-index", $encoding_arg, "--textconv", "--patch-with-stat", "-C", "--cached", "--diff-filter=ACDMRTXB", $crate::argv::DIFF_ARGS, "%(cmdlineargs)", $context_arg, $prefix_arg, $space_arg, $word_diff_arg, "HEAD", "--", $old_name, $new_name]
+        $crate::argv!["git", "diff-index", $encoding_arg, "--textconv", "--patch-with-stat", "-C", "--cached", "--ita-invisible-in-index", "--diff-filter=ACDMRTXB", $crate::argv::DIFF_ARGS, "%(cmdlineargs)", $context_arg, $prefix_arg, $space_arg, $word_diff_arg, "HEAD", "--", $old_name, $new_name]
     };
 }
 
@@ -60,7 +63,7 @@ macro_rules! GIT_DIFF_UNSTAGED {
 #[macro_export]
 macro_rules! GIT_DIFF_STAGED_FILES {
     ($output_arg:expr) => {
-        $crate::argv!["git", "diff-index", $output_arg, "%(cmdlineargs)", "--diff-filter=ACDMRTXB", "-C", "--cached", "HEAD", "--", "%(fileargs)"]
+        $crate::argv!["git", "diff-index", $output_arg, "%(cmdlineargs)", "--diff-filter=ACDMRTXB", "-C", "--cached", "--ita-invisible-in-index", "HEAD", "--", "%(fileargs)"]
     };
 }
 

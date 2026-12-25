@@ -1,0 +1,159 @@
+#!/bin/sh
+#
+# Files added with `git add --intent-to-add` are unstaged additions (GitHub issue #1176).
+
+. libtest.sh
+. libgit.sh
+
+require_git_version 2.11 "Requires git diff-index --ita-invisible-in-index"
+
+export LINES=14
+
+git_init
+
+test_setup_work_dir()
+{
+	git_add keep "x"
+	git_commit --message="Initial commit"
+	printf 'y\n' >> keep
+	git add keep
+	printf 'l1\nl2\n' > ita
+	printf 'l1\nl2\n' > ita2
+	git add --intent-to-add ita ita2
+}
+
+tig_script 'stage' '
+	:save-display status.screen
+	:2
+	:enter
+	:save-display staged.screen
+	:view-close
+	:5
+	:enter
+	:save-display unstaged.screen
+	:view-next
+	:10
+	:status-update
+	:save-display chunk.screen
+'
+test_tig status
+
+tig_script 'update' '
+	:6
+	:status-update
+	:save-display update.screen
+'
+test_tig status
+
+in_work_dir git rm -q --cached ita ita2
+in_work_dir git add --intent-to-add ita ita2
+
+tig_script 'revert' '
+	:5
+	:status-revert
+	y
+	:save-display revert.screen
+'
+test_tig status
+in_work_dir cat ita > ita.content
+
+assert_equals 'status.screen' <<EOF
+On branch master
+Changes to be committed:
+M keep
+Changes not staged for commit:
+A ita
+A ita2
+Untracked files:
+  (no files)
+
+
+
+
+[status] Nothing to update                                                  100%
+EOF
+
+assert_equals 'staged.screen' <<EOF
+On branch master                        | keep | 2 +-
+Changes to be committed:                | 1 file changed, 1 insertion(+), 1 dele
+M keep                                  |
+Changes not staged for commit:          |diff --git a/keep b/keep
+A ita                                   |index c1b0730..5aad937 100644
+A ita2                                  |--- a/keep
+Untracked files:                        |+++ b/keep
+  (no files)                            |@@ -1 +1 @@
+                                        |-x
+                                        |\ No newline at end of file
+                                        |+xy
+                                        |
+[status] Press u to unstage all fil 100%|[stage] Press '<Enter>' to jump to 100%
+EOF
+
+assert_equals 'unstaged.screen' <<EOF
+On branch master                        | ita | 2 ++
+Changes to be committed:                | 1 file changed, 2 insertions(+)
+M keep                                  |
+Changes not staged for commit:          |diff --git a/ita b/ita
+A ita                                   |new file mode 100644
+A ita2                                  |index 0000000..3582182
+Untracked files:                        |--- /dev/null
+  (no files)                            |+++ b/ita
+                                        |@@ -0,0 +1,2 @@
+                                        |+l1
+                                        |+l2
+                                        |
+[status] Press u to stage 'ita' for 100%|[stage] Press '<Enter>' to jump to 100%
+EOF
+
+assert_equals 'chunk.screen' <<EOF
+On branch master
+Changes to be committed:
+A ita
+M keep
+Changes not staged for commit:
+A ita2
+Untracked files:
+  (no files)
+
+
+
+
+[status] Press u to stage 'ita2' for commit                                 100%
+EOF
+
+assert_equals 'update.screen' <<EOF
+On branch master
+Changes to be committed:
+A ita
+A ita2
+M keep
+Changes not staged for commit:
+  (no files)
+Untracked files:
+  (no files)
+
+
+
+[status] Press u to unstage 'keep' for commit                               100%
+EOF
+
+assert_equals 'revert.screen' <<EOF
+On branch master
+Changes to be committed:
+M keep
+Changes not staged for commit:
+A ita2
+Untracked files:
+? ita
+
+
+
+
+
+[status] Press u to stage 'ita2' for commit                                 100%
+EOF
+
+assert_equals 'ita.content' <<EOF
+l1
+l2
+EOF

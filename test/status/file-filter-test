@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 
 . libtest.sh
 . libgit.sh
@@ -68,7 +69,7 @@ git rev-parse --git-dir --is-inside-work-tree --show-cdup --show-prefix HEAD --s
 EOF
 
 assert_equals 'diff-index.trace' <<EOF
-git diff-index -z --diff-filter=ACDMRTXB -C --cached HEAD -- subdir
+git diff-index -z --diff-filter=ACDMRTXB -C --cached --ita-invisible-in-index HEAD -- subdir
 EOF
 
 assert_equals 'diff-files.trace' <<EOF

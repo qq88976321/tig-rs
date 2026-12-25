@@ -975,6 +975,15 @@ pub fn status_revert(status: Option<&mut Status>, type_: LineType, has_none: boo
             }
         }
 
+        /* Only a path added with `git add --intent-to-add` is an unstaged addition.  Its
+         * index entry is a placeholder, and checking that out would replace the file with
+         * an empty one: take back the intent instead, the file becomes untracked again. */
+        if status.status == b'A' {
+            let remove_argv = argv!["git", "update-index", "--force-remove", "--", old_name];
+
+            return io_run_fg(&remove_argv, Some(&exec_dir[..]), -1);
+        }
+
         let checkout_argv = argv!["git", "checkout", "--", old_name];
 
         return io_run_fg(&checkout_argv, Some(&exec_dir[..]), -1);
