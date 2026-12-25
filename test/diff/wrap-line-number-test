@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Wrapped lines leave space for the line numbers and are split again when the
+# Wrapped lines have one line number, leave space for it and are split again when the
 # line numbers are toggled or get another digit.
 
 . libtest.sh
@@ -34,42 +34,63 @@ tig_script 'toggle' '
 	:save-display no-numbers.screen
 	:toggle line-number
 	:save-display after.screen
+	:toggle line-number-interval 4
+	:save-display interval.screen
 '
-seq 1 600 | sed 's/$/ 0123456789 abcdefghijklmnopqrstuvwxyz/' | test_tig
+seq 1 1200 | sed 's/$/ 0123456789 abcdefghijklmnopqrstuvwxyz/' | test_tig
 
 # The line numbers have four digits, also those of lines read before the 1000th.
 assert_equals 'numbers.screen' <<EOF
    1| 1 0123456789 abcdefghijklmnopqrstu
-   2| +vwxyz
-   3| 2 0123456789 abcdefghijklmnopqrstu
-   4| +vwxyz
-   5| 3 0123456789 abcdefghijklmnopqrstu
-   6| +vwxyz
-[pager] - line 1 of 600               0%
+    | vwxyz
+   2| 2 0123456789 abcdefghijklmnopqrstu
+    | vwxyz
+   3| 3 0123456789 abcdefghijklmnopqrstu
+    | vwxyz
+[pager] - line 1 of 1200              0%
 EOF
 
 assert_equals 'before.screen' <<EOF
- 997| 499 0123456789 abcdefghijklmnopqrs
- 998| +tuvwxyz
- 999| 500 0123456789 abcdefghijklmnopqrs
-1000| +tuvwxyz
-1001| 501 0123456789 abcdefghijklmnopqrs
-1002| +tuvwxyz
-[pager] - line 500 of 600            83%
+    | tuvwxyz
+ 999| 999 0123456789 abcdefghijklmnopqrs
+    | tuvwxyz
+1000| 1000 0123456789 abcdefghijklmnopqr
+    | stuvwxyz
+1001| 1001 0123456789 abcdefghijklmnopqr
+[pager] - line 1000 of 1200          83%
 EOF
 
-# The cursor stays on the same text.
+# The cursor stays on the same text, and `+` marks the lines while there are no numbers.
 assert_equals 'no-numbers.screen' <<EOF
-499 0123456789 abcdefghijklmnopqrstuvwxy
+998 0123456789 abcdefghijklmnopqrstuvwxy
 +z
-500 0123456789 abcdefghijklmnopqrstuvwxy
+999 0123456789 abcdefghijklmnopqrstuvwxy
 +z
-501 0123456789 abcdefghijklmnopqrstuvwxy
-+z
-[pager] - line 500 of 600            82%
+1000 0123456789 abcdefghijklmnopqrstuvwx
++yz
+[pager] - line 1000 of 1200          82%
 EOF
 
-assert_equals 'after.screen' < before.screen
+assert_equals 'after.screen' <<EOF
+ 998| 998 0123456789 abcdefghijklmnopqrs
+    | tuvwxyz
+ 999| 999 0123456789 abcdefghijklmnopqrs
+    | tuvwxyz
+1000| 1000 0123456789 abcdefghijklmnopqr
+    | stuvwxyz
+[pager] - line 1000 of 1200          83%
+EOF
+
+# Lines without a number of their own would look like continuations.
+assert_equals 'interval.screen' <<EOF
+    | 998 0123456789 abcdefghijklmnopqrs
+    | +tuvwxyz
+    | 999 0123456789 abcdefghijklmnopqrs
+    | +tuvwxyz
+1000| 1000 0123456789 abcdefghijklmnopqr
+    | +stuvwxyz
+[pager] - line 1000 of 1200          83%
+EOF
 
 export LINES=30
 

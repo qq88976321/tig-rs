@@ -343,7 +343,9 @@ The following variables can be set:
 
 'wrap-lines' (bool)::
 
-	Wrap long lines. By default, lines are not wrapped.
+	Wrap long lines. By default, lines are not wrapped. The parts of a
+	wrapped line share one line number. They are marked with a `+` in front
+	unless every line is numbered (`line-number:yes,interval=1`).
 
 'wrap-search' (bool)::
 

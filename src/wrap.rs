@@ -13,7 +13,7 @@
 
 //! Splitting long text lines over several view lines (`wrap-lines`).
 //!
-//! All wrapped lines of a view are split for the same width, `View::wrap_width`.  The width
+//! All wrapped lines of a view are split for the same `View::wrap_width`.  The width
 //! that is really available changes when the view is resized, when line numbers are toggled
 //! and when the line number column gets another digit while loading; `rewrap_view()` then
 //! splits the lines again without reading them again.
@@ -32,8 +32,22 @@ use std::ops::Range;
 /// Width of the `+` drawn in front of continuation lines.
 const CONTINUATION_MARKER_WIDTH: usize = 1;
 
+/// The columns that wrapped lines are split for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrapWidth {
+    first: usize,
+    continuation: usize,
+}
+
+/// Whether continuation lines are drawn with a `+`.  They need none when every other line
+/// has a line number.
+pub fn has_continuation_marker(view: V) -> bool {
+    !foreach_view_column(view.columns)
+        .any(|column| column.type_ == ViewColumnType::LINE_NUMBER && column.opt.line_number.display && column.opt.line_number.interval == 1)
+}
+
 /// The columns of the view that are left for the text.
-fn text_width(view: V) -> usize {
+fn text_width(view: V) -> WrapWidth {
     let mut width = view.width;
 
     for column in foreach_view_column(view.columns) {
@@ -44,7 +58,10 @@ fn text_width(view: V) -> usize {
         }
     }
 
-    width.max(1) as usize
+    let first = width.max(1) as usize;
+    let marker = if has_continuation_marker(view) { CONTINUATION_MARKER_WIDTH } else { 0 };
+
+    WrapWidth { first, continuation: first.saturating_sub(marker) }
 }
 
 /// How many bytes of `text` fit into `width` columns; at least one character, so that
@@ -61,13 +78,13 @@ fn fitting_length(text: &[u8], width: usize, tab_size: i32) -> usize {
 
 /// The byte ranges of the view lines that `text` is split into; one empty range for an
 /// empty text.
-fn split_text(text: &[u8], width: usize, tab_size: i32) -> impl Iterator<Item = Range<usize>> + '_ {
+fn split_text(text: &[u8], width: WrapWidth, tab_size: i32) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut next = Some(0);
 
     std::iter::from_fn(move || {
         let start = next?;
-        let marker = if start > 0 { CONTINUATION_MARKER_WIDTH } else { 0 };
-        let end = start + fitting_length(&text[start..], width.saturating_sub(marker), tab_size);
+        let width = if start > 0 { width.continuation } else { width.first };
+        let end = start + fitting_length(&text[start..], width, tab_size);
 
         next = (end < text.len()).then_some(end);
         Some(start..end)
@@ -113,6 +130,14 @@ pub fn wrapped_line_start(view: V, line: usize) -> usize {
         line -= 1;
     }
     line
+}
+
+/// How many text lines the view has, i.e. the number of the last one.
+pub fn numbered_lines(view: V) -> usize {
+    match view.line.last() {
+        Some(last) if view.wrap_width.is_some() => last.lineno() as usize,
+        _ => view.lines(),
+    }
 }
 
 /// The view line where text line number `lineno` (counted from 1) starts.
@@ -179,7 +204,7 @@ fn join_lines(boxes: &BoxStore, lines: &[Line]) -> (Vec<u8>, Vec<BoxCell>) {
 
 /// Split the line that `lines` are the pieces of for `width`.  `None` when the box store
 /// is full.
-fn split_line_again(boxes: &mut BoxStore, lines: &[Line], width: usize) -> Option<Vec<Line>> {
+fn split_line_again(boxes: &mut BoxStore, lines: &[Line], width: WrapWidth) -> Option<Vec<Line>> {
     let (text, cells) = join_lines(boxes, lines);
     let mut cells = CellSplitter { cells: &cells, used: 0 };
     let mut split: Vec<Line> = Vec::new();
@@ -227,7 +252,7 @@ fn find_same_text(boxes: &BoxStore, old: &[Line], index: usize, new: &[Line]) ->
 
 /// Split all wrappable lines for `width`, keeping the cursor and the top of the window on
 /// the same text.
-fn split_lines_again(mut view: V, width: usize) {
+fn split_lines_again(mut view: V, width: WrapWidth) {
     let tab_size = opt().tab_size;
     let old = std::mem::take(&mut view.line);
     let mut new: Vec<Line> = Vec::with_capacity(old.len());
@@ -240,7 +265,7 @@ fn split_lines_again(mut view: V, width: usize) {
         let is_split = lines.len() > 1;
         let split = (lines[0].wrappable && (is_split || {
             let text = view.boxes.text(lines[0].data);
-            fitting_length(text, width, tab_size) < text.len()
+            fitting_length(text, width.first, tab_size) < text.len()
         }))
         .then(|| split_line_again(&mut view.boxes, lines, width))
         .flatten();
@@ -270,37 +295,34 @@ fn split_lines_again(mut view: V, width: usize) {
 /// Adapt the wrapped lines to the width that is available now.  Returns whether they
 /// changed, i.e. whether the whole view has to be drawn again.
 pub fn rewrap_view(mut view: V) -> bool {
-    let mut changed = false;
+    let Some(old_width) = view.wrap_width else {
+        return false;
+    };
+    let width = text_width(view);
 
-    while let Some(old_width) = view.wrap_width {
-        let width = text_width(view);
-
-        if width == old_width || view.line.is_empty() {
-            break;
-        }
-        split_lines_again(view, width);
-        view.wrap_width = Some(width);
-        changed = true;
-
-        /* More lines may need wider line numbers, which leave less space for the text. */
-        view_column_info_update(view, view.lines() - 1);
+    if width == old_width || view.line.is_empty() {
+        return false;
     }
 
-    if changed {
-        reset_search(view);
-        if view_is_displayed(view) {
-            curses::werase(view.win);
-        }
+    split_lines_again(view, width);
+    view.wrap_width = Some(width);
+    reset_search(view);
+    if view_is_displayed(view) {
+        curses::werase(view.win);
     }
-    changed
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn with_marker(first: usize) -> WrapWidth {
+        WrapWidth { first, continuation: first.saturating_sub(CONTINUATION_MARKER_WIDTH) }
+    }
+
     fn pieces(text: &str, width: usize) -> Vec<&str> {
-        split_text(text.as_bytes(), width, 8).map(|piece| &text[piece]).collect()
+        split_text(text.as_bytes(), with_marker(width), 8).map(|piece| &text[piece]).collect()
     }
 
     #[test]
@@ -339,17 +361,17 @@ mod tests {
         line.set_commit_title(true);
         line.wrappable = true;
 
-        let narrow = split_line_again(&mut boxes, &[line], 4).unwrap();
+        let narrow = split_line_again(&mut boxes, &[line], with_marker(4)).unwrap();
         assert_eq!(narrow.iter().map(|line| boxes.text(line.data)).collect::<Vec<_>>(), [&b"abcd"[..], b"efg", b"hi"]);
         assert!(narrow.iter().all(|line| line.lineno() == 7));
         assert!(narrow[1].wrapped() && !narrow[1].commit_title());
 
-        let wide = split_line_again(&mut boxes, &narrow, 6).unwrap();
+        let wide = split_line_again(&mut boxes, &narrow, with_marker(6)).unwrap();
         assert_eq!(wide.len(), 2);
         assert_eq!(find_same_text(&boxes, &narrow, 1, &wide), 0);
         assert_eq!(find_same_text(&boxes, &narrow, 2, &wide), 1);
 
-        let whole = split_line_again(&mut boxes, &wide, 80).unwrap();
+        let whole = split_line_again(&mut boxes, &wide, with_marker(80)).unwrap();
         assert_eq!(whole.len(), 1);
         assert_eq!(boxes.get(whole[0].data).cells(), cells);
         assert!(whole[0].commit_title() && !whole[0].wrapped());

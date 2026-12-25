@@ -137,7 +137,7 @@ fn grep_get_column_data(view: V, line: usize, column_data: &mut ViewColumnData) 
         column_data.section = file_name_column;
     }
 
-    column_data.line_number = Some(grep.lineno);
+    column_data.line_number = Some(grep.lineno + 1);
     column_data.file_name = Some(grep.file);
     column_data.text = Some(grep.text);
     true

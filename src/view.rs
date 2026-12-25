@@ -57,7 +57,7 @@ use crate::util::{
     StatusCode, Time, SUCCESS,
 };
 use crate::watch::{watch_dirty, watch_update_single, Watch, WATCH_EVENT_SWITCH_VIEW, WATCH_REFS};
-use crate::wrap::rewrap_view;
+use crate::wrap::{rewrap_view, WrapWidth};
 
 /*
  * Boxes: text lines with coloured cells.
@@ -700,8 +700,8 @@ pub struct View {
 
     /// Number of lines with custom status, not to be counted in the view title.
     pub custom_lines: u32,
-    /// The text width that wrapped lines are split for; `None` until there is one.
-    pub wrap_width: Option<usize>,
+    /// What wrapped lines are split for; `None` until there is one.
+    pub wrap_width: Option<WrapWidth>,
 
     /* Drawing */
     /// Line currently being drawn (index; only meaningful while drawing).
@@ -905,6 +905,8 @@ pub struct ViewColumnData {
     pub graph: Option<&'static Graph>,
     pub graph_canvas: Option<GraphCanvas>,
     pub id: Option<&'static [u8]>,
+    /// The number to show, counted from 1, or 0 for a line without one; `None` for the
+    /// position in the view.
     pub line_number: Option<u64>,
     pub mode: Option<libc::mode_t>,
     pub ref_: Option<&'static Ref>,

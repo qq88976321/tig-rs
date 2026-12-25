@@ -53,7 +53,8 @@ tig_script 'line' '
 	:enter
 	:maximize
 	:save-display unstaged.screen
-	:21
+	:17
+	:move-down
 	:stage-update-line
 	:save-display line.screen
 '
@@ -65,7 +66,8 @@ tig_script 'unstage-line' '
 	:enter
 	:maximize
 	:save-display staged.screen
-	:14
+	:12
+	:move-down
 	:stage-update-line
 '
 test_tig status
@@ -75,7 +77,8 @@ tig_script 'part' '
 	:5
 	:enter
 	:maximize
-	:11
+	:9
+	:move-down
 	:stage-update-part
 '
 test_tig status
@@ -86,7 +89,8 @@ tig_script 'chunk' '
 	:5
 	:enter
 	:maximize
-	:24
+	:19
+	:move-down
 	:status-update
 	:save-display chunk.screen
 '
@@ -99,10 +103,11 @@ tig_script 'split' '
 	:5
 	:enter
 	:maximize
-	:10
+	:9
 	:stage-split-chunk
 	:save-display split.screen
-	:27
+	:23
+	:move-down
 	:status-update
 '
 test_tig status
@@ -113,7 +118,8 @@ tig_script 'revert' '
 	:5
 	:enter
 	:maximize
-	:13
+	:10
+	:move-down
 	:status-revert
 	y
 	:save-display revert.screen

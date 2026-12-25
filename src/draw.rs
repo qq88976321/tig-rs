@@ -32,9 +32,9 @@ use crate::repo::repo_sizeof_rev;
 use crate::tig::{ICONV_NONE, SIZEOF_REV, SIZEOF_STR};
 use crate::types::{Author, Date, FileSize, Filename, Graphic, GraphDisplay, ViewColumnType};
 use crate::util::{author_trim, mkauthor, mkdate, mkfilesize, mkmode, mkstatus, Global, Ident, Time};
-use crate::wrap::rewrap_view;
+use crate::wrap::{has_continuation_marker, rewrap_view};
 use crate::view::{
-    view_column_info_changed, view_column_info_update, view_column_reset, view_has_flags, BoxRef, ViewColumn, ViewColumnData, VIEW_GREP_LIKE, V,
+    view_column_info_changed, view_column_info_update, view_column_reset, BoxRef, ViewColumn, ViewColumnData, V,
 };
 
 /// `enum align`.
@@ -564,7 +564,8 @@ pub fn lineno_column_width(column: &ViewColumn) -> i32 {
     lineno_digits(column) + LINENO_SEPARATOR_WIDTH
 }
 
-fn draw_lineno_custom(view: V, column: &ViewColumn, lineno: u32) -> bool {
+/// Draw the line number `lineno`, or an empty column for 0.
+fn draw_lineno(view: V, column: &ViewColumn, lineno: u32) -> bool {
     let mut number = [0u8; 20];
     let digits3: usize = lineno_digits(column) as usize;
     let max = view_max_len(view).min(digits3) as i32;
@@ -575,7 +576,7 @@ fn draw_lineno_custom(view: V, column: &ViewColumn, lineno: u32) -> bool {
         return false;
     }
 
-    if lineno == 1 || (lineno % interval as u32) == 0 {
+    if lineno == 1 || (lineno != 0 && lineno % interval as u32 == 0) {
         let len = format_lineno(&mut number, digits3, lineno);
 
         draw_chars(view, LINE_LINE_NUMBER, &number[..len], max, true);
@@ -588,15 +589,6 @@ fn draw_lineno_custom(view: V, column: &ViewColumn, lineno: u32) -> bool {
         Graphic::DEFAULT => draw_graphic(view, LINE_DEFAULT, &[curses::ACS_VLINE()], true),
         Graphic::UTF_8 => draw_chars(view, LINE_DEFAULT, "│ ".as_bytes(), 2, false),
     }
-}
-
-pub fn draw_lineno(view: V, column: &ViewColumn, lineno: u32, add_offset: bool) -> bool {
-    let mut lineno = lineno.wrapping_add(1);
-
-    if add_offset {
-        lineno = lineno.wrapping_add(view.pos.offset as u32);
-    }
-    draw_lineno_custom(view, column, lineno)
 }
 
 fn draw_ref(view: V, column: &ViewColumn, ref_: Option<&Ref>) -> bool {
@@ -796,14 +788,12 @@ pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
             }
 
             ViewColumnType::LINE_NUMBER => {
-                /* Avoid corrupting line numbers (which actually are search results)
-                 * in grep mode by special-treating that view. */
                 let number = match column_data.line_number {
                     Some(line_number) => line_number as u32,
-                    None => lineno,
+                    None => (view.pos.offset as u32).wrapping_add(lineno).wrapping_add(1),
                 };
 
-                if draw_lineno(view, column, number, !view_has_flags(view, VIEW_GREP_LIKE)) {
+                if draw_lineno(view, column, number) {
                     return true;
                 }
             }
@@ -859,7 +849,7 @@ pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
                 let mut text: &[u8] = column_data.text.unwrap_or(b"");
                 let mut indent: usize = 0;
 
-                if line.wrapped() && draw_text(view, LINE_DELIMITER, b"+") {
+                if line.wrapped() && has_continuation_marker(view) && draw_text(view, LINE_DELIMITER, b"+") {
                     return true;
                 }
 

@@ -44,6 +44,7 @@ use crate::view::{
     VIEW_REV_FILTER, VIEW_SORTABLE,
 };
 use crate::watch::watch_dirty;
+use crate::wrap::{numbered_lines, view_line_of};
 
 /// `enum input_status`.
 #[allow(non_camel_case_types)]
@@ -620,13 +621,10 @@ fn run_prompt_command_do(view: Option<V>, argv: &[&[u8]]) -> Request {
 
     if string_isnumber(cmd) {
         let view = prompt_view(view);
-        let mut lineno = (view.pos.lineno as i32).wrapping_add(1);
+        let mut lineno = 0;
 
-        if parse_int(&mut lineno, cmd, 0, view.lines() as i32) == SUCCESS {
-            if lineno == 0 {
-                lineno = 1;
-            }
-            select_view_line(view, (lineno - 1) as usize);
+        if parse_int(&mut lineno, cmd, 0, numbered_lines(view) as i32) == SUCCESS {
+            select_view_line(view, view_line_of(view, lineno as usize));
             report_clear();
         } else {
             report!("Unable to parse '%s' as a line number", cmd);

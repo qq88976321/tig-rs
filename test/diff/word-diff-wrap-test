@@ -48,10 +48,10 @@ The [-quick-]{+slow+} brown fox jumps ov
 +og and runs away
 EOF
 assert_equals 'numbers.chunk' <<EOF
- 23| @@ -1 +1 @@
- 24| The [-quick-]{+slow+} brown fox jum
- 25| +ps over the [-sleepyhead-]{+enthus
- 26| +iastic+} dog and runs away
+ 17| @@ -1 +1 @@
+ 18| The [-quick-]{+slow+} brown fox jum
+   | ps over the [-sleepyhead-]{+enthusi
+   | astic+} dog and runs away
 EOF
 assert_equals 'unwrapped.chunk' <<EOF
 @@ -1 +1 @@

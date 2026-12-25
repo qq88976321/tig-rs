@@ -35,7 +35,13 @@ use crate::wrap::add_wrapped_line;
 /// `pager_ops.get_column_data`: Extract the column data of a line.
 pub fn pager_get_column_data(view: V, line: usize, column_data: &mut ViewColumnData) -> bool {
     let box_ = line_box(view, line);
+    let line = &view.get().line[line];
 
+    if line.wrapped() {
+        column_data.line_number = Some(0);
+    } else if view.wrap_width.is_some() {
+        column_data.line_number = Some(line.lineno() as u64);
+    }
     column_data.text = Some(box_.text);
     column_data.box_ = Some(box_);
     true
