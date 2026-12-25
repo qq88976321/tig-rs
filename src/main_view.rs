@@ -22,7 +22,7 @@ use crate::request::{
 use crate::search::find_merge;
 use crate::stage::open_stage_view;
 use crate::status::{open_status_view, status_stage_info};
-use crate::string::{cstr, isalnum, isspace, memchr, strcmp, string_copy_rev, string_expand, string_ncopy, string_rev_is_null, strncmp, BString, Rev};
+use crate::string::{cstr, isalnum, iscntrl, isspace, memchr, strcmp, string_copy_rev, string_expand, string_ncopy, string_rev_is_null, strncmp, BString, Rev};
 use crate::tig::{NULL_ID, SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::types::{CommitOrder, GraphDisplay, ViewColumnType};
 use crate::util::{detach, time_now, unknown_ident, Global, Ident, StatusCode, Time, Timezone, ERROR_OUT_OF_MEMORY, SUCCESS};
@@ -140,9 +140,14 @@ fn main_register_commit(view: V, commit: &mut Commit, ids: &[u8], is_boundary: b
 fn main_add_commit(view: V, type_: LineType, template: &mut Commit, title: &[u8], custom: bool) -> Option<usize> {
     /* FIXME: More graceful handling of titles; append "..." to
      * shortened titles, etc. */
-    let buf = TITLE_BUF.get();
-    string_expand(buf, SIZEOF_STR / 2, cstr(title), 1);
-    let title = cstr(buf);
+    let mut title = cstr(title);
+    /* string_expand() is the identity for most titles (no tabs or control characters, short
+     * enough): skip the copy then. */
+    if title.len() >= SIZEOF_STR / 2 || !title.iter().all(|&c| c == b' ' || !(isspace(c) || iscntrl(c))) {
+        let buf = TITLE_BUF.get();
+        string_expand(buf, SIZEOF_STR / 2, title, 1);
+        title = cstr(buf);
+    }
 
     let mut commit = *template;
     commit.title = view.rows::<Commit>().add_text(title);
