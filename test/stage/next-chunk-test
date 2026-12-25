@@ -1,0 +1,95 @@
+#!/bin/sh
+#
+# GitHub issue #353: jumping to a chunk with @ should show the whole chunk.
+
+. libtest.sh
+. libgit.sh
+
+export LINES=18
+
+steps '
+	:5
+	:enter
+	@
+	:save-display first.screen
+	@
+	:save-display second.screen
+	@
+	:save-display third.screen
+'
+
+tigrc <<EOF
+set vertical-split = no
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	seq 1 60 > numbers
+	git add numbers
+	git_commit --author="$IDENT_A" --message="Initial commit"
+	seq 1 60 | sed -e 's/^5$/five/' -e 's/^20$/twenty/' -e '/^4[0-9]$/s/$/ changed/' > numbers
+}
+
+test_tig status
+
+assert_equals 'first.screen' <<EOF
+On branch master
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+M numbers
+[status] Press u to stage 'numbers' for commit                               71%
++++ b/numbers
+@@ -2,7 +2,7 @@
+ 2
+ 3
+ 4
+-5
++five
+ 6
+ 7
+ 8
+[stage] Unstaged changes to 'numbers' - line 8 of 52                         30%
+EOF
+
+assert_equals 'second.screen' <<EOF
+On branch master
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+M numbers
+[status] Press u to stage 'numbers' for commit                               71%
+ 8
+@@ -17,7 +17,7 @@
+ 17
+ 18
+ 19
+-20
++twenty
+ 21
+ 22
+ 23
+[stage] Unstaged changes to 'numbers' - line 17 of 52                        48%
+EOF
+
+assert_equals 'third.screen' <<EOF
+On branch master
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+M numbers
+[status] Press u to stage 'numbers' for commit                               71%
+@@ -37,16 +37,16 @@
+ 37
+ 38
+ 39
+-40
+-41
+-42
+-43
+-44
+-45
+[stage] Unstaged changes to 'numbers' - line 26 of 52                        67%
+EOF

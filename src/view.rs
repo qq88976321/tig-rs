@@ -1323,9 +1323,15 @@ pub fn move_view(mut view: V, request: Request) {
 }
 
 pub fn select_view_line(view: V, lineno: usize) {
+    select_view_line_at(view, view.pos.offset, lineno)
+}
+
+/// [`select_view_line`] with the wanted offset of the first displayed line (used as far
+/// as it shows `lineno`, see [`goto_view_line`]).
+pub fn select_view_line_at(view: V, offset: usize, lineno: usize) {
     let old = view.pos;
 
-    if goto_view_line(view, view.pos.offset, lineno) {
+    if goto_view_line(view, offset, lineno) {
         if view_is_displayed(view) {
             if old.offset != view.pos.offset {
                 redraw_view(view);

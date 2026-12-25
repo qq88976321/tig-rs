@@ -23,7 +23,8 @@ use crate::string::{cstr, strcmp, string_ncopy, to_cstring, utf8_string_contains
 use crate::tig::SIZEOF_STR;
 use crate::types::IgnoreCase;
 use crate::util::{get_status_message, StatusCode, ERROR_OUT_OF_MEMORY, SUCCESS};
-use crate::view::{select_view_line, ViewColumnData, V};
+use crate::line::{LINE_COMMIT, LINE_DIFF_CHUNK, LINE_DIFF_HEADER};
+use crate::view::{select_view_line, select_view_line_at, view_has_line, ViewColumnData, V};
 
 /// `regexec(regex, text, 0, NULL, 0) == 0` for a text that is not NUL terminated: the
 /// range is passed through `REG_STARTEND` instead of `strlen()` (same matching, no copy).
@@ -115,6 +116,31 @@ fn setup_and_find_next(mut view: V, request: Request) -> StatusCode {
 }
 
 /// C `find_next_match_line()`; false where C returns `-1` (no match line).
+/// Select a matching diff chunk header (the `@` binding searches for them) and scroll as
+/// far as needed to show the whole chunk or, when it is higher than the view, to put its
+/// header on the first line.
+#[inline(never)]
+fn select_diff_chunk_line(view: V, lineno: usize) {
+    let height = view.height.max(0) as usize;
+    let mut end = lineno + 1;
+    let mut offset = view.pos.offset;
+
+    while view_has_line(view, end) && !matches!(view.line[end].type_, LINE_DIFF_CHUNK | LINE_DIFF_HEADER | LINE_COMMIT) {
+        end += 1;
+    }
+
+    /* The offset select_view_line() would end up with. */
+    if offset > lineno || offset.wrapping_add(height) <= lineno {
+        offset = lineno.saturating_sub(height / 2);
+    }
+
+    if end > offset + height {
+        offset = lineno.min(end - height);
+    }
+
+    select_view_line_at(view, offset, lineno);
+}
+
 fn find_next_match_line(view: V, direction: i32, wrapped: bool) -> bool {
     /* Note, `i` is unsigned and will wrap around in which case it
      * will become bigger than view->matched_lines. */
@@ -130,7 +156,12 @@ fn find_next_match_line(view: V, direction: i32, wrapped: bool) -> bool {
         };
 
         if !skip {
-            select_view_line(view, lineno);
+            /* The chunk search of the default `@` binding (`:/^@@`). */
+            if view.line[lineno].type_ == LINE_DIFF_CHUNK && view.grep.starts_with(b"^@@") {
+                select_diff_chunk_line(view, lineno);
+            } else {
+                select_view_line(view, lineno);
+            }
             success!("Line %zu matches '%s' (%zu of %zu)", lineno + 1, view.grep, i + 1, view.matched_line.len());
             return true;
         }

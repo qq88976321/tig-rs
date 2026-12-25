@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 #
 # GitHub issue #376 regarding a segfault
 
@@ -33,8 +34,8 @@ $YYY_MM_DD_HH_MM +0000 Not Committed Yet o Unstaged changes
 EOF
 
 assert_equals 'result.screen' <<EOF
-+++ b/.j
 @@ -6,6 +6,4 @@
  5
-[stage] Unstaged changes to '.j' - line 13 of 101                            12%
+ 6
+[stage] Unstaged changes to '.j' - line 13 of 101                            13%
 EOF
