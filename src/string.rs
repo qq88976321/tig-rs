@@ -11,7 +11,8 @@
 //! * C-locale `ctype.h` predicates on bytes;
 //! * the Unicode helpers (bodies owned by the `base` group).
 
-use crate::tig::{SIZEOF_REV, NULL_ID};
+use crate::tig::{NULL_ID, SIZEOF_REV};
+use crate::utf8data;
 
 /// Owned byte string.  Never `String`: git output is not guaranteed to be UTF-8.
 pub type BString = Vec<u8>;
@@ -766,7 +767,13 @@ pub fn prefixcmp(s: &[u8], prefix: &[u8]) -> i32 {
 /// C `atoi()`: optional blanks, optional sign, decimal digits; 0 when nothing parses.
 /// Like glibc (`(int) strtol(s, NULL, 10)`): the value saturates at `LONG_MIN`/`LONG_MAX`
 /// before being truncated to `int`.
+#[inline]
 pub fn atoi(s: &[u8]) -> i32 {
+    atol(s) as i32
+}
+
+/// C `atol()` (`strtol(s, NULL, 10)`): like [`atoi`] without the truncation to `int`.
+pub fn atol(s: &[u8]) -> i64 {
     let mut i = 0;
     while i < s.len() && isspace(s[i]) {
         i += 1;
@@ -786,7 +793,7 @@ pub fn atoi(s: &[u8]) -> i32 {
         };
         i += 1;
     }
-    v as i32
+    v
 }
 
 /// C `strtoul(s, &end, 10)`: returns `(value, bytes consumed)`; `(0, 0)` when no digits.
@@ -1124,45 +1131,253 @@ pub fn strcmp_numeric(s1: &[u8], s2: &[u8]) -> i32 {
  */
 
 pub fn unicode_width(c: u64, tab_size: i32) -> i32 {
-    todo!("unicode_width")
+    if c == 0 {
+        /*
+         * xterm mk_wcwidth() returns 0 for NUL, which causes two tig
+         * tests to fail, which seems like a tig bug.  Return 1 here
+         * as a workaround.
+         */
+        return 1;
+    }
+    if c == b'\t' as u64 {
+        return tab_size;
+    }
+
+    /* C: utf8proc_charwidth((utf8proc_int32_t) c); negative and too large values give the
+     * width of utf8proc's "unassigned" property (1). */
+    utf8data::charwidth(c as u32)
+}
+
+/// `utf8proc_utf8class[]` with the illegal bytes (0) already mapped to 1.
+#[inline]
+fn utf8_class(byte: u8) -> u8 {
+    if byte < 0xc0 {
+        1
+    } else if byte < 0xe0 {
+        2
+    } else if byte < 0xf0 {
+        3
+    } else if byte < 0xf8 {
+        4
+    } else {
+        1
+    }
 }
 
 /// Number of bytes of the UTF-8 character starting with the first byte of `string`
-/// (1 for illegal lead bytes).
+/// (1 for illegal lead bytes; an empty slice is C's terminating NUL: 1).
+#[inline]
 pub fn utf8_char_length(string: &[u8]) -> u8 {
-    todo!("utf8_char_length")
+    match string.first() {
+        Some(&byte) => utf8_class(byte),
+        None => 1,
+    }
+}
+
+/// `UTF8PROC_ERROR_INVALIDUTF8`.
+const UTF8PROC_ERROR_INVALIDUTF8: isize = -3;
+
+#[inline(always)]
+fn utf_cont(ch: u8) -> bool {
+    (ch & 0xc0) == 0x80
+}
+
+/// Port of `utf8proc_iterate(str, strlen, &dst)` with `strlen == str.len()`: returns
+/// `(bytes read, code point)`.  On invalid input the code point is -1 and the first value
+/// is the (negative) utf8proc error code; an empty slice gives `(0, -1)`.
+#[inline]
+pub fn utf8proc_iterate(str: &[u8]) -> (isize, i32) {
+    let len = str.len();
+    if len == 0 {
+        return (0, -1);
+    }
+    let uc = str[0] as i32;
+    if uc < 0x80 {
+        return (1, uc);
+    }
+    // Must be between 0xc2 and 0xf4 inclusive to be valid
+    if (uc - 0xc2) as u32 > (0xf4 - 0xc2) {
+        return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+    }
+    if uc < 0xe0 {
+        // 2-byte sequence
+        // Must have valid continuation character
+        if len < 2 || !utf_cont(str[1]) {
+            return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+        }
+        return (2, ((uc & 0x1f) << 6) | (str[1] & 0x3f) as i32);
+    }
+    if uc < 0xf0 {
+        // 3-byte sequence
+        if len < 3 || !utf_cont(str[1]) || !utf_cont(str[2]) {
+            return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+        }
+        // Check for surrogate chars
+        if uc == 0xed && str[1] > 0x9f {
+            return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+        }
+        let uc = ((uc & 0xf) << 12) | (((str[1] & 0x3f) as i32) << 6) | (str[2] & 0x3f) as i32;
+        if uc < 0x800 {
+            return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+        }
+        return (3, uc);
+    }
+    // 4-byte sequence
+    // Must have 3 valid continuation characters
+    if len < 4 || !utf_cont(str[1]) || !utf_cont(str[2]) || !utf_cont(str[3]) {
+        return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+    }
+    // Make sure in correct range (0x10000 - 0x10ffff)
+    if uc == 0xf0 {
+        if str[1] < 0x90 {
+            return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+        }
+    } else if uc == 0xf4 {
+        if str[1] > 0x8f {
+            return (UTF8PROC_ERROR_INVALIDUTF8, -1);
+        }
+    }
+    (4, ((uc & 7) << 18) | (((str[1] & 0x3f) as i32) << 12) | (((str[2] & 0x3f) as i32) << 6) | (str[3] & 0x3f) as i32)
 }
 
 /// Decode the UTF-8 character at the start of `string` (`length` = `string.len()`);
 /// 0 for invalid sequences.
 pub fn utf8_to_unicode(string: &[u8]) -> u64 {
-    todo!("utf8_to_unicode")
+    let (_, unicode) = utf8proc_iterate(string);
+
+    /* Invalid characters could return the special 0xfffd value but NUL
+     * should be just as good. */
+    if unicode < 0 {
+        0
+    } else {
+        unicode as u64
+    }
+}
+
+/// Is `c` an ASCII character of width 1 (`utf8proc_charwidth()` is 0 for the C0 controls
+/// and DEL)?
+#[inline(always)]
+fn ascii_printable(c: u8) -> bool {
+    c.wrapping_sub(0x20) < 0x5f
 }
 
 /// C `utf8_length(&start, max_bytes, skip, &width, max_width, &trimmed, reserve, tab_size)`.
 ///
-/// `string` is the text (`max_bytes < 0` in C == pass the whole C string; otherwise pass
-/// `&text[..max_bytes]`).  `*start` is the byte offset into `string` of the C `*start`
-/// pointer: 0 on entry, advanced past skipped columns on return.  Returns the number of
-/// bytes to output starting at `*start`.
+/// Calculates how much of string can be shown within the given maximum width
+/// and sets trimmed parameter to non-zero value if all of string could not be
+/// shown. If the reserve flag is true, it will reserve at least one
+/// trailing character, which can be useful when drawing a delimiter.
+///
+/// `string` is the text to measure: **all of it is processed, like C does with an explicit
+/// `max_bytes`** (a NUL byte is a zero-width character then).  Where C passed `max_bytes < 0`
+/// ("up to the terminating NUL") pass `cstr(text)` if the text may contain NUL bytes.
+/// `*start` is the byte offset into `string` of the C `*start` pointer: where scanning
+/// begins on entry (normally 0), advanced past skipped columns on return.  Returns the number
+/// of bytes to output starting at `*start`.
+///
+/// NB: with `skip > 0` and `reserve` C can step back in front of the advanced `*start` and
+/// return a "negative" `size_t`; the only such caller (`draw_chars`) stores it in an `int` and
+/// tests `len > 0`.  This port returns 0 in that case, which behaves identically there.
 #[allow(clippy::too_many_arguments)]
 pub fn utf8_length(
     string: &[u8],
     start: &mut usize,
-    skip: usize,
+    mut skip: usize,
     width: &mut i32,
     max_width: usize,
     trimmed: &mut i32,
     reserve: bool,
     tab_size: i32,
 ) -> usize {
-    todo!("utf8_length")
+    let end = string.len();
+    let mut pos = *start;
+    let mut begin = *start;
+    let mut last_bytes: usize = 0;
+    let mut last_ucwidth: i32 = 0;
+    let mut w: i32 = 0;
+
+    *trimmed = 0;
+
+    while pos < end {
+        let byte = string[pos];
+        let bytes: usize;
+        let ucwidth: i32;
+
+        if byte < 0x80 {
+            if skip == 0 && ascii_printable(byte) {
+                /* Fast path: a run of printable ASCII (one column, one byte each) that is
+                 * known to fit can be taken in one go; the generic code below handles the
+                 * character that exceeds max_width. */
+                let mut limit = end - pos;
+                if max_width > 0 {
+                    limit = limit.min(max_width.saturating_sub(w as usize));
+                }
+                let run = string[pos..pos + limit].iter().take_while(|&&c| ascii_printable(c)).count();
+                if run > 0 {
+                    pos += run;
+                    w += run as i32;
+                    last_bytes = 1;
+                    last_ucwidth = 1;
+                    continue;
+                }
+            }
+            bytes = 1;
+            ucwidth = if byte == b'\t' { tab_size - (w % tab_size) } else { ascii_printable(byte) as i32 };
+        } else {
+            /* Change representation to figure out whether it is a
+             * single- or double-width character and assume a width
+             * and size of 1 for invalid UTF-8 encoding (can be
+             * ISO-8859-1, Windows-1252, ...). */
+            let (nbytes, unicode) = utf8proc_iterate(&string[pos..]);
+
+            if unicode < 0 {
+                ucwidth = 1;
+                bytes = 1;
+            } else {
+                bytes = nbytes as usize;
+                ucwidth = utf8data::charwidth(unicode as u32);
+            }
+        }
+
+        if skip > 0 {
+            skip -= if ucwidth as usize <= skip { ucwidth as usize } else { skip };
+            begin += bytes;
+        }
+        w += ucwidth;
+        if max_width > 0 && w as usize > max_width {
+            *trimmed = 1;
+            w -= ucwidth;
+            if reserve && w as usize == max_width {
+                pos = pos.wrapping_sub(last_bytes);
+                w -= last_ucwidth;
+            }
+            break;
+        }
+
+        pos += bytes;
+        if ucwidth != 0 {
+            last_bytes = bytes;
+            last_ucwidth = ucwidth;
+        } else {
+            last_bytes += bytes;
+        }
+    }
+
+    *width = w;
+    *start = begin;
+    (pos as isize).wrapping_sub(begin as isize).max(0) as usize
 }
 
 /// C `utf8_width_of(text, max_bytes, max_width)`; pass `&text[..max_bytes]` for a byte limit
-/// and `-1` for "no width limit".
+/// (`cstr(text)` for C's `max_bytes == -1` if the text may contain NUL bytes) and `-1` for
+/// "no width limit".
 pub fn utf8_width_of(text: &[u8], max_width: i32) -> i32 {
-    todo!("utf8_width_of")
+    let mut text_width = 0;
+    let mut tmp = 0;
+    let mut trimmed = 0;
+
+    utf8_length(text, &mut tmp, 0, &mut text_width, max_width as usize, &mut trimmed, false, 1);
+    text_width
 }
 
 /// `utf8_width_max(text, width)`.
@@ -1177,8 +1392,41 @@ pub fn utf8_width(text: &[u8]) -> i32 {
     utf8_width_max(text, -1)
 }
 
-pub fn utf8_string_contains_uppercase(text: &[u8]) -> bool {
-    todo!("utf8_string_contains_uppercase")
+/// C `utf8_string_contains(text, category)` for the only category tig asks for
+/// (`UTF8PROC_CATEGORY_LU`).  Stops at a NUL byte (`strlen(text)`) and at the first invalid
+/// sequence.
+fn utf8_string_contains(text: &[u8]) -> bool {
+    let mut text = cstr(text);
+
+    while !text.is_empty() {
+        let byte = text[0];
+
+        if byte < 0x80 {
+            if byte.is_ascii_uppercase() {
+                return true;
+            }
+            text = &text[1..];
+            continue;
+        }
+
+        let (slen, unicode) = utf8proc_iterate(text);
+
+        if slen <= 0 {
+            break;
+        }
+
+        if utf8data::is_uppercase(unicode as u32) {
+            return true;
+        }
+
+        text = &text[slen as usize..];
+    }
+
+    false
+}
+
+pub fn utf8_string_contains_uppercase(search: &[u8]) -> bool {
+    utf8_string_contains(search)
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 //! parse.c / parse.h — parsing of git output fragments; path and author caches.
 
-use crate::string::{BString, Rev};
-use crate::util::{Ident, Time};
+use crate::string::{atoi, atol, cstr, isdigit, isspace, strchr, string_copy_rev, string_ncopy, string_ncopy_do, strtoul, BString, Rev};
+use crate::tig::{SIZEOF_REV, SIZEOF_STR};
+use crate::util::{unknown_ident, Global, Ident, Time};
 
 /// `struct chunk_header_position`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -15,14 +16,6 @@ pub struct ChunkHeaderPosition {
 pub struct ChunkHeader {
     pub old: ChunkHeaderPosition,
     pub new: ChunkHeaderPosition,
-}
-
-pub fn parse_chunk_header(header: &mut ChunkHeader, line: &[u8]) -> bool {
-    todo!("parse_chunk_header")
-}
-
-pub fn parse_chunk_lineno(lineno: &mut u64, chunk: &[u8], marker: i32) -> bool {
-    todo!("parse_chunk_lineno")
 }
 
 /// `struct blame_commit`.
@@ -58,16 +51,74 @@ pub struct BlameHeader {
     pub group: usize,
 }
 
-pub fn parse_blame_header(header: &mut BlameHeader, text: &[u8]) -> bool {
-    todo!("parse_blame_header")
+pub fn parse_size(text: &[u8]) -> usize {
+    let mut size: usize = 0;
+    let mut pos = 0;
+
+    while pos < text.len() && text[pos] == b' ' {
+        pos += 1;
+    }
+
+    while pos < text.len() && isdigit(text[pos]) {
+        size = size.wrapping_mul(10).wrapping_add((text[pos] - b'0') as usize);
+        pos += 1;
+    }
+
+    size
 }
 
-/// C `parse_blame_info(commit, author, committer, line)`: `author`/`committer` are the
-/// caller's scratch buffers (`char[SIZEOF_STR]`) that collect the ident between the
-/// `author`/`author-mail`/`author-time`... lines.  Returns true on the `filename` line
-/// (commit info complete).
-pub fn parse_blame_info(commit: &mut BlameCommit, author: &mut BString, committer: &mut BString, line: &[u8]) -> bool {
-    todo!("parse_blame_info")
+/*
+ * Parsing of ident lines.
+ */
+
+#[inline]
+fn parse_timesec(time: &mut Time, sec: &[u8]) {
+    time.sec = atol(sec) as libc::time_t;
+}
+
+/// `zone` is the `+0700` text.  C reads five bytes unconditionally; bytes past the end of
+/// the slice read as NUL here.
+#[inline]
+fn parse_timezone(time: &mut Time, zone: &[u8]) {
+    let at = |pos: usize| zone.get(pos).copied().unwrap_or(0) as i8 as i64;
+    let mut tz: i64;
+
+    tz = (b'0' as i64 - at(1)) * 60 * 60 * 10;
+    tz += (b'0' as i64 - at(2)) * 60 * 60;
+    tz += (b'0' as i64 - at(3)) * 60 * 10;
+    tz += (b'0' as i64 - at(4)) * 60;
+
+    if at(0) == b'-' as i64 {
+        tz = -tz;
+    }
+
+    time.tz = tz as i32;
+    time.sec = time.sec.wrapping_sub(tz as libc::time_t);
+}
+
+/// Scratch copy of the ident line for [`parse_author_line`] (C edits the line in place).
+static IDENT_BUF: Global<BString> = Global::new(Vec::new());
+
+/// C `string_trim_end()` on the NUL-terminated string starting at `start` in `buf`.
+#[inline]
+fn trim_end_in_place(buf: &mut [u8], start: usize) {
+    let mut len = cstr(&buf[start..]).len();
+
+    while len > 1 && isspace(buf[start + len - 1]) {
+        len -= 1;
+        buf[start + len] = 0;
+    }
+}
+
+/// C `string_trim()` on the NUL-terminated string starting at `start` in `buf`; returns the
+/// offset of the trimmed string.
+#[inline]
+fn trim_in_place(buf: &mut [u8], mut start: usize) -> usize {
+    while isspace(buf[start]) {
+        start += 1;
+    }
+    trim_end_in_place(buf, start);
+    start
 }
 
 /// Parse author lines where the name may be empty:
@@ -75,25 +126,438 @@ pub fn parse_blame_info(commit: &mut BlameCommit, author: &mut BString, committe
 ///
 /// C modifies `ident` in place; here it is only read.  `author`/`time` `None` are C `NULL`.
 pub fn parse_author_line(ident: &[u8], author: Option<&mut Option<&'static Ident>>, time: Option<&mut Time>) {
-    todo!("parse_author_line")
+    /* Work on a NUL-terminated copy so that the C code can be followed literally. */
+    let buf = IDENT_BUF.get();
+    buf.clear();
+    buf.extend_from_slice(cstr(ident));
+    buf.push(0);
+
+    let nameend = strchr(buf, b'<');
+    let emailend = strchr(buf, b'>');
+    let unknown = unknown_ident();
+
+    if let (Some(nameend), Some(emailend)) = (nameend, emailend) {
+        buf[nameend] = 0;
+        buf[emailend] = 0;
+    }
+    let name_pos = trim_in_place(buf, 0);
+    let email_pos = nameend.map(|nameend| trim_in_place(buf, nameend + 1));
+
+    if let Some(author) = author {
+        let mut name = cstr(&buf[name_pos..]);
+        let mut email: &[u8] = match email_pos {
+            Some(email_pos) => cstr(&buf[email_pos..]),
+            None => b"",
+        };
+
+        if name.is_empty() {
+            name = if !email.is_empty() { email } else { unknown.name };
+        }
+        if email.is_empty() {
+            email = if !name.is_empty() { name } else { unknown.email };
+        }
+
+        *author = Some(get_author(name, email));
+    }
+
+    /* Parse epoch and timezone */
+    if let (Some(time), Some(emailend)) = (time, emailend) {
+        if buf[emailend + 1] == b' ' {
+            let secs = cstr(&buf[emailend + 2..]);
+            let zone = strchr(secs, b' ');
+
+            parse_timesec(time, secs);
+
+            if let Some(zone) = zone {
+                if secs.len() - zone == " +0700".len() {
+                    parse_timezone(time, &secs[zone + 1..]);
+                }
+            }
+        }
+    }
 }
 
-pub fn parse_size(text: &[u8]) -> usize {
-    todo!("parse_size")
+/*
+ * Blame.
+ */
+
+/// C `parse_number(&pos, &number)`: `*pos` is an offset into `text`, `None` for C `NULL`.
+fn parse_number(text: &[u8], posref: &mut Option<usize>, number: &mut usize) -> bool {
+    let pos = posref.take().unwrap() + 1;
+    let pos = match strchr(text.get(pos..).unwrap_or(b""), b' ') {
+        Some(offset) => pos + offset,
+        None => return false,
+    };
+
+    if !text.get(pos + 1).is_some_and(|&c| isdigit(c)) {
+        return false;
+    }
+    *number = atoi(&text[pos + 1..]) as usize;
+
+    *posref = Some(pos);
+    true
+}
+
+pub fn parse_blame_header(header: &mut BlameHeader, text: &[u8]) -> bool {
+    let text = cstr(text);
+    let mut pos = Some(SIZEOF_REV - 2);
+
+    if text.len() <= SIZEOF_REV || text[SIZEOF_REV - 1] != b' ' {
+        return false;
+    }
+
+    string_ncopy(&mut header.id, SIZEOF_REV, &text[..SIZEOF_REV]);
+
+    if !parse_number(text, &mut pos, &mut header.orig_lineno) || !parse_number(text, &mut pos, &mut header.lineno) {
+        return false;
+    }
+    if !parse_number(text, &mut pos, &mut header.group) {
+        header.group = 0;
+    }
+
+    true
+}
+
+#[inline]
+fn match_blame_header(name: &str, line: &mut &[u8]) -> bool {
+    let matched = line.starts_with(name.as_bytes());
+
+    if matched {
+        *line = &line[name.len()..];
+    }
+
+    matched
+}
+
+/// The `<mail>` of an `author-mail`/`committer-mail` line without the angle brackets.
+#[inline]
+fn blame_mail(mut line: &[u8]) -> &[u8] {
+    if let Some(end) = strchr(line, b'>') {
+        line = &line[..end];
+    }
+    if line.first() == Some(&b'<') {
+        line = &line[1..];
+    }
+    line
+}
+
+/// C `parse_blame_info(commit, author, committer, line)`: `author`/`committer` are the
+/// caller's scratch buffers (`char[SIZEOF_STR]`) that collect the ident between the
+/// `author`/`author-mail`/`author-time`... lines.  Returns true on the `filename` line
+/// (commit info complete).
+pub fn parse_blame_info(commit: &mut BlameCommit, author: &mut BString, committer: &mut BString, line: &[u8]) -> bool {
+    let mut line = cstr(line);
+
+    if match_blame_header("author ", &mut line) {
+        string_ncopy_do(author, SIZEOF_STR, line);
+    } else if match_blame_header("author-mail ", &mut line) {
+        commit.author = Some(get_author(author, blame_mail(line)));
+        author.clear();
+    } else if match_blame_header("author-time ", &mut line) {
+        parse_timesec(&mut commit.author_time, line);
+    } else if match_blame_header("author-tz ", &mut line) {
+        parse_timezone(&mut commit.author_time, line);
+    } else if match_blame_header("committer ", &mut line) {
+        string_ncopy_do(committer, SIZEOF_STR, line);
+    } else if match_blame_header("committer-mail ", &mut line) {
+        commit.committer = Some(get_author(committer, blame_mail(line)));
+        committer.clear();
+    } else if match_blame_header("committer-time ", &mut line) {
+        parse_timesec(&mut commit.commit_time, line);
+    } else if match_blame_header("committer-tz ", &mut line) {
+        parse_timezone(&mut commit.commit_time, line);
+    } else if match_blame_header("summary ", &mut line) {
+        /* char title[128] */
+        string_ncopy(&mut commit.title, 128, line);
+    } else if match_blame_header("previous ", &mut line) {
+        if line.len() <= SIZEOF_REV {
+            return false;
+        }
+        string_copy_rev(&mut commit.parent_id, line);
+        line = &line[SIZEOF_REV..];
+        commit.parent_filename = Some(get_path(line));
+    } else if match_blame_header("filename ", &mut line) {
+        commit.filename = Some(get_path(line));
+        return true;
+    }
+
+    false
+}
+
+/*
+ * Diff.
+ */
+
+/// C `parse_ulong(&pos, &value, skip, optional)`; `*pos` is an offset into `line`.
+fn parse_ulong(line: &[u8], pos_ptr: &mut usize, value: &mut u64, skip: u8, optional: bool) -> bool {
+    let mut start = *pos_ptr;
+
+    if line.get(start).copied().unwrap_or(0) != skip {
+        return optional;
+    }
+
+    start += 1;
+    let (number, consumed) = strtoul(&line[start..]);
+    *value = number;
+    if consumed == 0 {
+        return false;
+    }
+
+    let mut end = start + consumed;
+    while end < line.len() && isspace(line[end]) {
+        end += 1;
+    }
+    *pos_ptr = end;
+    true
+}
+
+pub fn parse_chunk_header(header: &mut ChunkHeader, line: &[u8]) -> bool {
+    let line = cstr(line);
+    let mut pos;
+
+    *header = ChunkHeader::default();
+    header.new.lines = 1;
+    header.old.lines = 1;
+
+    if line.starts_with(b"@@ -") {
+        pos = "@@ -".len() - 1;
+    } else if line.starts_with(b"@@@") {
+        /* (line = strstr(line, " @@@")) while (*line != '-') line--; */
+        match bstr::ByteSlice::find(line, b" @@@").and_then(|end| bstr::ByteSlice::rfind_byte(&line[..end], b'-')) {
+            Some(minus) => pos = minus,
+            /* C keeps walking backwards out of the line here (undefined behaviour). */
+            None => return false,
+        }
+    } else {
+        return false;
+    }
+
+    parse_ulong(line, &mut pos, &mut header.old.position, b'-', false)
+        && parse_ulong(line, &mut pos, &mut header.old.lines, b',', true)
+        && parse_ulong(line, &mut pos, &mut header.new.position, b'+', false)
+        && parse_ulong(line, &mut pos, &mut header.new.lines, b',', true)
+}
+
+pub fn parse_chunk_lineno(lineno: &mut u64, chunk: &[u8], marker: i32) -> bool {
+    let mut chunk_header = ChunkHeader::default();
+
+    *lineno = 0;
+
+    if !parse_chunk_header(&mut chunk_header, chunk) {
+        return false;
+    }
+
+    *lineno = if marker == b'-' as i32 { chunk_header.old.position } else { chunk_header.new.position };
+    true
 }
 
 /*
  * Caches.
+ *
+ * C keeps both caches in a `string_map` (libiberty hashtab); nothing ever iterates over
+ * them, so the port uses a leaner interner: entries are never freed, the strings live in
+ * leaked chunks and the table stores the full hash next to each reference, so a lookup is
+ * one hash computation plus (almost always) one string comparison.
  */
 
-/// C `get_path(path)`: the interned copy of `path` (lives for the rest of the program).
-pub fn get_path(path: &[u8]) -> &'static [u8] {
-    todo!("get_path")
+/// Bump allocator for strings that live for the rest of the program.
+struct Arena {
+    chunk: *mut u8,
+    used: usize,
+    size: usize,
 }
 
+impl Arena {
+    const CHUNK_SIZE: usize = 32 * 1024;
+
+    const fn new() -> Arena {
+        Arena { chunk: std::ptr::null_mut(), used: 0, size: 0 }
+    }
+
+    fn alloc(&mut self, bytes: &[u8]) -> &'static [u8] {
+        if bytes.is_empty() {
+            return b"";
+        }
+        if self.size - self.used < bytes.len() {
+            /* The rest of the old chunk is wasted; long strings get a chunk of their own
+             * without disturbing the current one. */
+            if bytes.len() > Arena::CHUNK_SIZE / 4 {
+                return Box::leak(bytes.to_vec().into_boxed_slice());
+            }
+            let chunk: &'static mut [u8] = Box::leak(vec![0u8; Arena::CHUNK_SIZE].into_boxed_slice());
+            self.chunk = chunk.as_mut_ptr();
+            self.used = 0;
+            self.size = chunk.len();
+        }
+        // SAFETY: [used, used + len) lies inside the leaked chunk and is handed out only once.
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.chunk.add(self.used), bytes.len()) };
+        dst.copy_from_slice(bytes);
+        self.used += bytes.len();
+        dst
+    }
+}
+
+/// Hash for the caches (not the hashtab one: nothing depends on the layout).
+#[inline]
+fn cache_hash(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut hash = (bytes.len() as u64).wrapping_mul(K);
+    let mut chunks = bytes.chunks_exact(8);
+
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]]);
+        hash = (hash ^ word).wrapping_mul(K);
+        hash ^= hash >> 29;
+    }
+    let rest = chunks.remainder();
+    if !rest.is_empty() {
+        let mut word = [0u8; 8];
+        word[..rest.len()].copy_from_slice(rest);
+        hash = (hash ^ u64::from_le_bytes(word)).wrapping_mul(K);
+        hash ^= hash >> 29;
+    }
+    hash
+}
+
+/// Open addressing (linear probing) set of interned values, keyed by a byte string that
+/// each value knows (`key_of`).
+struct Cache<V: Copy + 'static> {
+    /// `(hash, value)`; `None` = free.  The length is zero or a power of two.
+    slots: Vec<Option<(u64, V)>>,
+    entries: usize,
+    key_of: fn(V) -> &'static [u8],
+}
+
+impl<V: Copy + 'static> Cache<V> {
+    const fn new(key_of: fn(V) -> &'static [u8]) -> Cache<V> {
+        Cache { slots: Vec::new(), entries: 0, key_of }
+    }
+
+    #[inline]
+    fn get(&self, hash: u64, key: &[u8]) -> Option<V> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut index = (hash >> 32) as usize & mask;
+
+        loop {
+            match self.slots[index] {
+                None => return None,
+                Some((slot_hash, value)) => {
+                    if slot_hash == hash && (self.key_of)(value) == key {
+                        return Some(value);
+                    }
+                }
+            }
+            index = (index + 1) & mask;
+        }
+    }
+
+    fn insert_slot(slots: &mut [Option<(u64, V)>], hash: u64, value: V) {
+        let mask = slots.len() - 1;
+        let mut index = (hash >> 32) as usize & mask;
+
+        while slots[index].is_some() {
+            index = (index + 1) & mask;
+        }
+        slots[index] = Some((hash, value));
+    }
+
+    /// Add a value that is known not to be in the cache.
+    fn put(&mut self, hash: u64, value: V) {
+        if (self.entries + 1) * 2 > self.slots.len() {
+            let size = (self.slots.len() * 2).max(64);
+            let mut slots = vec![None; size];
+
+            for (slot_hash, slot_value) in self.slots.iter().flatten() {
+                Cache::insert_slot(&mut slots, *slot_hash, *slot_value);
+            }
+            self.slots = slots;
+        }
+        Cache::insert_slot(&mut self.slots, hash, value);
+        self.entries += 1;
+    }
+}
+
+struct PathCache {
+    cache: Cache<&'static [u8]>,
+    /// The result of the previous call: consecutive lookups of the same path are the norm
+    /// (grep results, blame commits).
+    last: &'static [u8],
+}
+
+static CACHE_ARENA: Global<Arena> = Global::new(Arena::new());
+static PATH_CACHE: Global<PathCache> = Global::new(PathCache { cache: Cache::new(|path| path), last: b"" });
+
+/// C `get_path(path)`: the interned copy of `path` (lives for the rest of the program).
+///
+/// Small cache to reduce memory consumption. No entries are ever freed.
+pub fn get_path(path: &[u8]) -> &'static [u8] {
+    let path = cstr(path);
+    let state = PATH_CACHE.get();
+
+    if state.last == path {
+        return state.last;
+    }
+
+    let hash = cache_hash(path);
+    let entry = match state.cache.get(hash, path) {
+        Some(entry) => entry,
+        None => {
+            let entry = CACHE_ARENA.get().alloc(path);
+
+            state.cache.put(hash, entry);
+            entry
+        }
+    };
+
+    state.last = entry;
+    entry
+}
+
+struct AuthorCache {
+    cache: Cache<&'static Ident>,
+    /// C `char key[SIZEOF_STR + SIZEOF_STR]`.
+    key: BString,
+}
+
+static AUTHOR_CACHE: Global<AuthorCache> = Global::new(AuthorCache { cache: Cache::new(|ident| ident.key), key: Vec::new() });
+
 /// C `get_author(name, email)`: the interned ident.
+///
+/// Small author cache to reduce memory consumption. No entries are ever freed.
 pub fn get_author(name: &[u8], email: &[u8]) -> &'static Ident {
-    todo!("get_author")
+    let name = cstr(name);
+    let email = cstr(email);
+    let state = AUTHOR_CACHE.get();
+
+    /* string_format(key, "%s%s", email, name) into char[2 * SIZEOF_STR]: the lookup key is
+     * the concatenation, truncated to the buffer size. */
+    let key = &mut state.key;
+    key.clear();
+    key.extend_from_slice(email);
+    key.extend_from_slice(name);
+    key.truncate(SIZEOF_STR + SIZEOF_STR - 1);
+
+    let hash = cache_hash(key);
+    if let Some(ident) = state.cache.get(hash, key) {
+        return ident;
+    }
+
+    let arena = CACHE_ARENA.get();
+    let ident: &'static Ident = if key.len() == email.len() + name.len() {
+        /* The key is email + name: one copy serves all three strings. */
+        let key = arena.alloc(key);
+        let (email, name) = key.split_at(email.len());
+
+        Box::leak(Box::new(Ident { key, name, email }))
+    } else {
+        Box::leak(Box::new(Ident { key: arena.alloc(key), name: arena.alloc(name), email: arena.alloc(email) }))
+    };
+
+    state.cache.put(hash, ident);
+    ident
 }
 
 /// Number of leading `@` characters.
