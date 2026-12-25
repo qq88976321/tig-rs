@@ -12,6 +12,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #946: `e` (edit) on a diff stat line of the log view opens that file (the new name for renames) instead of reporting "Nothing to edit" or opening a file left over from another view; names git truncated to `.../x` still cannot be edited.
 - #524: Enter on a diff stat line of a merge commit jumps to the combined diff of that file (looked up by name, no longer by position, which picked the wrong file or failed); for a file without combined diff the message is now "The merge has no combined diff for this file" and `%(file)` (edit, blame) still names the selected file.
 - #353: jumping to a chunk with `@` (the `:/^@@` search) scrolls so that the whole chunk is shown, or puts the chunk header on the first line when the chunk is higher than the view; other searches scroll as before.
+- #1149: with `wrap-lines` and `diff-highlight` both on, diff lines marked up by diff-highlight are wrapped like all other lines (the highlight is carried over to the continuation lines).
 
 ## 0.1.0
 

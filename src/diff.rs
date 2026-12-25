@@ -27,7 +27,7 @@ use crate::refdb::{load_refs, ref_list_contains_tag};
 use crate::watch::watch_dirty;
 use crate::repo::repo;
 use crate::request::*;
-use crate::string::{cstr, strcmp, string_concat_path, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, string_trim, strstr, to_cstring, BString, Rev};
+use crate::string::{cstr, strcmp, string_concat_path, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, string_trim, strstr, to_cstring, utf8_length, BString, Rev};
 use crate::tig::{SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::types::ViewColumnType;
 use crate::util::{get_status_message, Global, StatusCode, SUCCESS};
@@ -366,10 +366,75 @@ fn diff_common_highlight_cells(context: &mut DiffStatContext, type_: LineType) {
     diff_common_add_cell(context, rest, true);
 }
 
+/// `diff_common_add_line()` for `wrap-lines`: the line is split like `pager_wrap_line()`
+/// does it and every part gets the pieces of the cells that cover it.
+#[inline(never)]
+fn diff_common_add_wrapped_line(mut view: V, text: &[u8], type_: LineType, context: &mut DiffStatContext) -> Option<usize> {
+    let line_text: &[u8] = if context.has_cell_text { &context.cell_text[..] } else { text };
+    let mut cells: Vec<BoxCell> = Vec::new();
+    let mut first_line = None;
+    let mut lineno = 0;
+    let mut pos = 0;
+    /* The cell that covers `pos` and how much of it lies before `pos`. */
+    let mut cell = 0;
+    let mut cell_used = 0;
+
+    while pos < line_text.len() || first_line.is_none() {
+        let mut width = 0;
+        let mut trimmed = 0;
+        let mut start = 0;
+        let wrapped = first_line.is_some();
+        let data = &line_text[pos..];
+        let linelen = utf8_length(data, &mut start, 0, &mut width, view.width as usize, &mut trimmed, wrapped, opt().tab_size);
+        let mut left = start + linelen;
+
+        cells.clear();
+        while cell < context.cell.len() {
+            let length = (context.cell[cell].length as usize - cell_used).min(left);
+
+            /* Empty cells are only kept where the unwrapped line has them: at its end. */
+            if length > 0 || pos + start + linelen == line_text.len() {
+                cells.push(BoxCell::new(context.cell[cell].type_, length));
+            }
+            left -= length;
+            cell_used += length;
+            if cell_used < context.cell[cell].length as usize {
+                break;
+            }
+            cell += 1;
+            cell_used = 0;
+        }
+        if cells.is_empty() {
+            cells.push(BoxCell::new(type_, linelen));
+        }
+
+        let line = add_line_text_at_(view, view.lines(), &data[start..], linelen, type_, cells.len(), wrapped)?;
+        let id = view.line[line].data;
+
+        if !view.boxes.set_cells(id, &cells) {
+            return None;
+        }
+
+        if !wrapped {
+            first_line = Some(line);
+            lineno = view.line[line].lineno();
+        }
+        view.line[line].set_wrapped(wrapped);
+        view.line[line].set_lineno(lineno);
+
+        pos += start + linelen;
+    }
+
+    first_line
+}
+
 fn diff_common_highlight(view: V, text: &[u8], type_: LineType) -> bool {
     let mut context = DiffStatContext::new(text, type_, true);
 
     diff_common_highlight_cells(&mut context, type_);
+    if opt().wrap_lines {
+        return diff_common_add_wrapped_line(view, text, type_, &mut context).is_some();
+    }
     diff_common_add_line(view, text, type_, &mut context).is_some()
 }
 
