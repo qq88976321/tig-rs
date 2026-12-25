@@ -343,7 +343,6 @@ The following variables can be set:
 'wrap-lines' (bool)::
 
 	Wrap long lines. By default, lines are not wrapped.
-	Not compatible with line numbers enabled.
 
 'wrap-search' (bool)::
 

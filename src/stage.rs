@@ -90,7 +90,7 @@ fn stage_diff_done(view: V, line: usize, end: usize) -> bool {
 
 /* With `wrap-lines` a long diff line is split over several view lines: the first one and
  * its continuation lines, which have the `wrapped` flag set and the same type.  The pieces
- * are consecutive slices of the original text (see pager_wrap_line()), so a patch is
+ * are consecutive slices of the original text (see add_wrapped_line()), so a patch is
  * rebuilt by joining them, and everything that counts or classifies patch lines looks at
  * the first view line only. */
 
@@ -466,6 +466,7 @@ fn stage_insert_chunk(mut view: V, header: &ChunkHeader, from: usize, to: Option
         text.extend_from_slice(box_text(view, line));
 
         let copy = add_line_text_at(view, after_lineno, &text, type_, 1)?;
+        view.line[copy].wrappable = view.line[line].wrappable;
         if wrapped {
             view.line[copy].set_wrapped(true);
         }

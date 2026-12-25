@@ -1,0 +1,339 @@
+// Copyright (c) 2006-2026 Jonas Fonseca <jonas.fonseca@gmail.com>
+// Modified: split off pager.rs and extended for tig-rs by qq88976321, 2026-12-25.
+//
+// This program is free software; you can redistribute it and/or
+// modify it under the terms of the GNU General Public License as
+// published by the Free Software Foundation; either version 2 of
+// the License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+
+//! Splitting long text lines over several view lines (`wrap-lines`).
+//!
+//! All wrapped lines of a view are split for the same width, `View::wrap_width`.  The width
+//! that is really available changes when the view is resized, when line numbers are toggled
+//! and when the line number column gets another digit while loading; `rewrap_view()` then
+//! splits the lines again without reading them again.
+
+use crate::curses;
+use crate::display::view_is_displayed;
+use crate::draw::lineno_column_width;
+use crate::line::LineType;
+use crate::options::opt;
+use crate::search::reset_search;
+use crate::string::{utf8_length, utf8proc_iterate};
+use crate::types::ViewColumnType;
+use crate::view::*;
+use std::ops::Range;
+
+/// Width of the `+` drawn in front of continuation lines.
+const CONTINUATION_MARKER_WIDTH: usize = 1;
+
+/// The columns of the view that are left for the text.
+fn text_width(view: V) -> usize {
+    let mut width = view.width;
+
+    for column in foreach_view_column(view.columns) {
+        match column.type_ {
+            ViewColumnType::TEXT => break,
+            ViewColumnType::LINE_NUMBER if column.opt.line_number.display => width -= lineno_column_width(column),
+            _ => {}
+        }
+    }
+
+    width.max(1) as usize
+}
+
+/// How many bytes of `text` fit into `width` columns; at least one character, so that
+/// splitting always makes progress.
+fn fitting_length(text: &[u8], width: usize, tab_size: i32) -> usize {
+    let (mut start, mut text_width, mut trimmed) = (0, 0, 0);
+    let length = utf8_length(text, &mut start, 0, &mut text_width, width.max(1), &mut trimmed, false, tab_size);
+
+    if length == 0 && !text.is_empty() {
+        return utf8proc_iterate(text).0.max(1) as usize;
+    }
+    length
+}
+
+/// The byte ranges of the view lines that `text` is split into; one empty range for an
+/// empty text.
+fn split_text(text: &[u8], width: usize, tab_size: i32) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = Some(0);
+
+    std::iter::from_fn(move || {
+        let start = next?;
+        let marker = if start > 0 { CONTINUATION_MARKER_WIDTH } else { 0 };
+        let end = start + fitting_length(&text[start..], width.saturating_sub(marker), tab_size);
+
+        next = (end < text.len()).then_some(end);
+        Some(start..end)
+    })
+}
+
+/// Hands out the parts of a cell list that cover consecutive pieces of its text.
+struct CellSplitter<'a> {
+    cells: &'a [BoxCell],
+    /// How much of `cells[0]` has been handed out.
+    used: usize,
+}
+
+impl CellSplitter<'_> {
+    /// The cells covering the next `length` bytes.  The empty cells at the end of the
+    /// text go to the `last` piece.
+    fn take(&mut self, mut length: usize, last: bool) -> Vec<BoxCell> {
+        let mut taken = Vec::new();
+
+        while let Some(cell) = self.cells.first() {
+            let part = (cell.length as usize - self.used).min(length);
+
+            if part > 0 || last {
+                taken.push(BoxCell::new(cell.type_, part));
+            }
+            length -= part;
+            self.used += part;
+            if self.used < cell.length as usize {
+                break;
+            }
+            self.cells = &self.cells[1..];
+            self.used = 0;
+        }
+        taken
+    }
+}
+
+/// Append `text`, coloured by `cells` (`None`: all of it as `type_`), split over as many
+/// view lines as it needs.  Returns the index of the first one.
+pub fn add_wrapped_line(mut view: V, text: &[u8], type_: LineType, cells: Option<&[BoxCell]>) -> Option<usize> {
+    let width = view.wrap_width.unwrap_or_else(|| text_width(view));
+    let mut cells = cells.map(|cells| CellSplitter { cells, used: 0 });
+    let mut first = None;
+
+    view.wrap_width = Some(width);
+    for piece in split_text(text, width, opt().tab_size) {
+        let line = add_line_text_at_(view, view.lines(), &text[piece.clone()], piece.len(), type_, 1, first.is_some())?;
+
+        if let Some(cells) = &mut cells {
+            let id = view.line[line].data;
+
+            if !view.boxes.set_cells(id, &cells.take(piece.len(), piece.end == text.len())) {
+                return None;
+            }
+        }
+        view.line[line].wrappable = true;
+
+        match first {
+            None => first = Some(line),
+            Some(first) => {
+                let lineno = view.line[first].lineno();
+
+                view.line[line].set_wrapped(true);
+                view.line[line].set_lineno(lineno);
+            }
+        }
+    }
+
+    first
+}
+
+/// The text and cells of a line that was split into `lines`.
+fn join_lines(boxes: &BoxStore, lines: &[Line]) -> (Vec<u8>, Vec<BoxCell>) {
+    let mut text = Vec::new();
+    let mut cells: Vec<BoxCell> = Vec::new();
+
+    for line in lines {
+        let piece = boxes.get(line.data);
+
+        text.extend_from_slice(piece.text);
+        for cell in piece.cells() {
+            match cells.last_mut() {
+                Some(last) if last.type_ == cell.type_ => last.length += cell.length,
+                _ => cells.push(*cell),
+            }
+        }
+    }
+
+    (text, cells)
+}
+
+/// Split the line that `lines` are the pieces of for `width`.  `None` when the box store
+/// is full.
+fn split_line_again(boxes: &mut BoxStore, lines: &[Line], width: usize) -> Option<Vec<Line>> {
+    let (text, cells) = join_lines(boxes, lines);
+    let mut cells = CellSplitter { cells: &cells, used: 0 };
+    let mut split: Vec<Line> = Vec::new();
+
+    for piece in split_text(&text, width, opt().tab_size) {
+        let piece_cells = cells.take(piece.len(), piece.end == text.len());
+        let data = boxes.add_cells(&text[piece], &piece_cells)?;
+        let line = match split.first() {
+            None => {
+                let mut line = lines[0];
+
+                line.data = data;
+                line
+            }
+            Some(first) => {
+                let mut line = Line::new(first.type_, data);
+
+                line.set_lineno(first.lineno());
+                line.set_wrapped(true);
+                line.wrappable = true;
+                line
+            }
+        };
+
+        split.push(line);
+    }
+
+    Some(split)
+}
+
+/// The index in `new` of the piece showing the start of piece `index` of `old`; both are
+/// the pieces of the same text.
+fn find_same_text(boxes: &BoxStore, old: &[Line], index: usize, new: &[Line]) -> usize {
+    let length = |line: &Line| boxes.text(line.data).len();
+    let target: usize = old[..index].iter().map(length).sum();
+    let mut end = 0;
+
+    new.iter()
+        .position(|line| {
+            end += length(line);
+            target < end
+        })
+        .unwrap_or(new.len() - 1)
+}
+
+/// Split all wrappable lines for `width`, keeping the cursor and the top of the window on
+/// the same text.
+fn split_lines_again(mut view: V, width: usize) {
+    let tab_size = opt().tab_size;
+    let old = std::mem::take(&mut view.line);
+    let mut new: Vec<Line> = Vec::with_capacity(old.len());
+    let old_pos = view.pos;
+    let mut pos = view.pos;
+    let mut old_start = 0;
+
+    for lines in old.chunk_by(|_, next| next.wrapped()) {
+        let new_start = new.len();
+        let is_split = lines.len() > 1;
+        let split = (lines[0].wrappable && (is_split || {
+            let text = view.boxes.text(lines[0].data);
+            fitting_length(text, width, tab_size) < text.len()
+        }))
+        .then(|| split_line_again(&mut view.boxes, lines, width))
+        .flatten();
+
+        new.extend_from_slice(split.as_deref().unwrap_or(lines));
+
+        for (old_index, index) in [(old_pos.lineno, &mut pos.lineno), (old_pos.offset, &mut pos.offset)] {
+            if (old_start..old_start + lines.len()).contains(&old_index) {
+                *index = new_start + find_same_text(&view.boxes, lines, old_index - old_start, &new[new_start..]);
+            }
+        }
+        old_start += lines.len();
+    }
+
+    for line in &mut new {
+        line.set_dirty(true);
+        line.set_cleareol(true);
+    }
+
+    let added = new.len().wrapping_sub(old.len());
+    view.custom_lines = view.custom_lines.wrapping_add(added as u32);
+    view.line = new;
+    view.pos = pos;
+    goto_view_line(view, pos.offset, pos.lineno);
+}
+
+/// Adapt the wrapped lines to the width that is available now.  Returns whether they
+/// changed, i.e. whether the whole view has to be drawn again.
+pub fn rewrap_view(mut view: V) -> bool {
+    let mut changed = false;
+
+    while let Some(old_width) = view.wrap_width {
+        let width = text_width(view);
+
+        if width == old_width || view.line.is_empty() {
+            break;
+        }
+        split_lines_again(view, width);
+        view.wrap_width = Some(width);
+        changed = true;
+
+        /* More lines may need wider line numbers, which leave less space for the text. */
+        view_column_info_update(view, view.lines() - 1);
+    }
+
+    if changed {
+        reset_search(view);
+        if view_is_displayed(view) {
+            curses::werase(view.win);
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pieces(text: &str, width: usize) -> Vec<&str> {
+        split_text(text.as_bytes(), width, 8).map(|piece| &text[piece]).collect()
+    }
+
+    #[test]
+    fn split_reserves_the_marker_column() {
+        assert_eq!(pieces("", 4), [""]);
+        assert_eq!(pieces("abcd", 4), ["abcd"]);
+        assert_eq!(pieces("abcdefg", 4), ["abcd", "efg"]);
+        /* A continuation as wide as the view would lose its last character. */
+        assert_eq!(pieces("abcdefgh", 4), ["abcd", "efg", "h"]);
+    }
+
+    #[test]
+    fn split_keeps_characters_whole() {
+        assert_eq!(pieces("中文字", 5), ["中文", "字"]);
+        assert_eq!(pieces("中文字", 1), ["中", "文", "字"]);
+    }
+
+    #[test]
+    fn cells_follow_the_text() {
+        let (plain, marked) = (LineType(1), LineType(2));
+        let cells = [BoxCell::new(plain, 2), BoxCell::new(marked, 4), BoxCell::new(plain, 0)];
+        let mut splitter = CellSplitter { cells: &cells, used: 0 };
+
+        assert_eq!(splitter.take(3, false), [BoxCell::new(plain, 2), BoxCell::new(marked, 1)]);
+        assert_eq!(splitter.take(3, true), [BoxCell::new(marked, 3), BoxCell::new(plain, 0)]);
+    }
+
+    #[test]
+    fn splitting_again_restores_the_text() {
+        let mut boxes = BoxStore::new();
+        let (plain, marked) = (LineType(1), LineType(2));
+        let cells = [BoxCell::new(plain, 3), BoxCell::new(marked, 6)];
+        let mut line = Line::new(plain, boxes.add_cells(b"abcdefghi", &cells).unwrap());
+
+        line.set_lineno(7);
+        line.set_commit_title(true);
+        line.wrappable = true;
+
+        let narrow = split_line_again(&mut boxes, &[line], 4).unwrap();
+        assert_eq!(narrow.iter().map(|line| boxes.text(line.data)).collect::<Vec<_>>(), [&b"abcd"[..], b"efg", b"hi"]);
+        assert!(narrow.iter().all(|line| line.lineno() == 7));
+        assert!(narrow[1].wrapped() && !narrow[1].commit_title());
+
+        let wide = split_line_again(&mut boxes, &narrow, 6).unwrap();
+        assert_eq!(wide.len(), 2);
+        assert_eq!(find_same_text(&boxes, &narrow, 1, &wide), 0);
+        assert_eq!(find_same_text(&boxes, &narrow, 2, &wide), 1);
+
+        let whole = split_line_again(&mut boxes, &wide, 80).unwrap();
+        assert_eq!(whole.len(), 1);
+        assert_eq!(boxes.get(whole[0].data).cells(), cells);
+        assert!(whole[0].commit_title() && !whole[0].wrapped());
+    }
+}

@@ -57,6 +57,7 @@ use crate::util::{
     StatusCode, Time, SUCCESS,
 };
 use crate::watch::{watch_dirty, watch_update_single, Watch, WATCH_EVENT_SWITCH_VIEW, WATCH_REFS};
+use crate::wrap::rewrap_view;
 
 /*
  * Boxes: text lines with coloured cells.
@@ -425,6 +426,9 @@ pub const NO_DATA: u32 = u32::MAX;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Line {
     pub type_: LineType,
+    /// Whether the line was added by `add_wrapped_line()`, i.e. may be split over several
+    /// view lines.  Unlike `wrapped` this is also set for the first and for unsplit lines.
+    pub wrappable: bool,
     /// Bits 0..24: `lineno`; bits 24..32: state flags.
     bits: u32,
     /// User data
@@ -458,7 +462,7 @@ impl Line {
     /// A zeroed line of `type_` (C: `memset(line, 0, sizeof(*line)); line->type = type`).
     #[inline]
     pub const fn new(type_: LineType, data: u32) -> Line {
-        Line { type_, bits: 0, data }
+        Line { type_, bits: 0, data, wrappable: false }
     }
 
     /// `line->lineno` (24 bits).
@@ -696,6 +700,8 @@ pub struct View {
 
     /// Number of lines with custom status, not to be counted in the view title.
     pub custom_lines: u32,
+    /// The text width that wrapped lines are split for; `None` until there is one.
+    pub wrap_width: Option<usize>,
 
     /* Drawing */
     /// Line currently being drawn (index; only meaningful while drawing).
@@ -752,6 +758,7 @@ impl View {
             boxes: BoxStore::new(),
             rows: None,
             custom_lines: 0,
+            wrap_width: None,
             curline: 0,
             curtype: LineType(0),
             col: 0,
@@ -786,6 +793,7 @@ impl View {
     /// Allocations are kept for the next load.
     pub fn reset_line_data(&mut self) {
         self.line.clear();
+        self.wrap_width = None;
         self.boxes.clear();
         if let Some(rows) = &mut self.rows {
             rows.clear();
@@ -1755,6 +1763,11 @@ pub fn update_view(mut view: V) -> bool {
         end_update(view, true);
     } else if io_eof(&view.io) {
         end_update(view, false);
+    }
+
+    /* Before the position is restored, which counts lines as they are split finally. */
+    if rewrap_view(view) {
+        redraw = true;
     }
 
     if restore_view_position(view) {

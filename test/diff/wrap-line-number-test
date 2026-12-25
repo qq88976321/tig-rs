@@ -1,0 +1,96 @@
+#!/bin/sh
+#
+# Wrapped lines leave space for the line numbers and are split again when the
+# line numbers are toggled or get another digit.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=40
+export LINES=8
+
+tigrc <<EOF
+set line-graphics = ascii
+set wrap-lines = true
+set pager-view = line-number:yes,interval=1 text
+set stage-view = line-number:yes,interval=1 text
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	echo 'The quick brown fox jumps over the sleepyhead dog and runs away' > fox
+	git add fox
+	git_commit -m 'Initial commit'
+	echo 'The slow brown fox jumps over the enthusiastic dog and runs away' > fox
+}
+
+tig_script 'toggle' '
+	:save-display numbers.screen
+	:1000
+	:save-display before.screen
+	:toggle line-number
+	:save-display no-numbers.screen
+	:toggle line-number
+	:save-display after.screen
+'
+seq 1 600 | sed 's/$/ 0123456789 abcdefghijklmnopqrstuvwxyz/' | test_tig
+
+# The line numbers have four digits, also those of lines read before the 1000th.
+assert_equals 'numbers.screen' <<EOF
+   1| 1 0123456789 abcdefghijklmnopqrstu
+   2| +vwxyz
+   3| 2 0123456789 abcdefghijklmnopqrstu
+   4| +vwxyz
+   5| 3 0123456789 abcdefghijklmnopqrstu
+   6| +vwxyz
+[pager] - line 1 of 600               0%
+EOF
+
+assert_equals 'before.screen' <<EOF
+ 997| 499 0123456789 abcdefghijklmnopqrs
+ 998| +tuvwxyz
+ 999| 500 0123456789 abcdefghijklmnopqrs
+1000| +tuvwxyz
+1001| 501 0123456789 abcdefghijklmnopqrs
+1002| +tuvwxyz
+[pager] - line 500 of 600            83%
+EOF
+
+# The cursor stays on the same text.
+assert_equals 'no-numbers.screen' <<EOF
+499 0123456789 abcdefghijklmnopqrstuvwxy
++z
+500 0123456789 abcdefghijklmnopqrstuvwxy
++z
+501 0123456789 abcdefghijklmnopqrstuvwxy
++z
+[pager] - line 500 of 600            82%
+EOF
+
+assert_equals 'after.screen' < before.screen
+
+export LINES=30
+
+tig_script 'stage' '
+	:5
+	:enter
+	:maximize
+	:toggle line-number
+	:toggle line-number
+	:save-display stage.screen
+	:/The slow
+	:status-update
+'
+test_tig status
+in_work_dir git diff --cached | grep -v ^index > staged.diff
+
+assert_equals 'staged.diff' <<EOF
+diff --git a/fox b/fox
+--- a/fox
++++ b/fox
+@@ -1 +1 @@
+-The quick brown fox jumps over the sleepyhead dog and runs away
++The slow brown fox jumps over the enthusiastic dog and runs away
+EOF

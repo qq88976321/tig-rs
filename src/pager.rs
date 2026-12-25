@@ -20,12 +20,13 @@ use crate::line::{LineType, LINE_COMMIT, LINE_PP_REFS};
 use crate::options::opt;
 use crate::refdb::{get_ref_format, get_ref_list, ref_list_iter, refs_contain_tag};
 use crate::request::{Request, REQ_EDIT, REQ_ENTER, REQ_NONE, REQ_PROMPT, REQ_SCROLL_LINE_DOWN};
-use crate::string::{cstr, isalnum, strcmp, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, utf8_length, BString};
+use crate::string::{cstr, isalnum, strcmp, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, BString};
 use crate::tig::{SIZEOF_REF, SIZEOF_STR};
 use crate::types::ViewColumnType;
 use crate::util::{Global, StatusCode, SUCCESS};
 use crate::view::*;
 use crate::watch::{watch_update, WATCH_EVENT_AFTER_COMMAND};
+use crate::wrap::add_wrapped_line;
 
 /*
  * Pager backend
@@ -76,38 +77,6 @@ fn add_pager_refs(view: V, commit_id: &[u8]) {
     add_line_text(view, cstr(buf), LINE_PP_REFS);
 }
 
-#[inline(never)]
-fn pager_wrap_line(view: V, data: &[u8], type_: LineType) -> Option<usize> {
-    let mut view = view;
-    let mut first_line = None;
-    let mut data = cstr(data);
-    let mut lineno = 0;
-
-    while !data.is_empty() || first_line.is_none() {
-        let mut width = 0;
-        let mut trimmed = 0;
-        let mut start = 0;
-        let wrapped = first_line.is_some();
-        let linelen = utf8_length(data, &mut start, 0, &mut width, view.width as usize, &mut trimmed, wrapped, opt().tab_size);
-        let data_start = &data[start..];
-
-        let Some(line) = add_line_text_at_(view, view.lines(), data_start, linelen, type_, 1, wrapped) else {
-            break;
-        };
-        if !wrapped {
-            first_line = Some(line);
-            lineno = view.line[line].lineno();
-        }
-
-        view.line[line].set_wrapped(wrapped);
-        view.line[line].set_lineno(lineno);
-
-        data = &data_start[linelen..];
-    }
-
-    first_line
-}
-
 /// C `pager_common_read(view, data, type, &line)`: add `data` (`None`: C `NULL`, nothing to
 /// add) as a line of `type_`, wrapping it if `wrap-lines` is on.  The index of the (first)
 /// added line is stored in `line` if given.
@@ -117,7 +86,7 @@ pub fn pager_common_read(view: V, data: Option<&[u8]>, type_: LineType, line_ptr
     };
     let data = cstr(data);
 
-    let line = if opt().wrap_lines { pager_wrap_line(view, data, type_) } else { add_line_text(view, data, type_) };
+    let line = if opt().wrap_lines { add_wrapped_line(view, data, type_, None) } else { add_line_text(view, data, type_) };
 
     let Some(line) = line else {
         return false;

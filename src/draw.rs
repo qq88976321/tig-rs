@@ -32,6 +32,7 @@ use crate::repo::repo_sizeof_rev;
 use crate::tig::{ICONV_NONE, SIZEOF_REV, SIZEOF_STR};
 use crate::types::{Author, Date, FileSize, Filename, Graphic, GraphDisplay, ViewColumnType};
 use crate::util::{author_trim, mkauthor, mkdate, mkfilesize, mkmode, mkstatus, Global, Ident, Time};
+use crate::wrap::rewrap_view;
 use crate::view::{
     view_column_info_changed, view_column_info_update, view_column_reset, view_has_flags, BoxRef, ViewColumn, ViewColumnData, VIEW_GREP_LIKE, V,
 };
@@ -544,9 +545,22 @@ fn format_lineno(number: &mut [u8; 20], digits: usize, lineno: u32) -> usize {
     len.min(9)
 }
 
+/// The digits that fit into the line number column.
+fn lineno_digits(column: &ViewColumn) -> i32 {
+    column.width.max(column.opt.line_number.width).clamp(3, 9)
+}
+
+/// Width of the line drawn after the line number and the space behind it.
+const LINENO_SEPARATOR_WIDTH: i32 = 2;
+
+/// The columns that a displayed line number takes, including its separator.
+pub fn lineno_column_width(column: &ViewColumn) -> i32 {
+    lineno_digits(column) + LINENO_SEPARATOR_WIDTH
+}
+
 fn draw_lineno_custom(view: V, column: &ViewColumn, lineno: u32) -> bool {
     let mut number = [0u8; 20];
-    let digits3: usize = column.width.max(3).min(9) as usize;
+    let digits3: usize = lineno_digits(column) as usize;
     let max = view_max_len(view).min(digits3) as i32;
     let opts = &column.opt.line_number;
     let interval = if opts.interval > 0 { opts.interval } else { 5 };
@@ -1025,6 +1039,10 @@ pub fn redraw_view_from(view: V, lineno: i32) {
             view_column_info_update(view, i);
             i += 1;
         }
+    }
+
+    if rewrap_view(view) {
+        lineno = 0;
     }
 
     while lineno < view.height {

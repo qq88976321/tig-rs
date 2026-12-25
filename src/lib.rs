@@ -76,6 +76,7 @@ pub mod ui;
 /* viewcore */
 pub mod draw;
 pub mod view;
+pub mod wrap;
 
 /* app */
 pub mod blob;
