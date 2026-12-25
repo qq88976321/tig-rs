@@ -292,7 +292,7 @@ fn add_help_line(view: V, item: HelpItem, type_: LineType) -> Option<usize> {
 }
 
 /// `help->key`: the key string cached by [`help_keys_visitor`].
-#[inline]
+#[inline(always)]
 fn help_key(view: V, help: &Help) -> &'static [u8] {
     crate::util::detach(view.rows::<Help>().text(help.key))
 }

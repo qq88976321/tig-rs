@@ -15,7 +15,7 @@
 //!
 //! Text is bytes everywhere (see PORTING.md).  This module provides:
 //!
-//! * [`BString`] (`Vec<u8>`), [`Rev`] (inline 40 byte commit id, the `char id[SIZEOF_REV]` of C);
+//! * [`BString`] (`Vec<u8>`), [`Rev`] (41 byte commit id buffer, the `char id[SIZEOF_REV]` of C);
 //! * [`bformat!`]/[`bwrite!`]: a byte-exact `printf` engine.  **Format strings are the C format
 //!   strings, verbatim** (`%s %d %u %lu %zu %lld %c %x %o %f %%`, flags `-0+ #`, width and
 //!   precision including `*`).  Arguments are anything implementing [`BArg`];
@@ -24,7 +24,8 @@
 //! * C-locale `ctype.h` predicates on bytes;
 //! * the Unicode helpers (bodies owned by the `base` group).
 
-use crate::tig::{NULL_ID, SIZEOF_REV};
+use crate::repo::{null_id, repo_sizeof_rev};
+use crate::tig::SIZEOF_REV;
 use crate::utf8data;
 
 /// Owned byte string.  Never `String`: git output is not guaranteed to be UTF-8.
@@ -857,16 +858,24 @@ pub fn strtoul(s: &[u8]) -> (u64, usize) {
  * Rev: char id[SIZEOF_REV]
  */
 
-/// A commit id buffer: the Rust counterpart of `char id[SIZEOF_REV]` (at most 40 bytes,
-/// inline, `Copy`, all-zero = empty).  Derefs to `&[u8]`.
+/// Number of id bytes a [`Rev`] holds inline: a full SHA-1.
+const REV_INLINE: usize = 40;
+
+/// A commit id buffer: the Rust counterpart of `char id[SIZEOF_REV]` (at most
+/// `SIZEOF_REV - 1` = 64 bytes, `Copy`, all-zero = empty).  Derefs to `&[u8]`.
+///
+/// It is 41 bytes: ids of up to 40 bytes (a full SHA-1) are stored inline.  Longer ones
+/// (SHA-256) are interned in a process-wide table ([`intern_long_rev`]) and the buffer
+/// holds the address of the interned bytes, so rows and refs of SHA-1 repositories keep
+/// their size.
 #[derive(Clone, Copy)]
 pub struct Rev {
     len: u8,
-    buf: [u8; SIZEOF_REV - 1],
+    buf: [u8; REV_INLINE],
 }
 
 impl Rev {
-    pub const EMPTY: Rev = Rev { len: 0, buf: [0; SIZEOF_REV - 1] };
+    pub const EMPTY: Rev = Rev { len: 0, buf: [0; REV_INLINE] };
 
     #[inline]
     pub const fn new() -> Rev {
@@ -884,8 +893,21 @@ impl Rev {
 
     #[inline]
     pub fn set(&mut self, src: &[u8]) {
+        if src.len() <= REV_INLINE {
+            self.buf[..src.len()].copy_from_slice(src);
+            self.len = src.len() as u8;
+        } else {
+            self.set_long(src);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_long(&mut self, src: &[u8]) {
         let len = src.len().min(SIZEOF_REV - 1);
-        self.buf[..len].copy_from_slice(&src[..len]);
+        let text = intern_long_rev(&src[..len]);
+
+        self.buf[..std::mem::size_of::<usize>()].copy_from_slice(&(text as usize).to_ne_bytes());
         self.len = len as u8;
     }
 
@@ -896,9 +918,130 @@ impl Rev {
 
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len as usize]
+        if self.len as usize <= REV_INLINE {
+            &self.buf[..self.len as usize]
+        } else {
+            self.long_bytes()
+        }
+    }
+
+    /// Is the id stored out of line (longer than a SHA-1)?
+    #[inline]
+    pub fn is_long(&self) -> bool {
+        self.len as usize > REV_INLINE
+    }
+
+    /// The interned bytes of a long id: they are never freed or moved.
+    #[inline]
+    pub fn long_bytes(&self) -> &'static [u8] {
+        debug_assert!(self.is_long());
+        let mut addr = [0u8; std::mem::size_of::<usize>()];
+
+        addr.copy_from_slice(&self.buf[..std::mem::size_of::<usize>()]);
+        // SAFETY: the address was returned by intern_long_rev() for `len` bytes.
+        unsafe { std::slice::from_raw_parts(usize::from_ne_bytes(addr) as *const u8, self.len as usize) }
+    }
+
+    /// The id for the interned bytes `text` (from [`Rev::long_bytes`]).
+    #[inline]
+    pub fn from_long_bytes(text: &'static [u8]) -> Rev {
+        debug_assert!(text.len() > REV_INLINE && text.len() < SIZEOF_REV);
+        let mut rev = Rev::EMPTY;
+
+        rev.buf[..std::mem::size_of::<usize>()].copy_from_slice(&(text.as_ptr() as usize).to_ne_bytes());
+        rev.len = text.len() as u8;
+        rev
     }
 }
+
+/// The table behind long [`Rev`]s: every distinct id of 41 to 64 bytes is stored once, in
+/// leaked chunks, for the lifetime of the process.
+struct LongRevs {
+    /// Open addressing hash table of `(address, length)` (length 0 = free slot); the size
+    /// is a power of two.
+    table: Vec<(usize, usize)>,
+    count: usize,
+    /// Free space of the current chunk.
+    chunk: &'static mut [u8],
+}
+
+static LONG_REVS: std::sync::Mutex<LongRevs> = std::sync::Mutex::new(LongRevs { table: Vec::new(), count: 0, chunk: &mut [] });
+
+/// Intern `id` (`REV_INLINE < id.len() < SIZEOF_REV`) and return the address of its copy.
+#[cold]
+#[inline(never)]
+fn intern_long_rev(id: &[u8]) -> *const u8 {
+    #[inline]
+    fn hash(id: &[u8]) -> usize {
+        const K: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut hash: u64 = id.len() as u64;
+
+        for chunk in id.chunks(8) {
+            let mut word = [0u8; 8];
+
+            word[..chunk.len()].copy_from_slice(chunk);
+            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(K);
+        }
+        (hash ^ (hash >> 32)) as usize
+    }
+
+    #[inline]
+    fn entry_bytes(entry: (usize, usize)) -> &'static [u8] {
+        // SAFETY: entries are slices of leaked chunks.
+        unsafe { std::slice::from_raw_parts(entry.0 as *const u8, entry.1) }
+    }
+
+    let mut revs = LONG_REVS.lock().unwrap_or_else(|err| err.into_inner());
+    let revs = &mut *revs;
+
+    if (revs.count + 1) * 2 > revs.table.len() {
+        let size = (revs.table.len() * 2).max(64);
+        let old = std::mem::replace(&mut revs.table, vec![(0, 0); size]);
+
+        for entry in old {
+            if entry.1 != 0 {
+                let mut slot = hash(entry_bytes(entry)) & (size - 1);
+
+                while revs.table[slot].1 != 0 {
+                    slot = (slot + 1) & (size - 1);
+                }
+                revs.table[slot] = entry;
+            }
+        }
+    }
+
+    let mask = revs.table.len() - 1;
+    let mut slot = hash(id) & mask;
+
+    loop {
+        let entry = revs.table[slot];
+
+        if entry.1 == 0 {
+            break;
+        }
+        if entry_bytes(entry) == id {
+            return entry.0 as *const u8;
+        }
+        slot = (slot + 1) & mask;
+    }
+
+    if revs.chunk.len() < id.len() {
+        /* Grow with the number of ids: 1 kB for the handful of a small repository. */
+        let size = (revs.count * 32).clamp(1024, 1 << 20);
+
+        revs.chunk = Box::leak(vec![0u8; size].into_boxed_slice());
+    }
+
+    let (text, rest) = std::mem::take(&mut revs.chunk).split_at_mut(id.len());
+
+    revs.chunk = rest;
+    text.copy_from_slice(id);
+    revs.table[slot] = (text.as_ptr() as usize, id.len());
+    revs.count += 1;
+    text.as_ptr()
+}
+
+const _: () = assert!(std::mem::size_of::<Rev>() == 41 && std::mem::size_of::<usize>() <= REV_INLINE);
 
 impl Default for Rev {
     #[inline]
@@ -922,6 +1065,10 @@ impl AsRef<[u8]> for Rev {
 impl PartialEq for Rev {
     #[inline]
     fn eq(&self, other: &Rev) -> bool {
+        if self.is_long() {
+            /* Interned: equal ids have equal addresses. */
+            return self.len == other.len && self.buf[..std::mem::size_of::<usize>()] == other.buf[..std::mem::size_of::<usize>()];
+        }
         self.as_bytes() == other.as_bytes()
     }
 }
@@ -945,7 +1092,7 @@ impl std::fmt::Debug for Rev {
 
 /// Destination of the C "copy into a fixed char array" helpers: `Vec<u8>` and [`Rev`].
 pub trait StrBuf {
-    /// Replace the contents with `src` (a `Rev` keeps at most 40 bytes).
+    /// Replace the contents with `src` (a `Rev` keeps at most `SIZEOF_REV - 1` bytes).
     fn assign(&mut self, src: &[u8]);
 }
 impl StrBuf for Vec<u8> {
@@ -973,7 +1120,7 @@ pub fn string_isnumber(str: &[u8]) -> bool {
 
 pub fn iscommit(str: &[u8]) -> bool {
     let str = cstr(str);
-    str.iter().all(|&c| isxdigit(c)) && 7 <= str.len() && str.len() < SIZEOF_REV
+    str.iter().all(|&c| isxdigit(c)) && 7 <= str.len() && str.len() < repo_sizeof_rev()
 }
 
 /// `get_graph_indent(str)`: `strspn(str, "*|\\/_ ")`.
@@ -1009,19 +1156,21 @@ pub fn string_ncopy<D: StrBuf + ?Sized>(dst: &mut D, dstlen: usize, src: &[u8]) 
 }
 
 /// C `string_copy_rev(dst, src)`: copy the id at the start of `src` (up to the first blank or
-/// NUL, at most 40 bytes).  An empty `src` leaves `dst` untouched.
+/// NUL, at most the id length of the repository: 40 bytes, 64 with SHA-256).  An empty `src`
+/// leaves `dst` untouched.
 pub fn string_copy_rev<D: StrBuf + ?Sized>(dst: &mut D, src: &[u8]) {
     if src.is_empty() || src[0] == 0 {
         return;
     }
+    let sizeof_rev = repo_sizeof_rev();
     let mut srclen = 0;
-    while srclen < SIZEOF_REV {
+    while srclen < sizeof_rev {
         if srclen >= src.len() || src[srclen] == 0 || isspace(src[srclen]) {
             break;
         }
         srclen += 1;
     }
-    string_ncopy_do(dst, SIZEOF_REV, &src[..srclen]);
+    string_ncopy_do(dst, sizeof_rev, &src[..srclen]);
 }
 
 /// C `string_copy_rev_from_commit_line(dst, src)`: `src` is a "commit <id>" line.
@@ -1039,7 +1188,7 @@ pub fn string_copy_rev_from_commit_line<D: StrBuf + ?Sized>(dst: &mut D, src: &[
 /// `string_rev_is_null(rev)`: does `rev` start with the all-zero id?
 #[inline]
 pub fn string_rev_is_null(rev: &[u8]) -> bool {
-    rev.starts_with(NULL_ID.as_bytes())
+    rev.starts_with(null_id())
 }
 
 /// C `string_concat_path(dst, path1, path2)` (`dstlen` = C `sizeof(dst)`).
@@ -1627,5 +1776,34 @@ mod tests {
         string_copy_rev_from_commit_line(&mut v, b"commit -1234 5678");
         assert_eq!(v, b"1234");
         assert_eq!(string_trim(b"  a b \n"), b"a b");
+    }
+
+    #[test]
+    fn long_revs() {
+        let sha256 = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-more";
+        let rev = Rev::from_bytes(sha256);
+
+        /* Cut at SIZEOF_REV - 1, stored out of line, the same bytes for the same id. */
+        assert!(rev.is_long());
+        assert_eq!(rev.as_bytes(), &sha256[..64]);
+        assert_eq!(rev, Rev::from_bytes(&sha256[..64]));
+        assert_eq!(rev.long_bytes().as_ptr(), Rev::from_bytes(&sha256[..64]).long_bytes().as_ptr());
+        assert_eq!(Rev::from_long_bytes(rev.long_bytes()), rev);
+        assert_ne!(rev, Rev::from_bytes(&sha256[..63]));
+        assert_ne!(rev, Rev::from_bytes(&sha256[..40]));
+        assert_ne!(Rev::from_bytes(&sha256[..40]), rev);
+
+        let mut ids = Vec::new();
+        for n in 0..5000u32 {
+            ids.push(Rev::from_bytes(format!("{:064x}", n).as_bytes()));
+        }
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(id.as_bytes(), format!("{:064x}", n).as_bytes());
+        }
+
+        let mut rev = rev;
+        rev.set(b"abc");
+        assert!(!rev.is_long());
+        assert_eq!(rev.as_bytes(), b"abc");
     }
 }

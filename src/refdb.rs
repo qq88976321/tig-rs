@@ -18,7 +18,7 @@ use std::hash::Hasher;
 use crate::argv::{argv_from_string_no_quotes, Argv, ArgvEnv};
 use crate::io::{io_run_load, Io};
 use crate::map::string_map_hash_helper;
-use crate::repo::{load_repo_head, repo};
+use crate::repo::{load_repo_head, repo, repo_sizeof_rev};
 use crate::string::{
     cstr, getenv, prefixcmp, strchr, strcmp, strcmp_numeric, string_copy_rev, string_ncopy, string_ncopy_do, strncmp, BString, Rev,
 };
@@ -85,7 +85,7 @@ pub fn is_initial_commit() -> bool {
 
 /// `is_head_commit(rev)`.
 pub fn is_head_commit(rev: &[u8]) -> bool {
-    strcmp(rev, b"HEAD") == 0 || get_ref_head().is_some_and(|head| strncmp(rev, &head.id, SIZEOF_REV - 1) == 0)
+    strcmp(rev, b"HEAD") == 0 || get_ref_head().is_some_and(|head| strncmp(rev, &head.id, repo_sizeof_rev() - 1) == 0)
 }
 
 /// `ref_is_tag(ref)`.
@@ -224,7 +224,7 @@ impl IdTable {
     }
 
     /// The slot index of `id`.
-    #[inline]
+    #[inline(never)]
     fn find(&self, id: &[u8]) -> Option<usize> {
         if self.len == 0 {
             return None;
@@ -248,7 +248,7 @@ impl IdTable {
     }
 
     /// The ref list of `id` (`NULL` when there is none).
-    #[inline]
+    #[inline(always)]
     fn get(&self, id: &[u8]) -> *mut Ref {
         match self.find(id) {
             Some(index) => self.slots[index].list(),
@@ -459,11 +459,11 @@ static REFS_BY_NAME: Global<NameTable> = Global::new(NameTable::new());
 static REFS_BY_ID: Global<IdTable> = Global::new(IdTable::new());
 
 /// The map key of a C string id; `None` when no ref can have that id (ids are stored in
-/// `char id[SIZEOF_REV]`, i.e. at most 40 bytes).
+/// `char id[SIZEOF_REV]` cut to the id length of the repository).
 #[inline]
 fn id_key(id: &[u8]) -> Option<Rev> {
     let id = cstr(id);
-    if id.len() > SIZEOF_REV - 1 {
+    if id.len() > repo_sizeof_rev() - 1 {
         None
     } else {
         Some(Rev::from_bytes(id))
@@ -780,7 +780,7 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
 
         (*ref_).valid = true;
         (*ref_).type_ = type_;
-        string_ncopy_do(&mut (*ref_).id, SIZEOF_REV, id);
+        string_ncopy_do(&mut (*ref_).id, repo_sizeof_rev(), id);
 
         if type_ == ReferenceType::HEAD {
             let refs_head = *REFS_HEAD.get();

@@ -23,10 +23,10 @@ use crate::line::LINE_DEFAULT;
 use crate::main_view::open_main_view;
 use crate::options::{diff_context_arg, diff_prefix_arg, ignore_space_arg, opt, opt_cmdline_args, word_diff_arg};
 use crate::parse::{get_path, parse_blame_header, parse_blame_info, BlameCommit, BlameHeader};
-use crate::repo::repo;
+use crate::repo::{null_id, repo, repo_sizeof_rev};
 use crate::request::*;
 use crate::string::{atoi, cstr, prefixcmp, strchr, strcmp, string_concat_path, string_copy_rev, string_ncopy, string_rev_is_null, BString, Rev};
-use crate::tig::{usage, NULL_ID, SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
+use crate::tig::{usage, SIZEOF_REF, SIZEOF_STR};
 use crate::types::{ViewColumnType, COMMIT_ORDER_REVERSE, FILENAME_AUTO, FILENAME_NO};
 use crate::util::{detach, Global, StatusCode, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::view::*;
@@ -296,9 +296,9 @@ fn blame_open(view: V, flags: OpenFlags) -> StatusCode {
 }
 
 fn get_blame_commit(_view: V, id: &[u8]) -> Option<usize> {
-    /* C: strncmp(blame->commit->id, id, SIZEOF_REV - 1) against the commit of every line. */
+    /* C: strncmp(blame->commit->id, id, REPO_INFO_SIZEOF_REV - 1) against the commit of every line. */
     let id = cstr(id);
-    let id = &id[..id.len().min(SIZEOF_REV - 1)];
+    let id = &id[..id.len().min(repo_sizeof_rev() - 1)];
 
     Some(BLAME_COMMITS.get().get(id) as usize)
 }
@@ -566,7 +566,7 @@ fn blame_request(view: V, request: Request, line: usize) -> Request {
                     open_argv(Some(view), diff, &diff_no_parent_argv, None, flags);
                 }
                 if diff.pipe {
-                    string_copy_rev(&mut diff.ref_, NULL_ID.as_bytes());
+                    string_copy_rev(&mut diff.ref_, null_id());
                 }
             } else {
                 string_ncopy(&mut env.file, SIZEOF_STR, filename);

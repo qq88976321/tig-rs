@@ -1,0 +1,269 @@
+#!/bin/sh
+#
+# A repository created with `git init --object-format=sha256`: full ids in the main, diff,
+# tree, blame, refs, status and stage views.
+
+. libtest.sh
+. libgit.sh
+
+test_require sha256
+
+export LINES=18
+export COLUMNS=120
+
+tigrc <<EOF
+set vertical-split = no
+set id-width = 64
+set main-view-id = yes
+set main-view-date = no
+set refs-view-id = yes
+set tree-view-id = yes
+EOF
+
+steps '
+	:save-display main.screen
+	:exec !assert-var "%(repo:object-format)" == sha256
+	:exec !assert-var "%(repo:head-id)" == 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2
+	:2
+	:exec !assert-var "%(commit)" == 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2
+	:enter
+	:save-display diff.screen
+	:view-close
+
+	:view-tree
+	:save-display tree.screen
+	:3
+	:view-blame
+	:save-display blame.screen
+	:view-close
+	:view-close
+
+	:view-refs
+	:save-display refs.screen
+	:view-close
+
+	:view-status
+	:save-display status.screen
+	:6
+	:enter
+	:save-display stage.screen
+	:status-update
+	:view-close
+	:save-display status-staged.screen
+	:3
+	:enter
+	:save-display stage-staged.screen
+	:view-close
+	:view-close
+	:1
+	:refresh
+	:save-display main-staged.screen
+'
+
+in_work_dir git init -q --object-format=sha256 .
+in_work_dir create_dirty_workdir
+in_work_dir git tag v1.0
+
+test_tig
+
+assert_equals 'main.screen' <<EOF
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Unstaged changes
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        I [master] <v1.0> Initial commit
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[main] Unstaged changes                                                                                             100%
+EOF
+
+assert_equals 'diff.screen' <<EOF
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Unstaged changes
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        I [master] <v1.0> Initial commit
+ 
+ 
+ 
+[main] 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 - commit 1 of 1                             100%
+commit 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2
+Refs: [master], <v1.0>
+Author:     A. U. Thor <a.u.thor@example.com>
+AuthorDate: Fri Feb 13 23:31:30 2009 +0000
+Commit:     Committer <c.ommitter@example.net>
+CommitDate: Fri Feb 13 23:31:30 2009 +0000
+ 
+    Initial commit
+---
+ .gitignore |  1 +
+[diff] 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 - line 1 of 114                               8%
+EOF
+
+assert_equals 'tree.screen' <<EOF
+Directory path /
+drwxr-xr-x A. U. Thor    2009-02-13 23:31 +0000 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 e
+-rw-r--r-- A. U. Thor  4 2009-02-13 23:31 +0000 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 .giti~
+-rw-r--r-- A. U. Thor 23 2009-02-13 23:31 +0000 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 .j
+-rw-r--r-- A. U. Thor 22 2009-02-13 23:31 +0000 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 a
+-rw-r--r-- A. U. Thor 24 2009-02-13 23:31 +0000 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 b.c
+-rw-r--r-- A. U. Thor 24 2009-02-13 23:31 +0000 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 g h
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[tree] 7ba2544d17896bcf46205389b9549f51138b696fa8a38f291109be6e7287926e - file 1 of 6                               100%
+EOF
+
+assert_equals 'blame.screen' <<EOF
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor 2009-02-13 23:31 +0000   1x *.o
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[blame] 70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2:.gitignore - line 1 of 1                   100%
+EOF
+
+assert_equals 'refs.screen' <<EOF
+                                                                                                   All references
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 2009-02-13 23:31 +0000 A. U. Thor master         Initia
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 2009-02-13 23:31 +0000 A. U. Thor v1.0           Initia
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[refs] All references                                                                                               100%
+EOF
+
+assert_equals 'status.screen' <<EOF
+On branch master
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+M .j
+M a
+M b.c
+M e/f
+M g h
+Untracked files:
+  (no files)
+ 
+ 
+ 
+ 
+ 
+[status] Nothing to update                                                                                          100%
+EOF
+
+assert_equals 'stage.screen' <<EOF
+Changes to be committed:
+  (no files)
+Changes not staged for commit:
+M .j
+M a
+[status] Press u to stage 'a' for commit                                                                             54%
+ a | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+ 
+diff --git a/a b/a
+index 73c302c..306beaa 100644
+--- a/a
++++ b/a
+@@ -1,4 +1,4 @@
+-a
++a CHANGED
+[stage] Press '<Enter>' to jump to file diff - line 1 of 23                                                          43%
+EOF
+
+assert_equals 'status-staged.screen' <<EOF
+Changes to be committed:
+M a
+Changes not staged for commit:
+M .j
+M b.c
+M e/f
+M g h
+Untracked files:
+  (no files)
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[status] Press u to stage 'b.c' for commit                                                                          100%
+EOF
+
+assert_equals 'stage-staged.screen' <<EOF
+Changes to be committed:
+M a
+Changes not staged for commit:
+M .j
+M b.c
+[status] Press u to unstage 'a' for commit                                                                           60%
+ a | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+ 
+diff --git a/a b/a
+index 73c302c..306beaa 100644
+--- a/a
++++ b/a
+@@ -1,4 +1,4 @@
+-a
++a CHANGED
+[stage] Press '<Enter>' to jump to file diff - line 1 of 23                                                          43%
+EOF
+
+assert_equals 'main-staged.screen' <<EOF
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Unstaged changes
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Staged changes
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        I [master] <v1.0> Initial commit
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[main] Unstaged changes                                                                                             100%
+EOF
+
+assert_vars 3

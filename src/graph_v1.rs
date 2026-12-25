@@ -29,7 +29,7 @@
 use crate::curses::{chtype, ACS_BTEE, ACS_HLINE, ACS_LRCORNER, ACS_RTEE, ACS_URCORNER, ACS_VLINE};
 use crate::graph::{GraphCanvas, GraphCore, GraphId, GraphSymbol, GRAPH_COLORS};
 use crate::string::{cstr, isspace, memchr};
-use crate::tig::SIZEOF_REV;
+use crate::repo::repo_sizeof_rev;
 
 /* `struct graph_symbol` of graph-v1.c as bits of a [`Symbol`].  The colour and the
  * commit/boundary/initial/merge flags are where `GraphSymbol` has them. */
@@ -136,10 +136,11 @@ pub fn init_graph_v1() -> GraphV1 {
 }
 
 /// The id `string_copy_rev()` would store for `src`: up to the first blank or NUL, at most
-/// `SIZEOF_REV - 1` bytes; empty -> `GraphId::NONE`.
+/// `REPO_INFO_SIZEOF_REV - 1` bytes; empty -> `GraphId::NONE`.
 #[inline]
 fn intern_rev(core: &mut GraphCore, src: &[u8]) -> GraphId {
-    let length = src.iter().take(SIZEOF_REV - 1).position(|&c| c == 0 || isspace(c)).unwrap_or(src.len().min(SIZEOF_REV - 1));
+    let max = repo_sizeof_rev() - 1;
+    let length = src.iter().take(max).position(|&c| c == 0 || isspace(c)).unwrap_or(src.len().min(max));
 
     if length == 0 {
         GraphId::NONE

@@ -45,7 +45,7 @@ use crate::keys::{
 };
 use crate::line::{add_line_rule, foreach_line_rule, LineInfo, LineRule, LineType};
 use crate::refdb::{format_ref_formats, parse_ref_formats, RefFormats};
-use crate::repo::repo;
+use crate::repo::{repo, repo_sizeof_rev, RepoObjectFormat};
 use crate::request::{get_request, Request, RequestInfo, REQ_UNKNOWN};
 use crate::string::{
     atoi, cstr, getenv, isdigit, memchr, prefixcmp, strcasecmp, strchr, strcmp, string_isnumber, string_ncopy,
@@ -1450,7 +1450,15 @@ pub fn parse_option(option: &mut OptionInfo, prefix: &[u8], arg: &[u8]) -> Statu
             if strcmp(&name, b"line-number-interval") == 0 || strcmp(&name, b"tab-size") == 0 {
                 parse_int(value, arg, 1, 1024)
             } else if strcmp(&name, b"id-width") == 0 {
-                parse_int(value, arg, 0, SIZEOF_REV as i32 - 1)
+                let code = parse_int(value, arg, 0, SIZEOF_REV as i32 - 1);
+
+                /* Limit id-width to the length of the hash used for the repository.  The
+                 * hash is only known for sure once the Git config has been read, i.e. not
+                 * yet while tigrc is loaded: load_git_config() applies the limit then. */
+                if code == SUCCESS && *GIT_CONFIG_LOADED.get() && *value > repo_sizeof_rev() as i32 - 1 {
+                    *value = repo_sizeof_rev() as i32 - 1;
+                }
+                code
             } else {
                 parse_int(value, arg, 0, 1024)
             }
@@ -2510,7 +2518,14 @@ fn read_repo_config_option(name: &[u8], value: &[u8]) -> StatusCode {
     } else if strcmp(name, b"core.worktree") == 0 {
         string_ncopy(&mut repo().worktree, SIZEOF_STR, value);
     } else if strcmp(name, b"core.abbrev") == 0 {
-        parse_int(&mut opt().id_width, value, 0, SIZEOF_REV as i32 - 1);
+        /* We cannot use REPO_INFO_SIZEOF_REV until we parse extensions.objectformat. */
+        if strcmp(value, b"no") == 0 {
+            opt().id_width = SIZEOF_REV as i32 - 1;
+        } else if strcmp(value, b"auto") != 0 {
+            parse_int(&mut opt().id_width, value, 0, SIZEOF_REV as i32 - 1);
+        }
+    } else if strcmp(name, b"extensions.objectformat") == 0 {
+        repo().object_format = if strcmp(value, b"sha256") == 0 { RepoObjectFormat::Sha256 } else { RepoObjectFormat::Sha1 };
     } else if strcmp(name, b"diff.noprefix") == 0 {
         if !option_seen(opt_addr!(diff_noprefix)) {
             parse_bool(&mut opt().diff_noprefix, value);
@@ -2548,6 +2563,9 @@ fn read_repo_config_option(name: &[u8], value: &[u8]) -> StatusCode {
     SUCCESS
 }
 
+/// Has [`load_git_config`] run, i.e. is `repo().object_format` final?
+static GIT_CONFIG_LOADED: Global<bool> = Global::new(false);
+
 #[inline(never)]
 pub fn load_git_config() -> StatusCode {
     let mut io = Io::new();
@@ -2555,6 +2573,12 @@ pub fn load_git_config() -> StatusCode {
     let git_worktree = getenv("GIT_WORK_TREE");
 
     let code = io_run_load(&mut io, &config_list_argv, b"=", &mut |name, value| read_repo_config_option(name, value));
+
+    /* Limit id-width to the length of the hash used for the repository. */
+    *GIT_CONFIG_LOADED.get() = true;
+    if opt().id_width > repo_sizeof_rev() as i32 - 1 {
+        opt().id_width = repo_sizeof_rev() as i32 - 1;
+    }
 
     if let Some(git_worktree) = git_worktree {
         if !git_worktree.is_empty() {

@@ -28,6 +28,7 @@ use crate::refdb::{get_ref_format, Ref};
 use crate::string::{
     cstr, format_buffer, get_graph_indent, string_expand, string_trim_end_vec, utf8_length, utf8_width, utf8_width_max, utf8_width_of, BString,
 };
+use crate::repo::repo_sizeof_rev;
 use crate::tig::{ICONV_NONE, SIZEOF_REV, SIZEOF_STR};
 use crate::types::{Author, Date, FileSize, Filename, Graphic, GraphDisplay, ViewColumnType};
 use crate::util::{author_trim, mkauthor, mkdate, mkfilesize, mkmode, mkstatus, Global, Ident, Time};
@@ -449,13 +450,14 @@ fn draw_id(view: V, column: &ViewColumn, id: Option<&[u8]>) -> bool {
     }
 
     if let (true, Some(id)) = (column.opt.id.color, id) {
-        /* C hashes the SIZEOF_REV - 1 bytes of the `char id[SIZEOF_REV]` array. */
+        /* C hashes the REPO_INFO_SIZEOF_REV - 1 bytes of the `char id[SIZEOF_REV]` array. */
         let mut key = [0u8; SIZEOF_REV - 1];
+        let key = &mut key[..repo_sizeof_rev() - 1];
         let id = cstr(id);
         let len = id.len().min(key.len());
 
         key[..len].copy_from_slice(&id[..len]);
-        let color = iterative_hash(&key, 0);
+        let color = iterative_hash(key, 0);
 
         type_ = PALETTE_COLORS[color as usize % PALETTE_COLORS.len()];
     }

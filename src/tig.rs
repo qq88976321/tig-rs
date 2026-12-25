@@ -58,8 +58,8 @@ pub const SYSCONFDIR: &str = env!("TIG_SYSCONFDIR");
 
 pub const SIZEOF_STR: usize = 1024; /* Default string size. */
 pub const SIZEOF_MED_STR: usize = 8192; /* Medium string size. */
-pub const SIZEOF_REF: usize = 256; /* Size of symbolic or SHA1 ID. */
-pub const SIZEOF_REV: usize = 41; /* Holds a SHA-1 and an ending NUL. */
+pub const SIZEOF_REF: usize = 256; /* Size of symbolic or hash ID. */
+pub const SIZEOF_REV: usize = 65; /* Holds a SHA-1 or SHA-256 and an ending NUL. */
 
 /// `BUFSIZ` of glibc (used as buffer size / chunk size in a few places).
 pub const BUFSIZ: usize = 8192;
@@ -74,8 +74,6 @@ pub const ICONV_TRANSLIT: &str = "//TRANSLIT";
 pub const MIN_VIEW_HEIGHT: i32 = 4;
 pub const MIN_VIEW_WIDTH: i32 = 4;
 pub const VSPLIT_SCALE: f64 = 0.5;
-
-pub const NULL_ID: &str = "0000000000000000000000000000000000000000";
 
 /* Some ASCII-shorthands fitted into the ncurses namespace. */
 

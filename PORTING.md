@@ -25,7 +25,7 @@ The rules the port follows, and an overview of its internal API.
   uninitialised-but-zero statics) reproduce the observable result.
 * Fixed-size C buffers: Rust uses growable buffers, but keep the *observable* truncation where
   the C limit is reachable by a user (e.g. `SIZEOF_STR` = 1024 for prompt input and formatted
-  messages, `SIZEOF_REF` = 256 for `view->ref`/`vid`, `SIZEOF_REV` = 41 for ids). The
+  messages, `SIZEOF_REF` = 256 for `view->ref`/`vid`, `SIZEOF_REV` = 65 for ids). The
   constants are in `src/tig.rs`.
 * Default build configuration only: ncursesw, POSIX `regex.h` from libc, no readline, no PCRE,
   mouse support on (`NCURSES_MOUSE_VERSION`), `NDEBUG`. Code under `#ifdef HAVE_READLINE` /
@@ -181,8 +181,11 @@ on purpose, these references contain the tig-rs values.
   `io_open!(io, ..)`, `io_printf!(io, ..)`, `io_fprintf!(file, ..)`, `io_trace!()`,
   `draw_formatted!(view, type, ..)`, `add_line_format!(view, type, ..)`,
   `append_line_format!(view, line, ..)`. No ncurses `wprintw`: format, then `waddstr`.
-* `Rev`: inline 40-byte commit id (`Copy`, derefs to `&[u8]`, no heap) for `char id[SIZEOF_REV]`
-  fields; `string_copy_rev(&mut rev_or_vec, src)`, `Rev::from_bytes`, `rev.is_empty()`.
+* `Rev`: 41-byte commit id buffer (`Copy`, derefs to `&[u8]`) for `char id[SIZEOF_REV]`
+  fields: up to 40 bytes (SHA-1) inline, no heap; longer ids (SHA-256, at most
+  `SIZEOF_REV - 1` = 64 bytes) are interned once per process and the `Rev` holds the
+  address.  The id length of the repository is `repo_sizeof_rev() - 1` (C
+  `REPO_INFO_SIZEOF_REV`), the null id `null_id()`; `string_copy_rev(&mut rev_or_vec, src)`, `Rev::from_bytes`, `rev.is_empty()`.
 * C-string semantics helpers: `cstr(bytes)` cuts at the first NUL (**use it wherever C called
   `strlen`/treated io data as a C string — lines from `io_get` may contain NULs**);
   `strcmp`/`strncmp`/`strcasecmp`/`strncasecmp`/`prefixcmp`/`suffixcmp` return C-style ints and

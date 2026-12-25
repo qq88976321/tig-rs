@@ -23,11 +23,11 @@ use crate::main_view::{main_status_exists, main_view};
 use crate::options::{opt, ViewColumnOptions};
 use crate::prompt::prompt_yesno;
 use crate::refdb::{get_canonical_ref, is_initial_commit};
-use crate::repo::{load_repo_head, repo, update_index};
+use crate::repo::{load_repo_head, null_id, repo, repo_sizeof_rev, update_index};
 use crate::request::*;
 use crate::stage::open_stage_view;
 use crate::string::{cstr, isspace, strcmp, string_copy_rev, string_ncopy, suffixcmp, to_cstring, BString, Rev};
-use crate::tig::{NULL_ID, SIZEOF_REF, SIZEOF_STR};
+use crate::tig::{SIZEOF_REF, SIZEOF_STR};
 use crate::types::{ViewColumnType, VIEW_COLUMN_SECTION};
 use crate::util::{detach, Global, StatusCode, SUCCESS};
 use crate::view::*;
@@ -201,23 +201,23 @@ fn status_get_diff_row(file: &mut StatusRow, buf: &[u8]) -> bool {
     const OLD_MODE: usize = 1;
     const NEW_MODE: usize = 8;
     const OLD_REV: usize = 15;
-    const NEW_REV: usize = 56;
-    const STATUS: usize = 97;
+    let new_rev: usize = 15 + repo_sizeof_rev();
+    let status: usize = 15 + 2 * repo_sizeof_rev();
 
-    if buf.len() < 98
+    if buf.len() < status + 1
         || buf[OLD_MODE - 1] != b':'
         || buf[NEW_MODE - 1] != b' '
         || buf[OLD_REV - 1] != b' '
-        || buf[NEW_REV - 1] != b' '
-        || buf[STATUS - 1] != b' '
+        || buf[new_rev - 1] != b' '
+        || buf[status - 1] != b' '
     {
         return false;
     }
 
-    file.status = buf[STATUS];
+    file.status = buf[status];
 
     string_copy_rev(&mut file.old_rev, &buf[OLD_REV..]);
-    string_copy_rev(&mut file.new_rev, &buf[NEW_REV..]);
+    string_copy_rev(&mut file.new_rev, &buf[new_rev..]);
 
     file.old_mode = strtoul_octal(&buf[OLD_MODE..]) as libc::mode_t;
     file.new_mode = strtoul_octal(&buf[NEW_MODE..]) as libc::mode_t;
@@ -282,7 +282,7 @@ fn status_run(mut view: V, argv: &[&[u8]], status: u8, type_: LineType) -> bool 
         let buf = if status != 0 {
             file.status = status;
             if status == b'A' {
-                file.old_rev = Rev::from_bytes(NULL_ID.as_bytes());
+                file.old_rev = Rev::from_bytes(null_id());
             }
             buf
         } else {
@@ -763,7 +763,7 @@ fn status_update_write(out: &mut BString, status: &StatusRef, type_: LineType) -
             if status.status == b'R' || status.status == b'C' {
                 let start = out.len();
 
-                bwrite!(*out, "0 %s\t%s%c", NULL_ID, status.new_name, 0);
+                bwrite!(*out, "0 %s\t%s%c", null_id(), status.new_name, 0);
                 if !status_update_printf(out, start) {
                     return false;
                 }

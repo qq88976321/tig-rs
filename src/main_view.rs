@@ -27,7 +27,7 @@ use crate::line::{
 use crate::options::{commit_order_arg_with_graph, log_custom_pretty_arg, opt, opt_log_follow, show_notes_arg};
 use crate::parse::{ident_deref, ident_ref, parse_author_line, IdentRef};
 use crate::refdb::{get_ref_list, is_head_commit, load_refs, ref_update_env, Ref};
-use crate::repo::{index_diff, repo, IndexDiff};
+use crate::repo::{index_diff, null_id, repo, repo_sizeof_rev, IndexDiff};
 use crate::request::{
     Request, REQ_BACK, REQ_ENTER, REQ_MOVE_NEXT_MERGE, REQ_MOVE_PREV_MERGE, REQ_NONE, REQ_PARENT, REQ_REFRESH, REQ_VIEW_BLAME, REQ_VIEW_DIFF,
     REQ_VIEW_STAGE,
@@ -36,7 +36,7 @@ use crate::search::find_merge;
 use crate::stage::open_stage_view;
 use crate::status::{open_status_view, status_stage_info};
 use crate::string::{cstr, isalnum, iscntrl, isspace, memchr, strcmp, string_copy_rev, string_expand, string_ncopy, string_rev_is_null, strncmp, BString, Rev};
-use crate::tig::{NULL_ID, SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
+use crate::tig::{SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::types::{CommitOrder, GraphDisplay, ViewColumnType};
 use crate::util::{detach, time_now, unknown_ident, Global, Ident, StatusCode, Time, Timezone, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::view::*;
@@ -69,7 +69,8 @@ pub struct Commit {
 /// A commit id in 21 bytes: the full 40 digit lower case hex id (what git prints) as 20
 /// binary bytes, anything else -- abbreviated or otherwise unusual ids of data that does not
 /// come straight from `git log` -- verbatim, inline up to 20 bytes or in the row text arena.
-/// Every id reads back exactly as it was stored.
+/// An id longer than 40 bytes (SHA-256) is already interned by its [`Rev`]: the address of
+/// the interned bytes is kept.  Every id reads back exactly as it was stored.
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct PackedRev {
@@ -82,6 +83,11 @@ struct PackedRev {
 const PACKED_REV_HEX: u8 = 21;
 /// Verbatim in the text arena: offset (`u32`, native endian) in `bytes[..4]`, length in `bytes[4]`.
 const PACKED_REV_TEXT: u8 = 22;
+/// A long [`Rev`]: address of the interned bytes (native endian) in `bytes[..8]`, length in `bytes[8]`.
+const PACKED_REV_LONG: u8 = 23;
+/// Length of a full SHA-1 id.
+const SHA1_HEX: usize = 40;
+const _: () = assert!(std::mem::size_of::<usize>() <= 8);
 
 #[inline]
 fn hex_value(c: u8) -> u8 {
@@ -93,10 +99,11 @@ fn hex_value(c: u8) -> u8 {
 }
 
 impl PackedRev {
-    fn pack(id: &[u8], store: &mut RowStore<CommitRow>) -> PackedRev {
+    fn pack(rev: &Rev, store: &mut RowStore<CommitRow>) -> PackedRev {
         let mut packed = PackedRev { kind: 0, bytes: [0; 20] };
+        let id = rev.as_bytes();
 
-        if id.len() == SIZEOF_REV - 1 {
+        if id.len() == SHA1_HEX {
             let mut bad = 0u8;
 
             for (byte, pair) in packed.bytes.iter_mut().zip(id.chunks_exact(2)) {
@@ -115,6 +122,12 @@ impl PackedRev {
         if id.len() <= 20 {
             packed.kind = id.len() as u8;
             packed.bytes[..id.len()].copy_from_slice(id);
+        } else if rev.is_long() {
+            let text = rev.long_bytes();
+
+            packed.kind = PACKED_REV_LONG;
+            packed.bytes[..std::mem::size_of::<usize>()].copy_from_slice(&(text.as_ptr() as usize).to_ne_bytes());
+            packed.bytes[8] = text.len() as u8;
         } else {
             let text = store.add_text(id);
 
@@ -130,7 +143,7 @@ impl PackedRev {
 
         match self.kind {
             PACKED_REV_HEX => {
-                let mut id = [0u8; SIZEOF_REV - 1];
+                let mut id = [0u8; SHA1_HEX];
 
                 for (pair, byte) in id.chunks_exact_mut(2).zip(self.bytes.iter()) {
                     pair[0] = HEX[(byte >> 4) as usize];
@@ -142,6 +155,14 @@ impl PackedRev {
                 let offset = u32::from_ne_bytes([self.bytes[0], self.bytes[1], self.bytes[2], self.bytes[3]]);
 
                 Rev::from_bytes(store.text(TextRef { offset, len: self.bytes[4] as u32 }))
+            }
+            PACKED_REV_LONG => {
+                let mut addr = [0u8; std::mem::size_of::<usize>()];
+
+                addr.copy_from_slice(&self.bytes[..std::mem::size_of::<usize>()]);
+                // SAFETY: address and length of the interned bytes of a long `Rev`, which
+                // are never freed.
+                Rev::from_long_bytes(unsafe { std::slice::from_raw_parts(usize::from_ne_bytes(addr) as *const u8, self.bytes[8] as usize) })
             }
             len => Rev::from_bytes(&self.bytes[..(len as usize).min(20)]),
         }
@@ -274,7 +295,7 @@ fn main_register_commit(view: V, commit: &mut Commit, ids: &[u8], is_boundary: b
          * to the first commit of the filtered log instead, so they
          * stay at the top of the view. The changes commits have a
          * null id and must not trigger this themselves. */
-        let anchor = is_head_commit(&commit.id) || (!opt().file_args.is_null() && opt().file_filter && strcmp(&commit.id, NULL_ID.as_bytes()) != 0);
+        let anchor = is_head_commit(&commit.id) || (!opt().file_args.is_null() && opt().file_filter && strcmp(&commit.id, null_id()) != 0);
 
         if anchor {
             main_add_changes(view, ids);
@@ -322,7 +343,7 @@ fn main_add_commit(view: V, type_: LineType, template: &mut Commit, title: &[u8]
     view.private::<MainState>().adding = None;
 
     let env = view.env();
-    if !env.goto_id.is_empty() && strncmp(&env.goto_id, &commit.id, SIZEOF_REV - 1) == 0 {
+    if !env.goto_id.is_empty() && strncmp(&env.goto_id, &commit.id, repo_sizeof_rev() - 1) == 0 {
         select_view_line(view, view.line[line].lineno() as usize + 1);
         view.env().goto_id.clear();
     } else if opt().start_on_head && is_head_commit(&commit.id) {
@@ -342,9 +363,10 @@ fn main_flush_commit(view: V, commit: &mut Commit) {
 
 /// C `main_add_changes_commit(view, type, parent, title)`; `parent` `None` is C `NULL`.
 fn main_add_changes_commit(view: V, type_: LineType, parent: Option<&[u8]>, title: &str) -> bool {
-    /* char ids[SIZEOF_STR] = NULL_ID " "; */
+    /* char ids[SIZEOF_STR]; */
     let mut ids = [0u8; 2 * SIZEOF_REV];
-    let mut ids_len = SIZEOF_REV;
+    let sizeof_rev = repo_sizeof_rev();
+    let mut ids_len = sizeof_rev;
     let mut commit = Commit::default();
     let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
     let mut tz = Timezone::default();
@@ -354,15 +376,16 @@ fn main_add_changes_commit(view: V, type_: LineType, parent: Option<&[u8]>, titl
     };
     let parent = cstr(parent);
 
-    ids[..SIZEOF_REV - 1].copy_from_slice(NULL_ID.as_bytes());
-    ids[SIZEOF_REV - 1] = b' ';
+    ids[..sizeof_rev - 1].copy_from_slice(null_id());
     if !parent.is_empty() {
-        let mut rev = Rev::new();
-        string_copy_rev(&mut rev, parent);
-        ids[SIZEOF_REV..SIZEOF_REV + rev.len()].copy_from_slice(&rev);
-        ids_len += rev.len();
+        /* string_copy_rev(ids + REPO_INFO_SIZEOF_REV, parent) */
+        let length = parent.iter().take(sizeof_rev - 1).position(|&c| isspace(c)).unwrap_or(parent.len().min(sizeof_rev - 1));
+
+        ids[sizeof_rev - 1] = b' ';
+        ids[sizeof_rev..sizeof_rev + length].copy_from_slice(&parent[..length]);
+        ids_len += length;
     } else {
-        ids_len = SIZEOF_REV - 1;
+        ids_len = sizeof_rev - 1;
     }
     let ids = &ids[..ids_len];
 
@@ -427,11 +450,12 @@ fn main_check_index(mut view: V) -> bool {
 }
 
 /// C `main_add_changes(view, state, parent)`.
+#[inline(always)]
 fn main_add_changes(view: V, parent: &[u8]) -> bool {
     let state = view.private::<MainState>();
     let mut staged_parent = Some(parent);
-    let mut unstaged_parent = Some(NULL_ID.as_bytes());
-    let mut untracked_parent = Some(NULL_ID.as_bytes());
+    let mut unstaged_parent = Some(null_id());
+    let mut untracked_parent = Some(null_id());
 
     if !state.add_changes_staged {
         staged_parent = None;
@@ -1040,7 +1064,9 @@ mod tests {
     #[test]
     fn packed_rev_round_trip() {
         let mut store = RowStore::<CommitRow>::new();
-        let ids: [&[u8]; 9] = [
+        let ids: [&[u8]; 11] = [
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            b"0123456789abcdef0123456789abcdef0123456789abcdef0",
             b"",
             b"a",
             b"0123456789abcdef0123456789abcdef01234567",
@@ -1053,7 +1079,7 @@ mod tests {
         ];
 
         for id in ids {
-            let packed = PackedRev::pack(id, &mut store);
+            let packed = PackedRev::pack(&Rev::from_bytes(id), &mut store);
 
             assert_eq!(packed.unpack(&store).as_bytes(), id);
         }

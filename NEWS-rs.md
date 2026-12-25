@@ -27,6 +27,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #445: `tig` no longer exits with "No revisions match the given arguments." in a repository without commits; it opens an empty main view with the message "No commits yet" (exit code 0), from which e.g. the status view can be used.
 - #1174: `tig <id>` with an ambiguous abbreviated object ID now dies with "No revisions match the given arguments: short object ID <id> is ambiguous." instead of only the generic message.
 - #926: a trailing `# comment` on a tigrc `bind` line for a user-defined command (`!...`, `:...`) is kept as its help text: the help view shows it in an aligned column after the command and help search matches it (upstream issue #809).
+- #1302: SHA-256 repositories (`git init --object-format=sha256`) are supported: the id length follows `extensions.objectformat` (64 hex digits instead of 40) in all views; new `%(repo:object-format)` variable (`sha1` or `sha256`); `id-width` and `core.abbrev` accept up to 64 and are limited to the id length of the repository; `core.abbrev=no` (full ids) and `core.abbrev=auto` are understood.
 
 ## 0.1.0
 

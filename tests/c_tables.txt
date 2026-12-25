@@ -249,7 +249,7 @@ view 12 pager type=line id= flags=112 private=1 read=1 done=0 gcd=1 bits=4224
 view 13 help type=line id= flags=16448 private=1 read=0 done=0 gcd=0 bits=0
 flags 524288 262144 123 3 63 256
 argv_env commit=HEAD head=HEAD
-sizes 1024 256 41 32
+sizes 1024 256 65 32
 toggle .|line numbers|line-number
 toggle D|dates|date
 toggle A|author|author

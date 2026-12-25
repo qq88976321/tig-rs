@@ -16,7 +16,7 @@
 use crate::argv::{argv_append_array, Argv};
 use crate::io::{io_done, io_error, io_get, io_run, io_run_bg, io_run_load, Io, IO_RD};
 use crate::refdb::add_ref;
-use crate::string::{cstr, iscommit, prefixcmp, string_ncopy, BString, Rev};
+use crate::string::{cstr, prefixcmp, string_ncopy, BString, Rev};
 use crate::tig::{SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::util::{Global, StatusCode, SUCCESS};
 
@@ -28,10 +28,35 @@ const REPO_INFO_SYMBOLIC_HEAD: &str = "--symbolic-full-name";
 const REPO_INFO_RESOLVED_HEAD: &str = "HEAD";
 const REPO_INFO_REMOTE: &str = "--abbrev-ref";
 
+/// `repo_object_format`: the hash algorithm of the repository; the value is the length of
+/// an id.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum RepoObjectFormat {
+    #[default]
+    Sha1 = 40,
+    Sha256 = 64,
+}
+
+/// `REPO_INFO_SIZEOF_REV`: holds a hash ID of the repository and an ending NUL.
+#[inline]
+pub fn repo_sizeof_rev() -> usize {
+    repo().object_format as usize + 1
+}
+
+/// `NULL_ID`: the all-zero id of the repository's hash algorithm.
+#[inline]
+pub fn null_id() -> &'static [u8] {
+    const ZEROS: &[u8; 64] = b"0000000000000000000000000000000000000000000000000000000000000000";
+
+    &ZEROS[..repo().object_format as usize]
+}
+
 /// `struct repo_info` (`REPO_INFO`).  `repo_ref` = `char[SIZEOF_REF]`, `repo_str` =
 /// `char[SIZEOF_STR]` (keep the C size limits when storing), `repo_rev` = [`Rev`].
 #[derive(Clone, Debug, Default)]
 pub struct RepoInfo {
+    pub object_format: RepoObjectFormat,
     pub head: BString,
     pub head_id: Rev,
     pub remote: BString,
@@ -47,6 +72,8 @@ pub struct RepoInfo {
 impl RepoInfo {
     pub const fn new() -> RepoInfo {
         RepoInfo {
+            /* defaults to SHA-1 as older Git versions don't have extensions.objectFormat */
+            object_format: RepoObjectFormat::Sha1,
             head: Vec::new(),
             head_id: Rev::new(),
             remote: Vec::new(),
@@ -62,8 +89,8 @@ impl RepoInfo {
 }
 
 /// `REPO_INFO` field names in declaration order (the `%(repo:<name>)` variables).
-pub const REPO_INFO: [&str; 10] =
-    ["head", "head_id", "remote", "upstream", "cdup", "prefix", "git_dir", "worktree", "exec_dir", "is_inside_work_tree"];
+pub const REPO_INFO: [&str; 11] =
+    ["object_format", "head", "head_id", "remote", "upstream", "cdup", "prefix", "git_dir", "worktree", "exec_dir", "is_inside_work_tree"];
 
 static REPO: Global<RepoInfo> = Global::new(RepoInfo::new());
 
@@ -77,6 +104,19 @@ pub fn repo() -> &'static mut RepoInfo {
 /// (C: a pointer walking the NULL-terminated argv).
 struct RepoInfoState<'a> {
     argv: &'a [&'a [u8]],
+}
+
+/// Is `name` a full commit id (C: `namelen == REPO_INFO_SIZEOF_REV - 1 && iscommit(name)`)?
+/// The repository info is read before the object format is known, so the id may be of
+/// either format.
+fn is_full_commit_id(name: &[u8]) -> Option<RepoObjectFormat> {
+    let format = match name.len() {
+        40 => RepoObjectFormat::Sha1,
+        64 => RepoObjectFormat::Sha256,
+        _ => return None,
+    };
+
+    name.iter().all(|c| c.is_ascii_hexdigit()).then_some(format)
 }
 
 /// C `read_repo_info(name, namelen, value, valuelen, data)`.
@@ -111,13 +151,19 @@ fn read_repo_info(name: &[u8], state: &mut RepoInfoState<'_>) -> StatusCode {
          * this special case by looking at the emitted value. If it looks
          * like a commit ID and there's no cdup path assume that no value
          * was emitted. */
-        if repo.cdup.is_empty() && ((name.len() == 40 && iscommit(name)) || name == REPO_INFO_RESOLVED_HEAD.as_bytes()) {
+        if repo.cdup.is_empty() && (is_full_commit_id(name).is_some() || name == REPO_INFO_RESOLVED_HEAD.as_bytes()) {
             return read_repo_info(name, state);
         }
 
         string_ncopy(&mut repo.prefix, SIZEOF_STR, name);
     } else if arg == REPO_INFO_RESOLVED_HEAD.as_bytes() {
         if name != REPO_INFO_RESOLVED_HEAD.as_bytes() {
+            /* The object format is only read from the Git config, after the user's
+             * options: take it from the id of HEAD when there is one, so that the head ref
+             * added below and the options see the right id length. */
+            if is_full_commit_id(name) == Some(RepoObjectFormat::Sha256) {
+                repo.object_format = RepoObjectFormat::Sha256;
+            }
             string_ncopy(&mut repo.head_id, SIZEOF_REV, name);
         }
     } else if arg == REPO_INFO_SYMBOLIC_HEAD.as_bytes() {

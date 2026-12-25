@@ -47,7 +47,7 @@ use crate::curses::{
 };
 use crate::graph::{GraphCanvas, GraphCore, GraphId, GraphSymbol, GRAPH_COLORS};
 use crate::string::{cstr, isspace, memchr};
-use crate::tig::SIZEOF_REV;
+use crate::repo::repo_sizeof_rev;
 use crate::util::Global;
 
 /* `struct graph_symbol` of graph-v2.c as bits of a [`Symbol`], in C declaration order.  The
@@ -849,10 +849,11 @@ pub fn graph_add_commit(graph: &mut GraphV2, core: &mut GraphCore, canvas: &mut 
     graph.has_parents = false;
 
     let mut parents = cstr(parents);
+    let max = repo_sizeof_rev() - 1;
     while let Some(space) = memchr(parents, b' ') {
         parents = &parents[space + 1..];
         /* char parent[SIZEOF_REV] = {0}; string_copy_rev(parent, parents); */
-        let length = parents.iter().take(SIZEOF_REV - 1).position(|&c| isspace(c)).unwrap_or(parents.len().min(SIZEOF_REV - 1));
+        let length = parents.iter().take(max).position(|&c| isspace(c)).unwrap_or(parents.len().min(max));
         let parent = &parents[..length];
 
         if !graph_add_parent(graph, core, if parent.is_empty() { None } else { Some(parent) }) {

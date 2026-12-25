@@ -14,7 +14,8 @@
 //! parse.c / parse.h — parsing of git output fragments; path and author caches.
 
 use crate::string::{atoi, atol, cstr, isdigit, isspace, memchr, strchr, string_copy_rev, string_ncopy, string_ncopy_do, strtoul, BString, Rev};
-use crate::tig::{SIZEOF_REV, SIZEOF_STR};
+use crate::repo::repo_sizeof_rev;
+use crate::tig::SIZEOF_STR;
 use crate::util::{unknown_ident, Global, Ident, Time};
 
 /// `struct chunk_header_position`.
@@ -274,13 +275,14 @@ fn parse_number(text: &[u8], posref: &mut Option<usize>, number: &mut usize) -> 
 
 pub fn parse_blame_header(header: &mut BlameHeader, text: &[u8]) -> bool {
     let text = cstr(text);
-    let mut pos = Some(SIZEOF_REV - 2);
+    let sizeof_rev = repo_sizeof_rev();
+    let mut pos = Some(sizeof_rev - 2);
 
-    if text.len() <= SIZEOF_REV || text[SIZEOF_REV - 1] != b' ' {
+    if text.len() <= sizeof_rev || text[sizeof_rev - 1] != b' ' {
         return false;
     }
 
-    string_ncopy(&mut header.id, SIZEOF_REV, &text[..SIZEOF_REV]);
+    string_copy_rev(&mut header.id, text);
 
     if !parse_number(text, &mut pos, &mut header.orig_lineno) || !parse_number(text, &mut pos, &mut header.lineno) {
         return false;
@@ -344,11 +346,11 @@ pub fn parse_blame_info(commit: &mut BlameCommit, author: &mut BString, committe
         /* char title[128] */
         string_ncopy(&mut commit.title, 128, line);
     } else if match_blame_header("previous ", &mut line) {
-        if line.len() <= SIZEOF_REV {
+        if line.len() <= repo_sizeof_rev() {
             return false;
         }
         string_copy_rev(&mut commit.parent_id, line);
-        line = &line[SIZEOF_REV..];
+        line = &line[repo_sizeof_rev()..];
         commit.parent_filename = Some(get_path(line));
     } else if match_blame_header("filename ", &mut line) {
         commit.filename = Some(get_path(line));

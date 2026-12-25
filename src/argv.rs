@@ -37,7 +37,7 @@ use std::ops::{Deref, DerefMut};
 
 use crate::options::{opt, opt_cmdline_args};
 use crate::prompt::read_prompt;
-use crate::repo::repo;
+use crate::repo::{repo, RepoObjectFormat};
 use crate::string::{cstr, isspace, memchr, prefixcmp, string_ncopy, string_nformat, BString, Rev};
 use crate::tig::{SIZEOF_MED_STR, SIZEOF_STR};
 use crate::types::string_enum_compare;
@@ -572,7 +572,7 @@ macro_rules! format_repo_var {
 }
 
 /// `struct format_var vars[]` of C `argv_format()`: `ARGV_ENV_INFO` then `REPO_INFO`.
-static FORMAT_VARS: [FormatVar; 26] = [
+static FORMAT_VARS: [FormatVar; 27] = [
     format_var!(0, "commit", ""),
     format_var!(1, "blob", ""),
     format_var!(2, "branch", ""),
@@ -589,6 +589,7 @@ static FORMAT_VARS: [FormatVar; 26] = [
     format_var!(13, "tag", ""),
     format_var!(14, "text", ""),
     format_var!(15, "refname", ""),
+    format_repo_var!(10, "object_format"),
     format_repo_var!(0, "head"),
     format_repo_var!(1, "head_id"),
     format_repo_var!(2, "remote"),
@@ -655,6 +656,8 @@ fn format_var_value(argv_env: &ArgvEnv, value_ref: FormatValue) -> FormatArg<'_>
                 6 => FormatArg::String(&repo.git_dir),
                 7 => FormatArg::String(&repo.worktree),
                 8 => FormatArg::String(&repo.exec_dir),
+                /* repo_object_format_formatter() */
+                10 => FormatArg::String(if repo.object_format == RepoObjectFormat::Sha256 { b"sha256" } else { b"sha1" }),
                 _ => FormatArg::Bool(repo.is_inside_work_tree),
             }
         }
