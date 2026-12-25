@@ -388,12 +388,19 @@ What a run costs before it has loaded anything (peak RSS and start-up instructio
   with `RUST_BACKTRACE` set prints no frames.
 - **Link layout** (`build.rs`): RELR relocations (`TIG_NO_RELR=1` for a glibc older than
   2.36), no `DT_INIT`/`DT_FINI`, and the function order of `tools/symbol-order.txt`
-  (`TIG_NO_SYMBOL_ORDER=1` to turn it off): code no profiled scenario executes first, the
-  code every scenario executes last.  The kernel maps file pages in 64 kB windows around
-  each fault, so one stray hot function costs up to 64 kB of RSS.
+  (`TIG_NO_SYMBOL_ORDER=1` to turn it off).  The kernel maps file pages in 64 kB windows
+  around each fault, so what a run costs is the windows around the code it executes, and
+  every separate cluster of executed code costs up to 64 kB more.  The generator models
+  exactly that (windows at a random offset, cut off at the ends of the mapping) and
+  searches (simulated annealing over groups of functions used by the same scenarios) for
+  the order with the smallest weighted cost: executed code sits at both ends of the text,
+  the part every run needs last (next to `.plt`), the never executed functions in between.
   **Regenerate the file** with `tools/gen-symbol-order.py --repo <a large repository>`
-  (needs valgrind) and rebuild after changes that add or rename hot functions, after merges
-  and after toolchain updates; a stale file is harmless for behaviour but costs RSS.
+  (needs valgrind and numpy; prints the expected kB of text per scenario) and rebuild after
+  changes that add or rename hot functions, after merges and after toolchain updates; a
+  stale file is harmless for behaviour but costs RSS.  Code that runs in the spawned child
+  before `execve()` (`io::child_exec`) is invisible to valgrind and listed by name in the
+  script (`CHILD_CODE`).
 - **Cold paths out of line**: `error!`/`die!`/`warn!`/`report!` format in `#[cold]`
   functions; rarely used request handlers are `#[inline(never)]` (some `#[cold]`) so that
   the order file can move them away from the hot text.
@@ -403,5 +410,38 @@ What a run costs before it has loaded anything (peak RSS and start-up instructio
   map slots are 16 bytes (`src/map.rs`); `M_MMAP_THRESHOLD` is 32 kB (`src/main.rs`) so
   that growing line arrays do not leave holes in the heap.
 
+- **Start-up and waiting** (`src/display.rs`, `src/io.rs`; none of it changes what is
+  drawn or which commands run):
+  - `init_display()` calls `keyok(code, false)` only for the key codes the terminal
+    description can have defined (`curses::extended_key_code_end()`, read from `cur_term`
+    the way `<term.h>`'s `CUR` macro does).  C asks for all of `KEY_MAX..2000`, and every
+    call walks the whole key trie: 10 of the 17 million instructions of a C start-up.
+  - Children are created with `clone(CLONE_VM | CLONE_VFORK)` (`io::spawn_child`), like
+    `posix_spawn()`: no page tables are copied and the parent takes no copy-on-write
+    faults afterwards.  The child runs `io::child_exec` (system calls only; the
+    environment for `execvpe()` is assembled by the parent) on a buffer in the parent's
+    stack frame, with all signals blocked until the handlers are reset.
+  - A bounded wait (`io_can_read(io, false)`) is a `ppoll()` with the 500 us timeout of C
+    as long as the pipe is silent; the shared timerfd and the coalescing of
+    INTEGRATION_NOTES.md only start after 8 consecutive waits that found data.
+  - While `get_input()` has nothing to do but wait for loading views
+    (`io_idle_begin()`/`io_idle_end()` around `update_views()`), a wait that found nothing
+    in its 500 us continues for up to 10 ms on *all* the descriptors the loop serves (every
+    loading view's pipe and, unless a script supplies the keys, the terminal).  Output, the
+    end of a command or a key end the wait at once; only the clock-driven updates (seconds
+    in the title of a loading view, periodic refresh) and a resize that arrives between the
+    key check and the wait can be up to 10 ms late.  C wakes up 2000 times a second while
+    `git blame` or `git log --topo-order` compute.
+- **Refs** (`src/refdb.rs`): `Ref` is 64 bytes (name as pointer + length into the name
+  arena), `refs_by_name` is the C hash table with the key read through the ref (8 byte
+  slots, same layout and iteration order as `map.rs`, tested against it), `refs_by_id`
+  keeps 16 hash bits in the unused top of its 8 byte slot.  A repository with 1000 tags
+  costs ~60 kB less than with the general string map.
+
 Measure with `bench/run-bench.sh` (at least 7 runs: RSS varies by ±60 kB with the ASLR
 alignment of the fault-around windows) and `valgrind --tool=callgrind` for instructions.
+RSS of file-backed pages also depends on the page cache: a binary that was just written
+(linked, copied) is completely cached and every fault maps a full window; after
+`echo 1 > /proc/sys/vm/drop_caches` only what was read is, and the same binary measures
+up to 100 kB less.  Compare binaries in the same state.  `/proc/<pid>/smaps` (per mapping)
+and `/proc/<pid>/pagemap` (per page) at exit show where the pages are.

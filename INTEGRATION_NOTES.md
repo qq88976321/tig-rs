@@ -164,3 +164,41 @@ Findings that are not obvious from the code (details are in the doc comments nam
 * Left alone on purpose: ncurses itself is now most of a scrolling main view (`waddnstr`
   costs ~600 instructions per character, `wnoutrefresh` compares the whole window);
   `BoxRec` could drop its length field (4 of 24 bytes per pager line).
+
+## Fixed-cost pass (start-up, waiting, footprint)
+
+What the small scenarios (start-up in a tiny repository, help, status, tree, refs, blame)
+cost was not where it was looked for (option parsing, the loader); details are in
+PORTING.md, "Fixed footprint":
+
+* **60 % of the instructions of a start-up were `keyok()`**: `init_display()` disables the
+  extended keys with a loop over 1489 key codes, and each call searches the whole key trie
+  of ncurses.  Only the codes of the terminal description's extended capabilities can be in
+  there.  17.4 M -> 7.7 M instructions (C: 17.7 M).
+* **Most of the CPU time is the kernel's**, so instruction counts alone mislead: the
+  keyok change removed 55 % of the instructions and 10 % of the CPU time.  `fork()` was the
+  largest single item (page tables of a 4 MB process, then copy-on-write faults in the
+  parent, five times per start): children are now created `vfork` style.  Start-up CPU
+  3.3 ms -> 2.8 ms (C: 3.9 ms), and git starts sooner (wall 10.0 -> 9.4 ms, C 10.4 ms).
+* **Waiting for a silent git cost two system calls per 500 us** (timerfd arm + poll; C: one
+  `select`), which made `tree` (0.8 s of `git log --topo-order`) 10 % more expensive than
+  C.  The timerfd is now only used while data flows, and a loop that only waits sleeps up
+  to 10 ms at a time on all its descriptors: tree 19 ms -> 5 ms CPU (C 17 ms), blame
+  43 -> 15 ms (C 70 ms), log 86 -> 57 ms (C 140 ms).
+* **RSS of the executable depends on the layout at the granularity of 64 kB windows**, and
+  on the page cache state of the binary (see PORTING.md).  The previous order file (hot
+  code at the end, most widely used last) left several clusters per scenario; the
+  generator now optimises the modelled cost.  Text mapped in the tree scenario: 320 kB ->
+  250 kB (C: 196 kB text + 196 kB of a 408 kB rodata/eh_frame mapping).  Still true: a
+  scenario executes less than half of the bytes of the functions it enters (200 kB of
+  functions, ~100 kB executed, at start-up), and stable Rust has no way to split functions
+  by profile; `opt-level = "s"` would save another ~60-100 kB but costs 3-19 % CPU in the
+  large scenarios (measured, not adopted).  `-C llvm-args=-hot-cold-split` moves 300 cold
+  regions out and changes the executed set by 3 %; `-C force-unwind-tables=no` does not
+  shrink `.eh_frame` on this target.
+* **The refs of git.git (1000 tags) cost 45 kB more than in C** (16 byte slots in both
+  tables, names stored twice, 72 byte refs); now ~15 kB less than C.
+* Wall time of the scenarios that wait for git (log, diff, blame, tree, refs) is git's:
+  `strace -f -T` shows no blocked `write()` of git in either implementation, and tig
+  notices the end of the output through the pipe's hang-up, so there is nothing left to
+  gain on tig's side beyond the faster start (1-2 ms).
