@@ -29,6 +29,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #926: a trailing `# comment` on a tigrc `bind` line for a user-defined command (`!...`, `:...`) is kept as its help text: the help view shows it in an aligned column after the command and help search matches it (upstream issue #809).
 - #1302: SHA-256 repositories (`git init --object-format=sha256`) are supported: the id length follows `extensions.objectformat` (64 hex digits instead of 40) in all views; new `%(repo:object-format)` variable (`sha1` or `sha256`); `id-width` and `core.abbrev` accept up to 64 and are limited to the id length of the repository; `core.abbrev=no` (full ids) and `core.abbrev=auto` are understood.
 - #408: refs view keeps the sort field chosen with `:toggle sort-field` across reloads (it used to fall back to the ref name while keeping the sort order).
+- #984: graph v1 (`commit-title-graph = v1`) no longer draws branch points with the initial-commit symbol; only commits without parents get it, as in graph v2.
 
 ## 0.1.0
 

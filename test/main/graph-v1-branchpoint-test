@@ -1,0 +1,47 @@
+#!/bin/sh
+#
+# Graph v1 must not draw branch points as initial commits (GitHub issue #984).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=8
+
+tigrc <<EOF
+set line-graphics = ascii
+set main-view = id:no date:no author:no commit-title:yes,graph=v1,refs
+EOF
+
+steps '
+	:save-display main-graph-v1.screen
+'
+
+git_init
+
+tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+
+commit() {
+	day="$1"; shift
+	GIT_AUTHOR_DATE="2010-01-${day}T00:00:00Z" GIT_COMMITTER_DATE="2010-01-${day}T00:00:00Z" \
+		in_work_dir git commit-tree "$@" "$tree"
+}
+
+in_work_dir git hash-object -w -t tree /dev/null > /dev/null
+e="$(commit 01 -m 'Commit E')"
+d="$(commit 02 -m 'Commit D' -p "$e")"
+c="$(commit 03 -m 'Commit C' -p "$d")"
+b="$(commit 04 -m 'Commit B' -p "$d")"
+a="$(commit 05 -m 'Commit A' -p "$b" -p "$c")"
+in_work_dir git update-ref refs/heads/master "$a"
+
+test_tig --date-order
+
+assert_equals 'main-graph-v1.screen' <<EOF
+M-. [master] Commit A
+* | Commit B
+| * Commit C
+*-' Commit D
+I Commit E
+ 
+[main] 173ca6653b9945908907a13570fd04af1eb2962d - commit 1 of 5             100%
+EOF

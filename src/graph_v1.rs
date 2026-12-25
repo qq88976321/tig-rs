@@ -288,12 +288,9 @@ fn graph_insert_parents(graph: &mut GraphV1, core: &mut GraphCore, canvas: &mut 
         let mut symbol = column.symbol;
 
         if graph_column_has_commit(column) {
-            let match_ = graph_find_column_by_id(&graph.parents, column.id);
-
-            if match_ < parents_size {
-                column.symbol.set(SYMBOL_INITIAL, true);
-            }
-
+            /* Upstream issue #984: C marks the column as `initial` here when its commit
+             * is a parent of the commit being drawn, so every branch point showed up as
+             * an initial commit.  Only a commit without parents is initial (see below). */
             symbol.set(SYMBOL_BRANCH, true);
         }
         symbol.set(SYMBOL_VBRANCH, branched);
