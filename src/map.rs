@@ -1,3 +1,22 @@
+// Copyright (c) 2006-2026 Jonas Fonseca <jonas.fonseca@gmail.com>
+// Modified: ported from C to Rust for tig-rs by qq88976321, 2026-12-25.
+//
+// This program is free software; you can redistribute it and/or
+// modify it under the terms of the GNU General Public License as
+// published by the Free Software Foundation; either version 2 of
+// the License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// The hash table layout is ported from libiberty's hashtab (compat/hashtab.c in tig):
+// Copyright (C) 1999-2025 Free Software Foundation, Inc.
+// Contributed by Vladimir Makarov (vmakarov@cygnus.com).
+// Libiberty is licensed under the GNU Library General Public License, version 2 or later;
+// it is used here under the GNU General Public License as section 3 of that license permits.
+
 //! map.c / map.h — string keyed hash map.
 //!
 //! C stores `void *` values and derives the key from the value through `key_fn`

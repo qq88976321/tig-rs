@@ -1,3 +1,10 @@
+// Derived from utf8proc and the Unicode data files, converted to compact Rust tables for tig-rs:
+// Copyright (c) 2014-2021 Steven G. Johnson, Jiahao Chen, Peter Colberg, Tony Kelman,
+// Scott P. Jones, and other contributors.
+// Copyright (c) 2009, 2013 Public Software Group e. V., Berlin, Germany
+// Copyright (c) 1991-2007 Unicode, Inc. All rights reserved.
+// The full license texts are in LICENSES/utf8proc.license.md.
+
 //! Unicode data tables for `string.rs`: character width and "is an uppercase letter"
 //! (general category Lu) for every code point.
 //!

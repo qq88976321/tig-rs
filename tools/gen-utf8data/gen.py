@@ -79,6 +79,13 @@ def main():
     lu_limit = ((last_lu >> SHIFT) + 1) << SHIFT
     l1, l2 = two_stage(lu[:lu_limit], 1)
 
+    print("// Derived from utf8proc and the Unicode data files, converted to compact Rust tables for tig-rs:")
+    print("// Copyright (c) 2014-2021 Steven G. Johnson, Jiahao Chen, Peter Colberg, Tony Kelman,")
+    print("// Scott P. Jones, and other contributors.")
+    print("// Copyright (c) 2009, 2013 Public Software Group e. V., Berlin, Germany")
+    print("// Copyright (c) 1991-2007 Unicode, Inc. All rights reserved.")
+    print("// The full license texts are in LICENSES/utf8proc.license.md.")
+    print()
     print("//! Unicode data tables for `string.rs`: character width and \"is an uppercase letter\"")
     print("//! (general category Lu) for every code point.")
     print("//!")

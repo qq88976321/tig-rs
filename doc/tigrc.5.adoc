@@ -1235,3 +1235,5 @@ manpage:tigmanual[7],
 endif::backend-docbook[]
 git(1), git-config(1)
 // vim: tw=80
+
+// Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.

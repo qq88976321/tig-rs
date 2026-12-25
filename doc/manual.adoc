@@ -684,3 +684,5 @@ ifndef::version[]
  - link:tig.1.adoc[tig(1)]
  - link:tigrc.5.adoc[tigrc(5)]
 endif::version[]
+
+// Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.

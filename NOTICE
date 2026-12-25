@@ -1,0 +1,30 @@
+tig-rs is a Rust port of tig, the text-mode interface for Git.
+
+Upstream:  https://github.com/jonas/tig (commit fb7835f, 2.6.1-27)
+Copyright (c) 2006-2026 Jonas Fonseca <jonas.fonseca@gmail.com>
+
+tig-rs is a modified version of tig. It was ported from C to Rust and changed
+by qq88976321 since 2026-12-25; it is not the original and is not endorsed by the
+upstream authors. NEWS-rs.md lists the changes in behaviour, and files that
+were changed say so in a comment.
+
+tig-rs is distributed under the GNU General Public License, version 2 or (at
+your option) any later version. See COPYING.
+
+Third-party components
+----------------------
+
+utf8proc and Unicode data (src/utf8data.rs)
+  Copyright (c) 2014-2021 Steven G. Johnson, Jiahao Chen, Peter Colberg,
+  Tony Kelman, Scott P. Jones, Jonas Fonseca, and other contributors.
+  Copyright (c) 2009, 2013 Public Software Group e. V., Berlin, Germany
+  Copyright (c) 1991-2007 Unicode, Inc. All rights reserved.
+  The data was modified: only the character width and uppercase letter
+  properties are kept, as compact tables.
+  License: MIT and Unicode, see LICENSES/utf8proc.license.md.
+
+libiberty hashtab (src/map.rs, ported to Rust)
+  Copyright (C) 1999-2025 Free Software Foundation, Inc.
+  Contributed by Vladimir Makarov (vmakarov@cygnus.com).
+  License: GNU Library General Public License, version 2 or later; used here
+  under the GNU General Public License as section 3 of that license permits.

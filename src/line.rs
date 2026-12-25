@@ -1,3 +1,16 @@
+// Copyright (c) 2006-2026 Jonas Fonseca <jonas.fonseca@gmail.com>
+// Modified: ported from C to Rust for tig-rs by qq88976321, 2026-12-25.
+//
+// This program is free software; you can redistribute it and/or
+// modify it under the terms of the GNU General Public License as
+// published by the Free Software Foundation; either version 2 of
+// the License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+
 //! line.c / line.h — line types, line rules and colors.
 //!
 //! `enum line_type` is the `u16` newtype [`LineType`]: the built-in types are associated

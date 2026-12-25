@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 #
 # Setup test environment.
 #
