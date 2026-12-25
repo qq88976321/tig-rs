@@ -20,7 +20,8 @@
 #
 #   commit-title
 #    - display (bool)			: Show the commit title?
-#    - graph (enum) [no|v2|v1]		: Show the commit graph? (main view only)
+#    - graph (enum) [no|v2|v2-horizontal-crossover|v1]
+#					: Show the commit graph? (main view only)
 #    - refs (bool)			: Show branches, tags and remotes? (main view only)
 #    - overflow (boolint)		: Highlight overflows? Defaults to 50 when enabled.
 #

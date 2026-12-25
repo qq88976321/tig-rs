@@ -674,6 +674,20 @@ pub enum GraphImpl {
 pub struct Graph {
     pub core: GraphCore,
     pub imp: GraphImpl,
+    /// Upstream PR #945 (`commit-title-graph = v2-horizontal-crossover`, C
+    /// `init_graph_v2(true)`): graph v2 with the `*_horiz` symbol functions and recoloured
+    /// cross-overs.
+    horizontal: bool,
+    /// The row last handed out in horizontal cross-over mode.
+    recolored: UnsafeCell<RecolorCache>,
+}
+
+/// C `graph_symbol_recolor()` rewrites `canvas->symbols` in place.  The canvases here are
+/// delta coded against each other, so the recoloured row is a copy.
+struct RecolorCache {
+    /// `GraphCanvas::start` of the row in `symbols`; `u32::MAX`: none.
+    start: u32,
+    symbols: Vec<GraphSymbol>,
 }
 
 /// `graph_symbol_iterator_fn` minus the `void *data`: `(graph, symbol, color_id, first)`;
@@ -685,6 +699,7 @@ impl Graph {
     pub fn display(&self) -> GraphDisplay {
         match self.imp {
             GraphImpl::V1(_) => GraphDisplay::V1,
+            GraphImpl::V2(_) if self.horizontal => GraphDisplay::V2_HORIZONTAL_CROSSOVER,
             GraphImpl::V2(_) => GraphDisplay::V2,
         }
     }
@@ -741,7 +756,30 @@ impl Graph {
     /// until `symbols()`/`foreach_symbol()` is called for another canvas of this graph).
     #[inline]
     pub fn symbols(&self, canvas: &GraphCanvas) -> &[GraphSymbol] {
+        if self.horizontal {
+            return self.symbols_horiz(canvas);
+        }
         self.core.canvas_symbols(canvas)
+    }
+
+    /// C `graph_foreach_symbol_horiz()`: the symbols of `canvas` after
+    /// `graph_symbol_recolor()`.
+    #[cold]
+    #[inline(never)]
+    fn symbols_horiz(&self, canvas: &GraphCanvas) -> &[GraphSymbol] {
+        if canvas.size == 0 {
+            return &[];
+        }
+        /* SAFETY: as for the decode cache: one thread, and the slice handed out is
+         * documented to be invalidated by the next call. */
+        let cache = unsafe { &mut *self.recolored.get() };
+        if cache.start != canvas.start {
+            cache.symbols.clear();
+            cache.symbols.extend_from_slice(self.core.canvas_symbols(canvas));
+            crate::graph_v2::graph_symbol_recolor(&mut cache.symbols);
+            cache.start = canvas.start;
+        }
+        &cache.symbols
     }
 
     /// `graph->foreach_symbol(graph, canvas, fn, data)`.  (Iterating [`Graph::symbols`]
@@ -762,6 +800,7 @@ impl Graph {
     pub fn symbol_to_ascii(&self, symbol: GraphSymbol) -> &'static [u8] {
         match self.imp {
             GraphImpl::V1(_) => crate::graph_v1::graph_symbol_to_ascii(symbol),
+            GraphImpl::V2(_) if self.horizontal => crate::graph_v2::graph_symbol_to_ascii_horiz(symbol),
             GraphImpl::V2(_) => crate::graph_v2::graph_symbol_to_ascii(symbol),
         }
     }
@@ -772,6 +811,7 @@ impl Graph {
     pub fn symbol_to_utf8(&self, symbol: GraphSymbol) -> &'static [u8] {
         match self.imp {
             GraphImpl::V1(_) => crate::graph_v1::graph_symbol_to_utf8(symbol),
+            GraphImpl::V2(_) if self.horizontal => crate::graph_v2::graph_symbol_to_utf8_horiz(symbol),
             GraphImpl::V2(_) => crate::graph_v2::graph_symbol_to_utf8(symbol),
         }
     }
@@ -782,6 +822,7 @@ impl Graph {
     pub fn symbol_to_chtype(&self, symbol: GraphSymbol) -> [chtype; 2] {
         match self.imp {
             GraphImpl::V1(_) => crate::graph_v1::graph_symbol_to_chtype(symbol),
+            GraphImpl::V2(_) if self.horizontal => crate::graph_v2::graph_symbol_to_chtype_horiz(symbol),
             GraphImpl::V2(_) => crate::graph_v2::graph_symbol_to_chtype(symbol),
         }
     }
@@ -791,10 +832,15 @@ impl Graph {
 pub fn init_graph(display: GraphDisplay) -> Option<Box<Graph>> {
     let imp = match display {
         GraphDisplay::V1 => GraphImpl::V1(Box::new(crate::graph_v1::init_graph_v1())),
-        GraphDisplay::V2 => GraphImpl::V2(Box::new(crate::graph_v2::init_graph_v2())),
+        GraphDisplay::V2 | GraphDisplay::V2_HORIZONTAL_CROSSOVER => GraphImpl::V2(Box::new(crate::graph_v2::init_graph_v2())),
         _ => return None,
     };
-    Some(Box::new(Graph { core: GraphCore::new(), imp }))
+    Some(Box::new(Graph {
+        core: GraphCore::new(),
+        imp,
+        horizontal: display == GraphDisplay::V2_HORIZONTAL_CROSSOVER,
+        recolored: UnsafeCell::new(RecolorCache { start: u32::MAX, symbols: Vec::new() }),
+    }))
 }
 
 #[cfg(test)]

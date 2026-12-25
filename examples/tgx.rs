@@ -45,7 +45,13 @@ fn main() {
     if args.len() < 3 {
         tig::die!("usage");
     }
-    let display = if args[1] == "v1" { GraphDisplay::V1 } else { GraphDisplay::V2 };
+    let display = if args[1] == "v1" {
+        GraphDisplay::V1
+    } else if args[1] == "v2h" {
+        GraphDisplay::V2_HORIZONTAL_CROSSOVER
+    } else {
+        GraphDisplay::V2
+    };
     let mut graph = init_graph(display).unwrap();
     let mode = match args[2].as_str() {
         "ascii" => 0,

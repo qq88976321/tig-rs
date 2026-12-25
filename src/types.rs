@@ -397,27 +397,32 @@ pub enum GraphDisplay {
     #[default]
     NO = 0,
     V2 = 1,
-    V1 = 2,
+    /// Upstream PR #945: graph v2 with horizontal lines drawn over vertical ones.
+    V2_HORIZONTAL_CROSSOVER = 2,
+    V1 = 3,
 }
 pub const GRAPH_DISPLAY_NO: GraphDisplay = GraphDisplay::NO;
 pub const GRAPH_DISPLAY_V2: GraphDisplay = GraphDisplay::V2;
+pub const GRAPH_DISPLAY_V2_HORIZONTAL_CROSSOVER: GraphDisplay = GraphDisplay::V2_HORIZONTAL_CROSSOVER;
 pub const GRAPH_DISPLAY_V1: GraphDisplay = GraphDisplay::V1;
 impl GraphDisplay {
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 4;
     /// Convert a C enum value (as stored in an [`EnumMap`]) back to the enum; out of range values map to the first variant.
     #[inline]
     pub fn from_i32(value: i32) -> GraphDisplay {
         match value {
             0 => GraphDisplay::NO,
             1 => GraphDisplay::V2,
-            2 => GraphDisplay::V1,
+            2 => GraphDisplay::V2_HORIZONTAL_CROSSOVER,
+            3 => GraphDisplay::V1,
             _ => GraphDisplay::NO,
         }
     }
 }
-static GRAPH_DISPLAY_MAP_ENTRIES: [EnumMapEntry; 3] = [
+static GRAPH_DISPLAY_MAP_ENTRIES: [EnumMapEntry; 4] = [
     EnumMapEntry::new("NO", GraphDisplay::NO as i32),
     EnumMapEntry::new("V2", GraphDisplay::V2 as i32),
+    EnumMapEntry::new("V2_HORIZONTAL_CROSSOVER", GraphDisplay::V2_HORIZONTAL_CROSSOVER as i32),
     EnumMapEntry::new("V1", GraphDisplay::V1 as i32),
 ];
 /// `graph_display_map`.

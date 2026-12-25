@@ -563,7 +563,7 @@ enum date 0=0 1=0 2=3 3=3 4=3 13=1 no default relative relative-compact custom
 enum file_size 0=0 1=0 13=1 15=2 no default units
 enum filename 0=0 1=0 14=1 16=2 no auto always
 enum graphic 11=2 12=2 13=1 ascii default utf-8
-enum graph_display 0=0 1=0 no v2 v1
+enum graph_display 0=0 1=0 no v2 v2-horizontal-crossover v1
 enum ignore_case 0=0 1=0 no yes smart-case
 enum ignore_space 0=0 1=0 17=2 18=3 no all some at-eol
 enum vertical_split 14=2 horizontal vertical auto

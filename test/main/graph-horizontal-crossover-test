@@ -1,0 +1,136 @@
+#!/bin/sh
+#
+# commit-title-graph = v2-horizontal-crossover: where lines cross, the horizontal line is
+# drawn instead of the vertical one (GitHub issue #631).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=12
+
+tigrc <<EOF
+set line-graphics = utf-8
+set main-view = id:no date:no author:no commit-title:yes,graph=v2-horizontal-crossover,refs
+EOF
+
+steps '
+	:save-display horizontal-utf8.screen
+	:set line-graphics = ascii
+	:save-display horizontal-ascii.screen
+	:set line-graphics = default
+	:save-display horizontal-default.screen
+	:set main-view-commit-title-graph = v2
+	:save-display v2-default.screen
+	:set line-graphics = utf-8
+	:save-display v2-utf8.screen
+	:toggle commit-title-graph
+	:save-display toggled-utf8.screen
+'
+
+git_init
+
+tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+
+commit() {
+	day="$1"; shift
+	GIT_AUTHOR_DATE="2010-01-${day}T00:00:00Z" GIT_COMMITTER_DATE="2010-01-${day}T00:00:00Z" \
+		in_work_dir git commit-tree "$@" "$tree"
+}
+
+in_work_dir git hash-object -w -t tree /dev/null > /dev/null
+h="$(commit 01 -m 'Commit H')"
+g="$(commit 02 -m 'Commit G' -p "$h")"
+f="$(commit 03 -m 'Commit F' -p "$h")"
+e="$(commit 04 -m 'Commit E' -p "$h")"
+d="$(commit 05 -m 'Commit D' -p "$f" -p "$g")"
+c="$(commit 06 -m 'Commit C' -p "$e")"
+b="$(commit 07 -m 'Commit B' -p "$c" -p "$g")"
+a="$(commit 08 -m 'Commit A' -p "$b" -p "$d")"
+in_work_dir git update-ref refs/heads/master "$a"
+
+test_tig --date-order
+
+assert_equals 'horizontal-utf8.screen' <<EOF
+●─╮ [master] Commit A
+●───╮ Commit B
+∙ │ │ Commit C
+│ ●───╮ Commit D
+∙ │ │ │ Commit E
+│ ∙ │ │ Commit F
+│ │ ∙─╯ Commit G
+◎─┴─╯ Commit H
+ 
+ 
+[main] 9c17e0a21afd1f19ac2e0f6648ed6edb9e982962 - commit 1 of 8             100%
+EOF
+
+assert_equals 'horizontal-ascii.screen' <<EOF
+M-. [master] Commit A
+M---. Commit B
+* | | Commit C
+| M---. Commit D
+* | | | Commit E
+| * | | Commit F
+| | *-' Commit G
+I-+-' Commit H
+ 
+ 
+[main] 9c17e0a21afd1f19ac2e0f6648ed6edb9e982962 - commit 1 of 8             100%
+EOF
+
+assert_equals 'horizontal-default.screen' <<EOF
+\`qk [master] Commit A
+\`qqqk Commit B
+~ x x Commit C
+x \`qqqk Commit D
+~ x x x Commit E
+x ~ x x Commit F
+x x ~qj Commit G
+@qvqj Commit H
+ 
+ 
+[main] 9c17e0a21afd1f19ac2e0f6648ed6edb9e982962 - commit 1 of 8             100%
+EOF
+
+assert_equals 'v2-default.screen' <<EOF
+\`qk [master] Commit A
+\`qxqk Commit B
+~ x x Commit C
+x \`qxqk Commit D
+~ x x x Commit E
+x ~ x x Commit F
+x x ~qj Commit G
+@qvqj Commit H
+ 
+ 
+[main] 9c17e0a21afd1f19ac2e0f6648ed6edb9e982962 - commit 1 of 8             100%
+EOF
+
+assert_equals 'v2-utf8.screen' <<EOF
+●─╮ [master] Commit A
+●─│─╮ Commit B
+∙ │ │ Commit C
+│ ●─│─╮ Commit D
+∙ │ │ │ Commit E
+│ ∙ │ │ Commit F
+│ │ ∙─╯ Commit G
+◎─┴─╯ Commit H
+ 
+ 
+[main] 9c17e0a21afd1f19ac2e0f6648ed6edb9e982962 - commit 1 of 8             100%
+EOF
+
+# Toggling from v2 selects v2-horizontal-crossover.
+assert_equals 'toggled-utf8.screen' <<EOF
+●─╮ [master] Commit A
+●───╮ Commit B
+∙ │ │ Commit C
+│ ●───╮ Commit D
+∙ │ │ │ Commit E
+│ ∙ │ │ Commit F
+│ │ ∙─╯ Commit G
+◎─┴─╯ Commit H
+ 
+ 
+[main] 9c17e0a21afd1f19ac2e0f6648ed6edb9e982962 - commit 1 of 8             100%
+EOF

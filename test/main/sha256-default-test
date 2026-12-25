@@ -24,6 +24,7 @@ steps '
 	:save-display main-no-refs.screen
 	:toggle commit-title-graph
 	:toggle commit-title-graph
+	:toggle commit-title-graph
 	:save-display main-no-graph.screen
 
 	:4bf5f7eaa968deef5c5b67412ad79a3ba32de876a30ff7227751d72f7f39fb11

@@ -1299,7 +1299,99 @@ pub fn graph_symbol_to_ascii(symbol: GraphSymbol) -> &'static [u8] {
     GLYPH_ASCII[symbol.glyph().min(GLYPHS - 1)].as_bytes()
 }
 
-/* C `graph_foreach_symbol()` is `Graph::foreach_symbol()`. */
+/*
+ * Horizontal cross-over mode (upstream PR #945, `commit-title-graph =
+ * v2-horizontal-crossover`): where a horizontal line crosses a vertical one the horizontal
+ * line is drawn (C `graph_symbol_to_*_horiz()`), in the colour of the line it belongs to
+ * (C `graph_symbol_recolor()`), instead of the vertical line in its colour with a
+ * miscoloured dash.
+ *
+ * Two deliberate differences from the PR's C code, which tests the raw
+ * `graph_symbol_cross_over()` / `graph_symbol_turn_down_cross_over()` predicates ahead
+ * of everything else:
+ *
+ * * The predicates are only meaningful at their place in the `if` chain of
+ *   `graph_symbol_to_utf8()`.  `graph_symbol_turn_down_cross_over()` also holds for
+ *   symbols an earlier case draws as "─╯" or "──", which the PR then turns into " ╭"
+ *   (about 16000 symbols in git.git's history).  Here the substitution applies to what is
+ *   drawn as "─│" and "─╭" otherwise, i.e. to the glyph class.
+ * * The PR recolours every cross-over of a row with the colour of the row's rightmost
+ *   merge or turn-left symbol, which is wrong for a row with more than one horizontal
+ *   line (e.g. a column shifting left next to a merge).  Here a cross-over takes the
+ *   colour of the right end of the horizontal line running through it.  For a row with
+ *   a single horizontal line the result is the same.
+ */
+
+/// Whether the left character of the glyph is a horizontal line.
+#[inline]
+fn glyph_continues_left(glyph: u8) -> bool {
+    !matches!(glyph, GLYPH_BLANK | GLYPH_VERTICAL_BAR | GLYPH_FORKS | GLYPH_TURN_DOWN)
+}
+
+/// C `graph_symbol_to_utf8_horiz()`.
+pub fn graph_symbol_to_utf8_horiz(symbol: GraphSymbol) -> &'static [u8] {
+    if !symbol.commit() {
+        match symbol.glyph() as u8 {
+            GLYPH_CROSS_OVER => return "──".as_bytes(),
+            GLYPH_TURN_DOWN_CROSS_OVER => return " ╭".as_bytes(),
+            _ => {}
+        }
+    }
+    graph_symbol_to_utf8(symbol)
+}
+
+/// C `graph_symbol_to_chtype_horiz()`.
+pub fn graph_symbol_to_chtype_horiz(symbol: GraphSymbol) -> [chtype; 2] {
+    if !symbol.commit() {
+        match symbol.glyph() as u8 {
+            GLYPH_CROSS_OVER => return [ACS_HLINE(), ACS_HLINE()],
+            GLYPH_TURN_DOWN_CROSS_OVER => return [b' ' as chtype, ACS_ULCORNER()],
+            _ => {}
+        }
+    }
+    graph_symbol_to_chtype(symbol)
+}
+
+/// C `graph_symbol_to_ascii_horiz()`.
+pub fn graph_symbol_to_ascii_horiz(symbol: GraphSymbol) -> &'static [u8] {
+    if !symbol.commit() {
+        match symbol.glyph() as u8 {
+            GLYPH_CROSS_OVER => return b"--",
+            GLYPH_TURN_DOWN_CROSS_OVER => return b" .",
+            _ => {}
+        }
+    }
+    graph_symbol_to_ascii(symbol)
+}
+
+/// C `graph_symbol_recolor()`: recolour the cross-over symbols of a row so that they
+/// continue the horizontal line they are part of.  Scans from the right; `line` is the
+/// colour of the right end of the horizontal line that reaches the current symbol.
+pub fn graph_symbol_recolor(symbols: &mut [GraphSymbol]) {
+    let mut line: Option<u32> = None;
+
+    for symbol in symbols.iter_mut().rev() {
+        if symbol.commit() {
+            line = None;
+            continue;
+        }
+
+        let glyph = symbol.glyph() as u8;
+
+        if glyph == GLYPH_CROSS_OVER {
+            if let Some(color) = line {
+                symbol.set_color(color as usize);
+            }
+        } else if !glyph_continues_left(glyph) {
+            line = None;
+        } else if line.is_none() {
+            line = Some(symbol.color());
+        }
+    }
+}
+
+/* C `graph_foreach_symbol()` is `Graph::foreach_symbol()`; `graph_foreach_symbol_horiz()`
+ * is `Graph::symbols_horiz()`. */
 
 #[cfg(test)]
 mod tests {
@@ -1674,5 +1766,81 @@ mod tests {
         let plain = run(0);
         assert_eq!(plain, run(1));
         assert_eq!(plain, run(7));
+    }
+}
+
+#[cfg(test)]
+mod horizontal_crossover_tests {
+    use super::*;
+
+    fn row(cells: &[(u8, u32)]) -> Vec<GraphSymbol> {
+        cells
+            .iter()
+            .map(|&(glyph, color)| if glyph == u8::MAX { GraphSymbol::new_commit(false, false, true) } else { GraphSymbol::new(glyph as u32, color) })
+            .collect()
+    }
+
+    fn colors(symbols: &[GraphSymbol]) -> Vec<u32> {
+        symbols.iter().map(|symbol| symbol.color()).collect()
+    }
+
+    const COMMIT: u8 = u8::MAX;
+
+    #[test]
+    fn symbols() {
+        let cross = GraphSymbol::new(GLYPH_CROSS_OVER as u32, 1);
+        let turn = GraphSymbol::new(GLYPH_TURN_DOWN_CROSS_OVER as u32, 1);
+        let left = GraphSymbol::new(GLYPH_TURN_LEFT as u32, 1);
+
+        assert_eq!(graph_symbol_to_utf8_horiz(cross), "──".as_bytes());
+        assert_eq!(graph_symbol_to_utf8_horiz(turn), " ╭".as_bytes());
+        assert_eq!(graph_symbol_to_ascii_horiz(cross), b"--");
+        assert_eq!(graph_symbol_to_ascii_horiz(turn), b" .");
+        /* Everything else is drawn as in plain v2. */
+        assert_eq!(graph_symbol_to_utf8_horiz(left), graph_symbol_to_utf8(left));
+        assert_eq!(graph_symbol_to_ascii_horiz(left), graph_symbol_to_ascii(left));
+        let commit = GraphSymbol::new_commit(false, false, true);
+        assert_eq!(graph_symbol_to_utf8_horiz(commit), graph_symbol_to_utf8(commit));
+    }
+
+    #[test]
+    fn recolor() {
+        /* ●─│─│─╮: the cross-overs continue the merge line, also when its colour is 0. */
+        for end in [0, 5] {
+            let mut symbols = row(&[(COMMIT, 0), (GLYPH_CROSS_OVER, 1), (GLYPH_CROSS_OVER, 2), (GLYPH_MERGE, end)]);
+            graph_symbol_recolor(&mut symbols);
+            assert_eq!(colors(&symbols), [0, end, end, end]);
+        }
+
+        /* ∙─│─╯ │ ╭─│─╯: two horizontal lines, each cross-over takes its own line's end. */
+        let mut symbols = row(&[
+            (COMMIT, 0),
+            (GLYPH_CROSS_OVER, 1),
+            (GLYPH_TURN_LEFT, 2),
+            (GLYPH_VERTICAL_BAR, 3),
+            (GLYPH_TURN_DOWN, 4),
+            (GLYPH_CROSS_OVER, 5),
+            (GLYPH_TURN_LEFT, 6),
+        ]);
+        graph_symbol_recolor(&mut symbols);
+        assert_eq!(colors(&symbols), [0, 2, 2, 3, 4, 6, 6]);
+
+        /* ●─│─╭─╯─│─╮: a column shifting left under the merge line keeps its colours,
+         * the cross-overs on both sides are the merge line's. */
+        let mut symbols = row(&[
+            (COMMIT, 0),
+            (GLYPH_CROSS_OVER, 1),
+            (GLYPH_TURN_DOWN_CROSS_OVER, 2),
+            (GLYPH_TURN_LEFT, 2),
+            (GLYPH_CROSS_OVER, 3),
+            (GLYPH_MERGE, 4),
+        ]);
+        graph_symbol_recolor(&mut symbols);
+        assert_eq!(colors(&symbols), [0, 4, 2, 2, 4, 4]);
+
+        /* │ │ │: nothing to do. */
+        let mut symbols = row(&[(GLYPH_VERTICAL_BAR, 1), (GLYPH_VERTICAL_BAR, 2)]);
+        graph_symbol_recolor(&mut symbols);
+        assert_eq!(colors(&symbols), [1, 2]);
     }
 }
