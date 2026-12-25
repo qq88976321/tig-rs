@@ -159,6 +159,7 @@ fn find_next_match(view: V, request: Request) -> StatusCode {
     }
 }
 
+#[inline(never)]
 pub fn find_next(view: V, request: Request) {
     let code = find_next_match(view, request);
 
@@ -220,6 +221,8 @@ fn find_next_merge(view: V, request: Request) -> StatusCode {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub fn find_merge(view: V, request: Request) {
     let code = find_next_merge(view, request);
 
@@ -230,6 +233,7 @@ pub fn reset_search(mut view: V) {
     view.matched_line.clear();
 }
 
+#[inline(never)]
 pub fn search_view(view: V, request: Request) {
     let prompt: &[u8] = if request == REQ_SEARCH { b"/" } else { b"?" };
     let search = read_prompt(prompt);

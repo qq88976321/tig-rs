@@ -592,9 +592,19 @@ macro_rules! string_format_from {
  * Small byte helpers.
  */
 
+/// libc's `memchr`: the same vectorised scan as the `memchr` crate for long inputs, but a
+/// fraction of its fixed cost (no indirect dispatch, no generic prologue) on the short
+/// strings that most calls are made with.
 #[inline]
 pub fn memchr(haystack: &[u8], needle: u8) -> Option<usize> {
-    bstr::ByteSlice::find_byte(haystack, needle)
+    // SAFETY: the pointer and the length describe `haystack`.
+    let found = unsafe { libc::memchr(haystack.as_ptr() as *const libc::c_void, needle as libc::c_int, haystack.len()) };
+
+    if found.is_null() {
+        None
+    } else {
+        Some(found as usize - haystack.as_ptr() as usize)
+    }
 }
 
 /// The C-string view of a byte buffer: everything before the first NUL (all of it if none).

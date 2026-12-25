@@ -240,6 +240,7 @@ fn apply_horizontal_split(mut base: V, mut view: V) {
     base.height -= view.height;
 }
 
+#[inline(never)]
 pub fn apply_vertical_split(base_width: i32) -> i32 {
     let mut width = apply_step(opt().split_view_width, base_width);
 
@@ -620,6 +621,15 @@ pub fn update_status_with_context(context: Option<&[u8]>, msg: &[u8]) {
     update_status_window(context, msg);
 }
 
+/// The out-of-line body of [`report!`]: format, then [`report`].
+#[inline(never)]
+pub fn report_format(fmt: &[u8], args: &[crate::string::Arg<'_>]) {
+    let mut msg = Vec::new();
+
+    crate::string::bprintf(&mut msg, fmt, args);
+    report(&msg)
+}
+
 /// C `report(msg, ...)` with the text already formatted (see `report!`).
 pub fn report(msg: &[u8]) {
     let Some(view) = display()[current_view()] else {
@@ -718,6 +728,7 @@ pub fn init_tty() {
     *DIE_CALLBACK.get() = Some(done_display);
 }
 
+#[inline(never)]
 pub fn init_display() {
     let no_display = getenv("TIG_NO_DISPLAY").is_some();
     let tty_file = OPT_TTY.get().file;

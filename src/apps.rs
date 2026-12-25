@@ -120,6 +120,8 @@ fn dirname(path: &[u8]) -> BString {
 static DHLT_APP: Global<Option<AppExternal>> = Global::new(None);
 
 /// C `app_diff_highlight_load(query)`: locate diff-highlight (searched once, then cached).
+#[cold]
+#[inline(never)]
 pub fn app_diff_highlight_load(query: &[u8]) -> &'static AppExternal {
     static DID_SEARCH: Global<bool> = Global::new(false);
     let dhlt_app = DHLT_APP.get().get_or_insert_with(|| AppExternal { argv: Argv::new(), env: vec![b"GIT_CONFIG=/dev/null".to_vec()] });

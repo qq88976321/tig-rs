@@ -382,16 +382,30 @@ struct LineMatcher {
     regex: Vec<u16>,
     /// NUL-terminated copy of the line for `regexec()`.
     scratch: Vec<u8>,
+    /// The rule table changed since the index was built.  It is rebuilt by the next
+    /// [`get_line_type`], not per added rule: a start-up adds ~70 `color` rules and may
+    /// never classify a line.
+    stale: bool,
 }
 
 static LINE_MATCHER: Global<LineMatcher> =
-    Global::new(LineMatcher { first: [(0, 0); 256], cand: Vec::new(), text: Vec::new(), regex: Vec::new(), scratch: Vec::new() });
+    Global::new(LineMatcher { first: [(0, 0); 256], cand: Vec::new(), text: Vec::new(), regex: Vec::new(), scratch: Vec::new(), stale: false });
+
+/// The rule table changed: the lookup index has to be rebuilt before its next use.
+#[inline]
+fn update_line_matcher() {
+    LINE_MATCHER.get().stale = true;
+}
 
 /// Rebuild the lookup index after the rule table changed.
-fn update_line_matcher() {
+#[cold]
+#[inline(never)]
+fn rebuild_line_matcher() {
     let rules = LINE_RULE.get();
     let matcher = LINE_MATCHER.get();
     let mut count = [0u16; 256];
+
+    matcher.stale = false;
 
     matcher.cand.clear();
     matcher.text.clear();
@@ -444,6 +458,9 @@ fn line_has_prefix(line: &[u8], prefix: &[u8]) -> bool {
 #[inline]
 pub fn get_line_type(line: &[u8]) -> LineType {
     let matcher = LINE_MATCHER.get();
+    if matcher.stale {
+        rebuild_line_matcher();
+    }
     let candidates: &[LineCandidate] = match line.first() {
         Some(&c) => {
             let (start, count) = matcher.first[c as usize];

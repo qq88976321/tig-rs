@@ -107,6 +107,13 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=tig=-Wl,--no-warn-symbol-ordering");
     }
 
+    // * No DT_INIT/DT_FINI: the C runtime's `_init`/`_fini` stubs (they only call the gprof
+    //   hook) sit in `.init`/`.fini` behind the whole text; running them at start and exit
+    //   pages in up to 64 kB of unrelated code around them.  Naming an undefined symbol
+    //   makes the linker omit the two dynamic entries; `.init_array`/`.fini_array` are
+    //   unaffected.
+    println!("cargo:rustc-link-arg-bin=tig=-Wl,-init=__tig_no_init,-fini=__tig_no_fini");
+
     // ncursesw is split into libncursesw + libtinfo on this platform.
     println!("cargo:rustc-link-lib=ncursesw");
     println!("cargo:rustc-link-lib=tinfo");

@@ -63,6 +63,7 @@ fn add_pager_refs(view: V, commit_id: &[u8]) {
     add_line_text(view, cstr(buf), LINE_PP_REFS);
 }
 
+#[inline(never)]
 fn pager_wrap_line(view: V, data: &[u8], type_: LineType) -> Option<usize> {
     let mut view = view;
     let mut first_line = 0;

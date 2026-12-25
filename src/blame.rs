@@ -386,6 +386,8 @@ fn blame_get_column_data(view: V, line: usize, column_data: &mut ViewColumnData)
     true
 }
 
+#[cold]
+#[inline(never)]
 fn check_blame_commit(blame: &Blame, check_null_id: bool) -> bool {
     match blame_commit(blame) {
         None => report!("Commit data not loaded yet"),
@@ -449,6 +451,8 @@ fn setup_blame_parent_line(view: V, blame: &Blame) {
     io_done(&mut io);
 }
 
+#[cold]
+#[inline(never)]
 fn blame_go_forward(view: V, blame: &Blame, parent: bool) {
     let state = view.private::<BlameState>();
     let history_state = &state.history_state;
@@ -484,6 +488,8 @@ fn blame_go_forward(view: V, blame: &Blame, parent: bool) {
     reload_view(view);
 }
 
+#[cold]
+#[inline(never)]
 fn blame_go_back(view: V) {
     let mut view = view;
     let mut history_state = BlameHistoryState::default();

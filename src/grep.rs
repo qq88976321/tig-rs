@@ -161,6 +161,8 @@ static GREP_ARGS: [&str; 6] = ["git", "grep", "--no-color", "-n", "-z", "--full-
 /// `static const char **grep_argv`
 static GREP_ARGV: Global<Argv> = Global::new(Argv::new());
 
+#[cold]
+#[inline(never)]
 fn grep_prompt() -> bool {
     let mut argv = Argv::new();
     let grep = read_prompt(b"grep: ");
@@ -180,6 +182,7 @@ fn grep_prompt() -> bool {
 }
 
 /// C `open_grep_view(prev)`.
+#[inline(never)]
 pub fn open_grep_view(prev: Option<V>) {
     let mut view = grep_view();
     let in_grep_view = prev == Some(view);

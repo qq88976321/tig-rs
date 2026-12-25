@@ -845,6 +845,7 @@ pub fn exec_run_request(mut view: V, req: &mut RunRequest) -> Request {
     request
 }
 
+#[inline(never)]
 pub fn open_prompt(view: V) -> Request {
     let mut argv = Argv::new();
 

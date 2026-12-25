@@ -649,7 +649,7 @@ pub fn get_keys(keymap: KeymapRef, request: Request, all: bool) -> BString {
 }
 
 /// `get_view_key(view, request)`.  The view's keymap must have been set (`load_view()`).
-#[inline]
+#[inline(never)]
 pub fn get_view_key(view: crate::view::V, request: Request) -> BString {
     get_keys(view.keymap.expect("view keymap"), request, false)
 }

@@ -48,6 +48,7 @@ enum UpdateT {
 use UpdateT::*;
 
 /// C `open_stage_view(prev, status, type, flags)`; `status` `None` is C `NULL`.
+#[inline(never)]
 pub fn open_stage_view(prev: Option<V>, status: Option<&Status>, type_: LineType, flags: OpenFlags) {
     if type_ != LineType(0) {
         *STAGE_LINE_TYPE.get() = type_;
@@ -300,6 +301,8 @@ fn stage_update(mut view: V, line: usize, update_type: UpdateT) -> bool {
     true
 }
 
+#[cold]
+#[inline(never)]
 fn stage_revert(view: V, line: usize) -> bool {
     let mut chunk = None;
 
@@ -450,6 +453,8 @@ fn stage_split_chunk(view: V, chunk_start: Option<usize>) {
     }
 }
 
+#[cold]
+#[inline(never)]
 fn stage_exists(view: V, status: &Status, type_: LineType) -> bool {
     let Some(parent) = view.parent else {
         return false;
@@ -476,6 +481,8 @@ fn stage_chunk_is_wrapped(view: V, line: usize) -> bool {
     view.line[pos..=line].iter().any(|line| line.wrapped())
 }
 
+#[cold]
+#[inline(never)]
 fn find_deleted_line_in_head(view: V, line: usize) -> bool {
     let mut io = Io::new();
     let mut file_status = Status::new();

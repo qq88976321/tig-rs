@@ -12,7 +12,9 @@
 /// C `error(fmt, ...)`: remember the message, evaluate to `ERROR_CUSTOM_MESSAGE`.
 #[macro_export]
 macro_rules! error {
-    ($($arg:tt)*) => { $crate::util::error(&$crate::bformat!($($arg)*)) };
+    ($fmt:expr $(, $arg:expr)* $(,)?) => {
+        $crate::util::error_format(::core::convert::AsRef::<[u8]>::as_ref($fmt), &[$($crate::string::BArg::barg(&$arg)),*])
+    };
 }
 
 /// C `success(fmt, ...)`: remember the message, evaluate to `SUCCESS`.
@@ -24,19 +26,25 @@ macro_rules! success {
 /// C `die(fmt, ...)`: restore the terminal, print `tig: <msg>` and exit(1).  Type `!`.
 #[macro_export]
 macro_rules! die {
-    ($($arg:tt)*) => { $crate::util::die(&$crate::bformat!($($arg)*)) };
+    ($fmt:expr $(, $arg:expr)* $(,)?) => {
+        $crate::util::die_format(::core::convert::AsRef::<[u8]>::as_ref($fmt), &[$($crate::string::BArg::barg(&$arg)),*])
+    };
 }
 
 /// C `warn(fmt, ...)`: print `tig warning: <msg>` to stderr.
 #[macro_export]
 macro_rules! warn {
-    ($($arg:tt)*) => { $crate::util::warn(&$crate::bformat!($($arg)*)) };
+    ($fmt:expr $(, $arg:expr)* $(,)?) => {
+        $crate::util::warn_format(::core::convert::AsRef::<[u8]>::as_ref($fmt), &[$($crate::string::BArg::barg(&$arg)),*])
+    };
 }
 
 /// C `report(fmt, ...)`: show a message in the status line.
 #[macro_export]
 macro_rules! report {
-    ($($arg:tt)*) => { $crate::display::report(&$crate::bformat!($($arg)*)) };
+    ($fmt:expr $(, $arg:expr)* $(,)?) => {
+        $crate::display::report_format(::core::convert::AsRef::<[u8]>::as_ref($fmt), &[$($crate::string::BArg::barg(&$arg)),*])
+    };
 }
 
 /// C `update_status(fmt, ...)`.

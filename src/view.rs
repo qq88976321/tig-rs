@@ -938,6 +938,7 @@ pub fn view_has_column(view: V, id: ViewColumnType) -> bool {
 }
 
 /// `view_column_name(id)`.
+#[inline(never)]
 pub fn view_column_name(id: ViewColumnType) -> BString {
     enum_name(VIEW_COLUMN_TYPE_MAP.entries[id as usize].name)
 }
@@ -1827,6 +1828,7 @@ pub fn update_view_title(view: V) {
  * View opening
  */
 
+#[inline(never)]
 pub fn split_view(mut prev: V, mut view: V) {
     let nviews = displayed_views();
     let (height, width) = curses::getmaxyx(curses::stdscr());

@@ -805,6 +805,8 @@ pub fn io_error(io: &Io) -> i32 {
 }
 
 /// C `io_strerror(io)`: `strerror(io->error)` as bytes.
+#[cold]
+#[inline(never)]
 pub fn io_strerror(io: &Io) -> BString {
     unsafe { crate::string::from_cstr(libc::strerror(io.error)).unwrap_or(b"").to_vec() }
 }

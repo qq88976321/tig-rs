@@ -329,6 +329,7 @@ fn diff_common_read_diff_wdiff_cells(context: &mut DiffStatContext) {
     diff_common_add_cell(context, rest, true);
 }
 
+#[inline(never)]
 fn diff_common_read_diff_wdiff(view: V, text: &[u8]) -> bool {
     let mut context = DiffStatContext::new(text, LINE_DEFAULT, false);
 
@@ -740,6 +741,8 @@ pub fn diff_get_lineno(view: V, line: usize, old: bool) -> u32 {
     lineno
 }
 
+#[cold]
+#[inline(never)]
 fn diff_trace_origin(view: V, request: Request, line: usize) -> Request {
     let commit_line = find_prev_line_by_type(view, line, LINE_COMMIT);
     let mut id = Rev::new();

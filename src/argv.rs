@@ -315,24 +315,24 @@ fn parse_arg(buf: &mut [u8], cmd: &mut usize, remove_quotes: bool) -> Option<(us
     }
 }
 
-/// C `split_argv_string(argv, &argc, cmd, remove_quotes)`.
-fn split_argv_string(argv: &mut Argv, cmd: &[u8], remove_quotes: bool) -> bool {
-    /* C splits the caller's buffer in place; work on a NUL-terminated copy. */
-    let mut buf: Vec<u8> = Vec::with_capacity(cmd.len() + 1);
-    buf.extend_from_slice(cstr(cmd));
-    buf.push(0);
+/// The argument splitting loop of C `split_argv_string()`.  `buf` is the NUL-terminated
+/// command, split in place like in C; the arguments are returned as `(start, end)` offsets
+/// into it.  `argc` is the number of arguments the caller already has (they count against
+/// `SIZEOF_ARG`).  Returns the number of arguments found and whether the limit was kept.
+pub fn split_argv_buffer(buf: &mut [u8], remove_quotes: bool, argc: usize, args: &mut [(u32, u32); SIZEOF_ARG]) -> (usize, bool) {
     /* Offset of the terminating NUL of the unparsed rest. */
     let mut end = buf.len() - 1;
     let mut cmd = 0;
-    let argv = argv.vec();
+    let mut count = 0;
 
-    while buf[cmd] != 0 && argv.len() < SIZEOF_ARG {
-        let (arg, next) = match parse_arg(&mut buf, &mut cmd, remove_quotes) {
+    while buf[cmd] != 0 && argc + count < SIZEOF_ARG {
+        let (arg, next) = match parse_arg(buf, &mut cmd, remove_quotes) {
             Some(arg) => arg,
             None => break,
         };
 
-        argv.push(buf[arg..next].to_vec());
+        args[count] = (arg as u32, next as u32);
+        count += 1;
 
         /* cmd = string_trim(cmd); */
         while isspace(buf[cmd]) {
@@ -346,7 +346,25 @@ fn split_argv_string(argv: &mut Argv, cmd: &[u8], remove_quotes: bool) -> bool {
         }
     }
 
-    argv.len() < SIZEOF_ARG
+    (count, argc + count < SIZEOF_ARG)
+}
+
+/// C `split_argv_string(argv, &argc, cmd, remove_quotes)`.
+fn split_argv_string(argv: &mut Argv, cmd: &[u8], remove_quotes: bool) -> bool {
+    /* C splits the caller's buffer in place; work on a NUL-terminated copy. */
+    let mut buf: Vec<u8> = Vec::with_capacity(cmd.len() + 1);
+    buf.extend_from_slice(cstr(cmd));
+    buf.push(0);
+    let mut args = [(0u32, 0u32); SIZEOF_ARG];
+    let argv = argv.vec();
+    let (count, ok) = split_argv_buffer(&mut buf, remove_quotes, argv.len(), &mut args);
+
+    argv.reserve(count);
+    for &(arg, next) in &args[..count] {
+        argv.push(buf[arg as usize..next as usize].to_vec());
+    }
+
+    ok
 }
 
 /// C `argv_from_string_no_quotes(argv, &argc, cmd)`: split `cmd` on blanks, honouring and
@@ -687,6 +705,7 @@ fn format_var_expand(format: &mut FormatContext, var: &FormatVar) -> bool {
 
 /// C `format_expand_arg(format, name, end)`: `name` starts at the `%(` of the variable and
 /// runs to the end of the argument, `end` is the offset in `name` just after the `)`.
+#[inline(never)]
 fn format_expand_arg(format: &mut FormatContext, name: &[u8], end: usize) -> bool {
     if prefixcmp(name, b"%(prompt") == 0 {
         let mut prompt: &[u8] = b"Command argument: ";

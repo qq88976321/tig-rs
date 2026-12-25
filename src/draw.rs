@@ -788,6 +788,7 @@ pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
 /// The window text read back by `draw_view_line_search_result()` (C: `malloc()`ed).
 static SEARCH_RESULT_BUF: Global<BString> = Global::new(Vec::new());
 
+#[inline(never)]
 fn draw_view_line_search_result(view: V, lineno: u32) {
     let bufsize = (view.width as usize).wrapping_mul(4);
     let buf = SEARCH_RESULT_BUF.get();

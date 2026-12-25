@@ -111,6 +111,7 @@ pub fn help_view() -> V {
 }
 
 /// `open_help_view(prev, flags)`
+#[inline(never)]
 pub fn open_help_view(prev: Option<V>, mut flags: OpenFlags) {
     let prev_view = prev.expect("open_help_view: no previous view");
     if update_keymap_visibility(prev_view.name.as_bytes()) {

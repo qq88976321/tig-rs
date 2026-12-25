@@ -20,7 +20,7 @@
 
 use std::io::Write;
 
-use crate::argv::{argv_append, argv_append_array, argv_contains, argv_containsn, argv_copy, argv_from_string, Argv};
+use crate::argv::{argv_append, argv_append_array, argv_contains, argv_containsn, argv_copy, argv_from_string, split_argv_buffer, Argv, SIZEOF_ARG};
 use crate::curses;
 use crate::io::{
     encoding_arg_clear, encoding_open, io_done, io_error, io_read, io_run_load, io_strerror, path_expand, Encoding, Io,
@@ -687,6 +687,7 @@ fn find_option_info_by_value(value: usize) -> Option<&'static mut OptionInfo> {
     option_info().iter_mut().find(|option| option.value.addr() == value)
 }
 
+#[inline(never)]
 fn mark_option_seen(value: usize) {
     if let Some(option) = find_option_info_by_value(value) {
         option.seen = true;
@@ -1706,6 +1707,8 @@ fn option_bind_command(argv: &[&[u8]]) -> StatusCode {
     add_keybinding(keymap, request, &key[..keys])
 }
 
+#[cold]
+#[inline(never)]
 fn option_source_command(argv: &[&[u8]]) -> StatusCode {
     let argc = argv.len();
     let mut quiet = false;
@@ -1776,6 +1779,9 @@ fn comment_start(s: &[u8]) -> usize {
     memchr(s, b'#').unwrap_or(s.len())
 }
 
+/// Scratch buffer of [`read_option`].
+static READ_OPTION_BUF: Global<Vec<u8>> = Global::new(Vec::new());
+
 fn read_option(opt: &[u8], value: &[u8], config: &mut ConfigState) -> StatusCode {
     let mut status = ERROR_NO_OPTION_VALUE;
 
@@ -1789,13 +1795,28 @@ fn read_option(opt: &[u8], value: &[u8], config: &mut ConfigState) -> StatusCode
     if optlen == opt.len() {
         /* Look for comment endings in the value. */
         let value = &value[..comment_start(value)];
-        let mut argv = Argv::new();
 
-        if !argv_from_string(&mut argv, value) {
+        /* argv_from_string() + set_option(), splitting a reused copy of the value in place
+         * (as C does with the line itself) instead of allocating every argument.  The
+         * buffer is taken out of its slot for the duration: `source` commands nest. */
+        let mut buf = std::mem::take(READ_OPTION_BUF.get());
+        let mut args = [(0u32, 0u32); SIZEOF_ARG];
+
+        buf.clear();
+        buf.extend_from_slice(cstr(value));
+        buf.push(0);
+        let (argc, ok) = split_argv_buffer(&mut buf, false, 0, &mut args);
+        if !ok {
             status = error!("Too many option arguments for %s", opt);
         } else {
-            status = set_option(opt, &argv);
+            let mut argv: [&[u8]; SIZEOF_ARG] = [b""; SIZEOF_ARG];
+
+            for (arg, &(start, end)) in argv.iter_mut().zip(&args[..argc]) {
+                *arg = &buf[start as usize..end as usize];
+            }
+            status = set_option_argv(opt, &argv[..argc]);
         }
+        *READ_OPTION_BUF.get() = buf;
     }
 
     if status != SUCCESS {
@@ -1910,6 +1931,7 @@ fn load_option_file(path: &[u8]) -> StatusCode {
     SUCCESS
 }
 
+#[inline(never)]
 pub fn load_options() -> StatusCode {
     let mut tigrc_user = getenv("TIGRC_USER");
     let mut tigrc_system = getenv("TIGRC_SYSTEM");
@@ -2449,6 +2471,7 @@ fn read_repo_config_option(name: &[u8], value: &[u8]) -> StatusCode {
     SUCCESS
 }
 
+#[inline(never)]
 pub fn load_git_config() -> StatusCode {
     let mut io = Io::new();
     let config_list_argv = argv!["git", "config", "--list"];

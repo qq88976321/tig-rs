@@ -129,6 +129,8 @@ pub static TOGGLE_MENU_ITEMS: [crate::prompt::MenuItem; 18] = {
  * Option management
  */
 
+#[cold]
+#[inline(never)]
 fn toggle_option(view: V) {
     let mut i = 0;
 
@@ -144,6 +146,7 @@ fn toggle_option(view: V) {
  * View opening
  */
 
+#[inline(never)]
 fn open_run_request(view: V, request: Request) -> Request {
     let Some(req) = get_run_request(request) else {
         report!("Unknown run request");
@@ -159,6 +162,7 @@ fn open_run_request(view: V, request: Request) -> Request {
 
 /// C `view_driver(view, request)`; `view` is `None` (C `NULL`) until the first view has
 /// been opened.
+#[inline(never)]
 fn view_driver(view: Option<V>, request: Request) -> bool {
     let mut request = request;
 
@@ -410,6 +414,7 @@ fn filter_rev_parse(args: &mut Argv, arg1: &str, arg2: &str, argv: &[BString]) -
     io.status == 0
 }
 
+#[inline(never)]
 fn filter_options(argv: Argv, request: Request) {
     let mut argv = argv;
     let mut flags = Argv::new();
@@ -492,6 +497,7 @@ fn ncurses_version() -> BString {
     version.strip_prefix(b"ncurses ").unwrap_or(version).to_vec()
 }
 
+#[inline(never)]
 fn parse_options(argv: &[Vec<u8>], pager_mode: bool) -> Request {
     let argc = argv.len();
     let mut request;
@@ -579,6 +585,7 @@ fn parse_options(argv: &[Vec<u8>], pager_mode: bool) -> Request {
     request
 }
 
+#[inline(never)]
 fn open_pager_mode(request: Request) -> Request {
     if request == REQ_VIEW_PAGER {
         /* Detect if the user requested the main view. */
@@ -616,6 +623,8 @@ fn find_clicked_view(event: &MEVENT) -> Option<V> {
     None
 }
 
+#[cold]
+#[inline(never)]
 fn handle_mouse_event() -> Request {
     let mut event = MEVENT::default();
 

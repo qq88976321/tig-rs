@@ -884,6 +884,8 @@ pub fn status_update_files(mut view: V, line: usize) -> bool {
     io_done(&mut io) && result && written
 }
 
+#[cold]
+#[inline(never)]
 fn status_update(mut view: V) -> bool {
     let line = view.pos.lineno;
 
@@ -968,6 +970,8 @@ pub fn status_revert(status: Option<&mut Status>, type_: LineType, has_none: boo
     false
 }
 
+#[cold]
+#[inline(never)]
 fn open_mergetool(file: &[u8]) {
     let mergetool_argv = argv!["git", "mergetool", file];
     let exec_dir = repo().exec_dir.clone();

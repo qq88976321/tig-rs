@@ -292,6 +292,7 @@ fn main_add_changes(view: V, parent: &[u8]) -> bool {
 }
 
 /// C `main_check_argv(view, argv)` with `argv == opt_rev_args` (the only caller).
+#[inline(never)]
 fn main_check_argv(view: V) -> bool {
     let mut with_reflog = false;
     let mut i = 0;

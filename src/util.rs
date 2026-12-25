@@ -123,6 +123,37 @@ pub fn error(msg: &[u8]) -> StatusCode {
     ERROR_CUSTOM_MESSAGE
 }
 
+/// The out-of-line body of [`error!`]: format, then [`error`].  Errors are the exception, so
+/// each use costs its caller one call instead of the inlined formatting sequence.
+#[cold]
+#[inline(never)]
+pub fn error_format(fmt: &[u8], args: &[crate::string::Arg<'_>]) -> StatusCode {
+    let mut msg = Vec::new();
+
+    crate::string::bprintf(&mut msg, fmt, args);
+    error(&msg)
+}
+
+/// The out-of-line body of [`warn!`].
+#[cold]
+#[inline(never)]
+pub fn warn_format(fmt: &[u8], args: &[crate::string::Arg<'_>]) {
+    let mut msg = Vec::new();
+
+    crate::string::bprintf(&mut msg, fmt, args);
+    warn(&msg)
+}
+
+/// The out-of-line body of [`die!`].
+#[cold]
+#[inline(never)]
+pub fn die_format(fmt: &[u8], args: &[crate::string::Arg<'_>]) -> ! {
+    let mut msg = Vec::new();
+
+    crate::string::bprintf(&mut msg, fmt, args);
+    die(&msg)
+}
+
 /// C `success(fmt, ...)` with the message already formatted; use the [`success!`] macro.
 pub fn success(msg: &[u8]) -> StatusCode {
     let buf = STATUS_CUSTOM_MESSAGE.get();
@@ -311,6 +342,7 @@ struct DateBuf {
 
 static DATE_BUF: Global<DateBuf> = Global::new(DateBuf { buf: [0; SIZEOF_STR], format: Vec::new(), text: Vec::new() });
 
+#[inline(never)]
 fn get_relative_date(time: &Time, compact: bool) -> &'static [u8] {
     let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
     let timestamp: libc::time_t = time.sec.wrapping_add(time.tz as libc::time_t);
@@ -447,6 +479,7 @@ pub fn mkdate(time: Option<&Time>, date: Date, local: bool, custom_format: Optio
 
 /// The general part of C `mkdate()`: libc `gmtime_r`/`localtime_r` + `strftime`.  Returns
 /// the length of the text in `state.buf`, 0 where C returns NULL.
+#[inline(never)]
 fn mkdate_strftime(time: &Time, local: bool, custom_format: Option<&[u8]>, state: &mut DateBuf) -> usize {
     let format: &[u8] = match custom_format {
         Some(custom_format) => cstr(custom_format),
@@ -597,6 +630,7 @@ fn is_initial_sep(c: u8) -> bool {
     isspace(c) || ispunct(c) || c == b'@' || c == b'-'
 }
 
+#[inline(never)]
 fn get_author_initials(author: &[u8]) -> &'static [u8] {
     static INITIALS: Global<[u8; 256]> = Global::new([0; 256]);
     let initials = INITIALS.get();
