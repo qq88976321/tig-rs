@@ -1,0 +1,51 @@
+#!/bin/sh
+#
+# Test that the '?' flag asks for confirmation before internal commands (PR #1378).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=5
+
+tigrc <<EOF
+bind generic x ?:toggle line-number
+bind generic X ?<:toggle date
+EOF
+
+steps '
+	xn
+	:save-display declined.screen
+	xy
+	:save-display confirmed.screen
+	Xn
+	:save-display declined-exit.screen
+	Xy
+	:save-display not-reached.screen
+'
+
+git_clone 'repo-one'
+
+test_tig
+
+assert_equals 'declined.screen' <<EOF
+2010-04-07 05:37 +0000 Max Power             o [master] {origin/master} {origin/
+2010-03-29 17:15 +0000 Jørgen Thygesen Brahe o Commit 10 D
+2010-03-21 04:53 +0000 作者                  o Commit 10 C
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              6%
+EOF
+
+assert_equals 'confirmed.screen' <<EOF
+  1x 2010-04-07 05:37 +0000 Max Power             o [master] {origin/master} {or
+   x 2010-03-29 17:15 +0000 Jørgen Thygesen Brahe o Commit 10 D
+   x 2010-03-21 04:53 +0000 作者                  o Commit 10 C
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              6%
+EOF
+
+assert_equals 'declined-exit.screen' <<EOF
+  1x 2010-04-07 05:37 +0000 Max Power             o [master] {origin/master} {or
+   x 2010-03-29 17:15 +0000 Jørgen Thygesen Brahe o Commit 10 D
+   x 2010-03-21 04:53 +0000 作者                  o Commit 10 C
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              6%
+EOF
+
+assert_not_exists 'not-reached.screen'

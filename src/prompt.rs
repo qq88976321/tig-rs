@@ -801,7 +801,7 @@ fn run_prompt_command_do(view: Option<V>, argv: &[&[u8]]) -> Request {
 
 pub fn exec_run_request(mut view: V, req: &mut RunRequest) -> Request {
     let mut argv = Argv::new();
-    let mut confirmed = false;
+    let mut confirmed;
     let mut request = REQ_NONE;
     let mut cmd = BString::new();
     let mut req_argv = Argv::new();
@@ -818,25 +818,26 @@ pub fn exec_run_request(mut view: V, req: &mut RunRequest) -> Request {
         return REQ_NONE;
     }
 
-    if req_flags.internal {
-        request = run_prompt_command(Some(view), &argv);
-    } else {
-        confirmed = !req_flags.confirm;
+    /* PR #1378: the confirmation also applies to internal commands. */
+    confirmed = !req_flags.confirm;
 
-        if req_flags.confirm {
-            let mut cmd = BString::new();
-            let mut prompt = BString::new();
-            let and_exit = if req_flags.exit { " and exit" } else { "" };
+    if req_flags.confirm {
+        let mut cmd = BString::new();
+        let mut prompt = BString::new();
+        let and_exit = if req_flags.exit { " and exit" } else { "" };
 
-            if argv_to_string_quoted(&argv, &mut cmd, SIZEOF_STR, b" ")
-                && string_format!(prompt, SIZEOF_STR, "Run `%s`%s?", cmd, and_exit)
-                && prompt_yesno(&prompt)
-            {
-                confirmed = true;
-            }
+        if argv_to_string_quoted(&argv, &mut cmd, SIZEOF_STR, b" ")
+            && string_format!(prompt, SIZEOF_STR, "Run `%s`%s?", cmd, and_exit)
+            && prompt_yesno(&prompt)
+        {
+            confirmed = true;
         }
+    }
 
-        if confirmed {
+    if confirmed {
+        if req_flags.internal {
+            request = run_prompt_command(Some(view), &argv);
+        } else {
             let cdup = repo().cdup.clone();
 
             open_external_viewer(&argv, Some(&cdup), req_flags.silent, !req_flags.exit, req_flags.echo, req_flags.quick, false, b"");
