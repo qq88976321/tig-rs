@@ -30,6 +30,7 @@ use crate::types::ViewColumnType;
 use crate::ui::open_file_finder;
 use crate::util::{Global, StatusCode};
 use crate::view::*;
+use crate::wrap::view_line_of;
 
 /// `struct blob_state`: the blob view's private state.
 #[derive(Debug, Default)]
@@ -172,7 +173,7 @@ fn blob_open(view: V, flags: OpenFlags) -> StatusCode {
 fn blob_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     let Some(buf) = buf else {
         if view.env().goto_lineno > 0 {
-            select_view_line(view, view.env().goto_lineno as usize);
+            select_view_line(view, view_line_of(view, view.env().goto_lineno as usize + 1));
             view.env().goto_lineno = 0;
         }
         return true;
@@ -189,7 +190,7 @@ fn blob_select(view: V, line: usize) {
     if let Some(file) = &state.file {
         string_format!(view.env().file, SIZEOF_STR, "%s", file);
     }
-    view.env().lineno = view.pos.lineno as u64 + 1;
+    view.env().lineno = view.line[line].lineno() as u64;
     string_ncopy(&mut view.env().text, SIZEOF_STR, text);
 }
 
@@ -248,16 +249,16 @@ fn blob_request(view: V, request: Request, line: usize) -> Request {
 
         REQ_VIEW_BLAME => {
             string_ncopy(&mut view.env().ref_, SIZEOF_STR, &state.commit);
-            view.env().goto_lineno = line as u64;
+            view.env().goto_lineno = view.line[line].lineno() as u64 - 1;
             request
         }
 
         REQ_EDIT => {
             match &state.file {
-                Some(file) => open_editor(file, line as u32 + 1),
+                Some(file) => open_editor(file, view.line[line].lineno()),
                 None => {
                     let name = basename(&mut view.ref_);
-                    open_blob_editor(&view.vid, Some(&name), line as u32 + 1);
+                    open_blob_editor(&view.vid, Some(&name), view.line[line].lineno());
                 }
             }
             REQ_NONE

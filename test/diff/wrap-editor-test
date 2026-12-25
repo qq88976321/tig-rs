@@ -1,0 +1,72 @@
+#!/bin/sh
+#
+# The parts of a wrapped line count as one line when a file is opened at the line of a diff
+# or blob, and when the diff is reloaded.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=40
+export LINES=30
+export GIT_EDITOR=\$EDITOR
+
+tigrc <<EOF
+set wrap-lines = true
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	seq 1 6 | sed 's/$/ 0123456789 abcdefghijklmnopqrstuvwxyz/' > file
+	git add file
+	git_commit -m 'Initial commit'
+	sed 's/^5 /five /' file > file.new
+	mv file.new file
+	git_commit -am 'Change line 5'
+}
+
+steps '
+	:/3 0123
+	:edit
+	:/five
+	:edit
+	:move-down
+	:edit
+	:/6 0123
+	:edit
+'
+test_tig show
+
+assert_equals 'editor.log' <<EOF
++3 file
+3 0123456789 abcdefghijklmnopqrstuvwxyz
++5 file
+five 0123456789 abcdefghijklmnopqrstuvwxyz
++5 file
+five 0123456789 abcdefghijklmnopqrstuvwxyz
++6 file
+6 0123456789 abcdefghijklmnopqrstuvwxyz
+EOF
+
+rm "$HOME/editor.log"
+export COLUMNS=30
+
+steps '
+	:4
+	:enter
+	:edit
+	:view-next
+	:5
+	:enter
+	:edit
+'
+# Enter opens the file at the found line, or goes there when it is open already.
+test_tig grep -e 3 -e abc
+
+assert_equals 'editor.log' <<EOF
++3 file
+3 0123456789 abcdefghijklmnopqrstuvwxyz
++4 file
+4 0123456789 abcdefghijklmnopqrstuvwxyz
+EOF

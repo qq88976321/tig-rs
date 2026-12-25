@@ -28,6 +28,7 @@ use crate::tig::{SIZEOF_REF, SIZEOF_STR};
 use crate::types::{ViewColumnType, FILENAME_ALWAYS, FILENAME_NO};
 use crate::util::{detach, Global, StatusCode};
 use crate::view::*;
+use crate::wrap::view_line_of;
 
 /// `struct grep_line`: the row type of the grep view (matched lines only; 16 bytes).  The
 /// text lives in the row store's arena, the file name (C: pointer into the `get_path()`
@@ -261,7 +262,7 @@ fn grep_request(view: V, request: Request, line: usize) -> Request {
                 && view_is_displayed(file_view)
             {
                 if !grep.text.is_empty() {
-                    select_view_line(file_view, grep.lineno as usize);
+                    select_view_line(file_view, view_line_of(file_view, grep.lineno as usize + 1));
                     update_view_title(file_view);
                 }
             } else {

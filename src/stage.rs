@@ -39,6 +39,7 @@ use crate::types::ViewColumnType;
 use crate::util::{Global, StatusCode, SUCCESS};
 use crate::view::*;
 use crate::watch::*;
+use crate::wrap::wrapped_line_start;
 
 static STAGE_STATUS: Global<Status> = Global::new(Status::new());
 /// C `static enum line_type stage_line_type`; zero (`LineType(0)`) means "no stage content".
@@ -98,16 +99,6 @@ fn stage_diff_done(view: V, line: usize, end: usize) -> bool {
 #[inline]
 fn stage_line_is_wrapped(view: V, line: usize) -> bool {
     line < view.lines() && view.line[line].wrapped()
-}
-
-/// The first view line of the (possibly wrapped) text line that `line` belongs to.
-fn stage_line_start(view: V, line: usize) -> usize {
-    let mut line = line;
-
-    while line > 0 && view.line[line].wrapped() {
-        line -= 1;
-    }
-    line
 }
 
 /* The patch for `git apply` is collected in `out` and written to the io in one piece by
@@ -270,7 +261,7 @@ fn stage_apply_chunk(view: V, chunk: usize, single: Option<usize>, revert: bool,
     let Some(diff_hdr) = find_prev_line_by_type(view, chunk, LINE_DIFF_HEADER) else {
         return false;
     };
-    let diff_hdr = stage_line_start(view, diff_hdr);
+    let diff_hdr = wrapped_line_start(view, diff_hdr);
 
     if opt().diff_noprefix {
         apply_argv[argc] = b"-p0";
@@ -310,7 +301,7 @@ fn stage_apply_chunk(view: V, chunk: usize, single: Option<usize>, revert: bool,
 /// chunks: an empty file that was added or deleted, a pure rename or copy, a mode change.
 /// The stage view cannot update those chunk by chunk; their header alone is a complete patch.
 fn stage_chunkless_file(view: V, line: usize) -> Option<usize> {
-    let header = stage_line_start(view, find_prev_line_by_type(view, line, LINE_DIFF_HEADER)?);
+    let header = wrapped_line_start(view, find_prev_line_by_type(view, line, LINE_DIFF_HEADER)?);
     let mut pos = header + 1;
 
     while pos < view.lines() {
@@ -747,7 +738,7 @@ fn stage_request(view: V, request: Request, line: usize) -> Request {
                 report!("Please select a change to stage");
                 return REQ_NONE;
             }
-            if !stage_update(view, stage_line_start(view, line), UPDATE_SINGLE_LINE) {
+            if !stage_update(view, wrapped_line_start(view, line), UPDATE_SINGLE_LINE) {
                 return REQ_NONE;
             }
         }
@@ -761,7 +752,7 @@ fn stage_request(view: V, request: Request, line: usize) -> Request {
                 report!("Please select a change to stage");
                 return REQ_NONE;
             }
-            if !stage_update(view, stage_line_start(view, line), UPDATE_PART) {
+            if !stage_update(view, wrapped_line_start(view, line), UPDATE_PART) {
                 return REQ_NONE;
             }
         }

@@ -105,6 +105,24 @@ impl CellSplitter<'_> {
     }
 }
 
+/// The first view line of the (possibly wrapped) text line that `line` belongs to.
+pub fn wrapped_line_start(view: V, line: usize) -> usize {
+    let mut line = line;
+
+    while line > 0 && view.line[line].wrapped() {
+        line -= 1;
+    }
+    line
+}
+
+/// The view line where text line number `lineno` (counted from 1) starts.
+pub fn view_line_of(view: V, lineno: usize) -> usize {
+    if view.wrap_width.is_none() {
+        return lineno.saturating_sub(1);
+    }
+    view.line.partition_point(|line| (line.lineno() as usize) < lineno)
+}
+
 /// Append `text`, coloured by `cells` (`None`: all of it as `type_`), split over as many
 /// view lines as it needs.  Returns the index of the first one.
 pub fn add_wrapped_line(mut view: V, text: &[u8], type_: LineType, cells: Option<&[BoxCell]>) -> Option<usize> {

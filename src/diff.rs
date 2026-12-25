@@ -33,7 +33,7 @@ use crate::tig::{SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::types::ViewColumnType;
 use crate::util::{get_status_message, Global, StatusCode, SUCCESS};
 use crate::view::*;
-use crate::wrap::add_wrapped_line;
+use crate::wrap::{add_wrapped_line, wrapped_line_start};
 use std::ops::Range;
 
 /// `struct diff_state`: private state of the diff and pager views; embedded in
@@ -758,6 +758,9 @@ pub fn diff_restore_line(view: V, state: &mut DiffState) {
                 lineno = lineno.wrapping_add(1);
             }
             line += 1;
+            while view_has_line(view, line) && view.line[line].wrapped() {
+                line += 1;
+            }
         }
     }
 }
@@ -914,7 +917,12 @@ pub fn diff_get_lineno(view: V, line: usize, old: bool) -> u32 {
 
     let mut lineno = if old { chunk_header.old.position } else { chunk_header.new.position } as u32;
 
+    let line = wrapped_line_start(view, line);
+
     for chunk in &view.line[chunk + 1..line.max(chunk + 1)] {
+        if chunk.wrapped() {
+            continue;
+        }
         if if old { diff_line_has_old(chunk) } else { diff_line_has_new(chunk) } {
             lineno = lineno.wrapping_add(1);
         }
