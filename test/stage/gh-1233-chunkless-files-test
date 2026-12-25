@@ -1,0 +1,194 @@
+#!/bin/sh
+#
+# Unstage files whose diff has no chunks: empty and renamed files (GitHub issue #1233).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=20
+
+git_init
+
+test_setup_work_dir()
+{
+	git_add a "$(seq 1 30)"
+	git_add keep "x"
+	git_commit --message="Initial commit"
+	: > blank
+	git add blank
+	git mv a c
+	printf 'y\n' >> keep
+	git add keep
+}
+
+# Stage view of all staged changes, opened from the main view.
+tig_script 'file' '
+	:enter
+	:view-diff
+	:save-display staged.screen
+	:11
+	:status-update
+	:save-display unstage-rename.screen
+	:6
+	:status-update
+	:save-display unstage-blank.screen
+'
+test_tig
+in_work_dir git status --short > file.status
+
+in_work_dir git add -A
+in_work_dir git checkout -q HEAD -- keep
+
+# Only files without chunks; update everything from the diff stat.
+tig_script 'all' '
+	:enter
+	:view-diff
+	:save-display all-staged.screen
+	:1
+	:status-update
+'
+test_tig
+in_work_dir git status --short > all.status
+
+in_work_dir git add -A
+
+# Stage view of all staged changes, opened from the status view.
+tig_script 'status' '
+	:2
+	:enter
+	:maximize
+	:9
+	:status-update
+	:save-display status-unstage-rename.screen
+'
+test_tig status
+in_work_dir git status --short > status.status
+
+assert_equals 'staged.screen' <<EOF
+ blank  | 0
+ a => c | 0
+ keep   | 2 +-
+ 3 files changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/blank b/blank
+new file mode 100644
+index 0000000..e69de29
+diff --git a/a b/c
+similarity index 100%
+rename from a
+rename to c
+diff --git a/keep b/keep
+index c1b0730..5aad937 100644
+--- a/keep
++++ b/keep
+@@ -1 +1 @@
+-x
+[stage] Press '<Enter>' to jump to file diff - line 1 of 20                  90%
+EOF
+
+assert_equals 'unstage-rename.screen' <<EOF
+ blank | 0
+ keep  | 2 +-
+ 2 files changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/blank b/blank
+new file mode 100644
+index 0000000..e69de29
+diff --git a/keep b/keep
+index c1b0730..5aad937 100644
+--- a/keep
++++ b/keep
+@@ -1 +1 @@
+-x
+\ No newline at end of file
++xy
+
+
+
+[stage] Staged changes to 'keep' - line 11 of 15                            100%
+EOF
+
+assert_equals 'unstage-blank.screen' <<EOF
+ keep | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/keep b/keep
+index c1b0730..5aad937 100644
+--- a/keep
++++ b/keep
+@@ -1 +1 @@
+-x
+\ No newline at end of file
++xy
+
+
+
+
+
+
+
+[stage] Staged changes to 'keep' - line 6 of 11                             100%
+EOF
+
+assert_equals 'file.status' <<EOF
+ D a
+M  keep
+?? blank
+?? c
+EOF
+
+assert_equals 'all-staged.screen' <<EOF
+ blank  | 0
+ a => c | 0
+ 2 files changed, 0 insertions(+), 0 deletions(-)
+
+diff --git a/blank b/blank
+new file mode 100644
+index 0000000..e69de29
+diff --git a/a b/c
+similarity index 100%
+rename from a
+rename to c
+
+
+
+
+
+
+
+[stage] Press '<Enter>' to jump to file diff - line 1 of 11                 100%
+EOF
+
+assert_equals 'all.status' <<EOF
+ D a
+?? blank
+?? c
+EOF
+
+assert_equals 'status-unstage-rename.screen' <<EOF
+ blank | 0
+ 1 file changed, 0 insertions(+), 0 deletions(-)
+
+diff --git a/blank b/blank
+new file mode 100644
+index 0000000..e69de29
+
+
+
+
+
+
+
+
+
+
+
+
+[stage] Staged changes - line 6 of 6                                        100%
+EOF
+
+assert_equals 'status.status' <<EOF
+ D a
+A  blank
+?? c
+EOF

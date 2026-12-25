@@ -57,6 +57,8 @@ enum UpdateT {
     UPDATE_NORMAL,
     UPDATE_SINGLE_LINE,
     UPDATE_PART,
+    /// Not in C: the diff header of a file without chunks (`chunk` is the header line).
+    UPDATE_HEADER,
 }
 use UpdateT::*;
 
@@ -294,6 +296,7 @@ fn stage_apply_chunk(view: V, chunk: usize, single: Option<usize>, revert: bool,
         UPDATE_SINGLE_LINE => stage_apply_line(&mut out, view, diff_hdr, chunk, single.unwrap_or(chunk), end),
         UPDATE_PART => stage_apply_part(&mut out, view, diff_hdr, chunk, single.unwrap_or(chunk), end),
         UPDATE_NORMAL => stage_diff_write(&mut out, view, diff_hdr, chunk) && stage_diff_write(&mut out, view, chunk, end),
+        UPDATE_HEADER => stage_diff_write(&mut out, view, diff_hdr, end),
     };
 
     if !out.is_empty() && !io_write(&mut io, &out) {
@@ -301,6 +304,28 @@ fn stage_apply_chunk(view: V, chunk: usize, single: Option<usize>, revert: bool,
     }
 
     io_done(&mut io) && ok
+}
+
+/// The diff header line of the file that `line` belongs to, if the diff of that file has no
+/// chunks: an empty file that was added or deleted, a pure rename or copy, a mode change.
+/// The stage view cannot update those chunk by chunk; their header alone is a complete patch.
+fn stage_chunkless_file(view: V, line: usize) -> Option<usize> {
+    let header = stage_line_start(view, find_prev_line_by_type(view, line, LINE_DIFF_HEADER)?);
+    let mut pos = header + 1;
+
+    while pos < view.lines() {
+        let type_ = view.line[pos].type_;
+
+        if type_ == LINE_DIFF_CHUNK {
+            return None;
+        }
+        if type_ == LINE_DIFF_HEADER && !view.line[pos].wrapped() {
+            break;
+        }
+        pos += 1;
+    }
+
+    Some(header)
 }
 
 fn stage_update_files(view: V, type_: LineType) -> bool {
@@ -317,6 +342,20 @@ fn stage_update_files(view: V, type_: LineType) -> bool {
             line = chunk + 1;
         }
 
+        /* Files without chunks. */
+        line = 0;
+        while let Some(header) = find_next_line_by_type(view, line, LINE_DIFF_HEADER) {
+            line = header + 1;
+            if view.line[header].wrapped() || stage_chunkless_file(view, header).is_none() {
+                continue;
+            }
+            if !stage_apply_chunk(view, header, None, false, UPDATE_HEADER) {
+                report!("Failed to update file");
+                return false;
+            }
+            updated = true;
+        }
+
         return updated;
     }
 
@@ -330,11 +369,23 @@ fn stage_update_files(view: V, type_: LineType) -> bool {
 fn stage_update(mut view: V, line: usize, update_type: UpdateT) -> bool {
     let mut chunk = None;
 
+    let mut header = None;
+
     if !is_initial_commit() && stage_line_type() != LINE_STAT_UNTRACKED {
         chunk = find_prev_line_by_type(view, line, LINE_DIFF_CHUNK);
+        /* In a diff of several files, a file without chunks is updated through its
+         * header; the chunk found above would be the one of another file. */
+        if STAGE_STATUS.get().status == 0 {
+            header = stage_chunkless_file(view, line);
+        }
     }
 
-    if let Some(chunk) = chunk {
+    if let Some(header) = header {
+        if !stage_apply_chunk(view, header, None, false, UPDATE_HEADER) {
+            report!("Failed to update file");
+            return false;
+        }
+    } else if let Some(chunk) = chunk {
         if !stage_apply_chunk(view, chunk, Some(line), false, update_type) {
             report!("Failed to apply chunk");
             return false;
