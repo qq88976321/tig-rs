@@ -448,6 +448,12 @@ pub fn refresh() -> i32 {
     wrefresh(stdscr())
 }
 
+/// `clear()`.
+#[inline]
+pub fn clear() -> i32 {
+    wclear(stdscr())
+}
+
 /// `getmaxyx(win, y, x)` -> `(y, x)`.
 #[inline]
 pub fn getmaxyx(win: *mut WINDOW) -> (i32, i32) {

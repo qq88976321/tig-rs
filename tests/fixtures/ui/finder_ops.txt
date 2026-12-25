@@ -1,0 +1,351 @@
+F compat/status
+F doc/sp ace
+F x/äöü
+F compat/main.sh
+F x/blame
+F src/argv.c
+F doc/help.h
+F test/main/string.c
+F compat/blame.c
+F a/b/c/graph.sh
+F doc/argv.sh
+F include/tig/日本語.c
+F include/tig/line-test
+F test/main/io.h
+F src/x.c
+F include/tig/日本語.h
+F include/tig/x.h
+F doc/tree.h
+F compat/search
+F include/tig/argv
+F include/tig/diff.adoc
+F src/refs.sh
+F include/tig/io.adoc
+F src/tree.adoc
+F x/line-test
+F src/line
+F a/b/c/tree.c
+F doc/refs.adoc
+F test/main/ui.adoc
+F include/tig/help.sh
+S
+M 1
+K a
+H 5
+M 1
+M -2
+K 日
+M 7
+D
+D
+H 3
+K c
+M 7
+K h
+M -1
+M -1
+M 3
+M 1
+K i
+D
+M 3
+M 3
+K ä
+D
+M -1
+D
+D
+K d
+H 3
+M -1
+H 40
+M 1
+D
+M -1
+D
+K e
+H 2
+M 3
+M 1
+H 40
+H 8
+D
+K s
+D
+K s
+D
+H 3
+H 8
+H 5
+D
+K /
+M -1
+K ä
+H 8
+M 1
+D
+K ä
+M 3
+D
+M 3
+M 1
+M 3
+M -1
+M -1
+M -1
+H 5
+M 1
+D
+M 3
+M 7
+K U
+M 3
+K h
+M -2
+K t
+M 7
+H 5
+M 1
+D
+K x
+K i
+D
+M 1
+M -2
+K ä
+D
+M 1
+D
+M 1
+D
+M 1
+H 3
+D
+M -1
+K t
+D
+M -2
+D
+K  
+D
+K h
+D
+K m
+M -1
+M 3
+H 40
+M -1
+K U
+K 日
+K h
+D
+K 日
+D
+K s
+D
+K x
+D
+H 40
+D
+M 1
+K p
+M 1
+K 日
+D
+K c
+D
+D
+M -2
+H 3
+M -1
+M -1
+D
+K p
+H 5
+D
+K x
+D
+M 7
+D
+K s
+M 1
+D
+M 1
+H 2
+K m
+M -1
+K  
+H 40
+M -1
+D
+D
+K p
+M 1
+D
+K 日
+D
+K ä
+D
+M 1
+K .
+M 7
+M -2
+D
+M 1
+M 7
+M -1
+K a
+M -2
+M 7
+M 1
+D
+M 7
+H 40
+K 日
+M 1
+D
+K i
+M 1
+K .
+H 8
+M 1
+D
+D
+M -1
+M 1
+H 8
+K  
+D
+M -1
+M 1
+M -2
+M -1
+K 日
+D
+K  
+D
+K p
+M 7
+D
+H 5
+M 1
+M 1
+M -1
+M 1
+K ä
+D
+M -1
+M 1
+M 3
+D
+K s
+M 3
+D
+M -1
+M 7
+K -
+D
+K U
+D
+M 1
+M -2
+M 1
+M -1
+H 8
+M 1
+M -2
+K c
+K  
+M -2
+K h
+M -2
+H 5
+M 1
+M -2
+D
+D
+D
+K x
+M 7
+M 3
+D
+D
+M -2
+K -
+D
+K t
+D
+M 7
+K m
+D
+M -1
+M 1
+D
+K h
+K e
+M 7
+D
+H 2
+M 3
+K c
+M 1
+D
+M 1
+M -2
+M 3
+M 1
+D
+K -
+D
+K r
+H 40
+K m
+D
+D
+M -2
+K e
+M 3
+H 2
+D
+M -1
+H 2
+M 1
+D
+M 1
+K .
+K e
+M 1
+D
+M -2
+D
+K p
+M -1
+M 1
+M 1
+M 7
+M 7
+K /
+M 1
+M -1
+M 1
+M 1
+K i
+M -1
+M 3
+D
+M 7
+D
+D
+K 日
+M -1
+D
+M 1
+M -1
+M -1
+K p
+K ä
+D
+K s
+M 7
+D
+M 1
