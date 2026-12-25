@@ -11,19 +11,39 @@
 use std::any::Any;
 use std::ops::{Deref, DerefMut};
 
-use crate::argv::{argv_env, Argv, ArgvEnv};
-use crate::curses::WINDOW;
+use crate::argv::{
+    argv_append, argv_copy, argv_env, argv_flag_file_filter, argv_flag_first, argv_flag_rev_filter, argv_format, argv_format_arg, argv_size, Argv,
+    ArgvEnv,
+};
+use crate::curses::{self, WINDOW};
+use crate::display::{
+    apply_vertical_split, current_view, display, displayed_views, redraw_display, report_clear, resize_display, set_current_view,
+    vertical_split_is_enabled, view_is_displayed,
+};
+use crate::draw::{draw_view_line, redraw_view, redraw_view_dirty, redraw_view_from};
 use crate::graph::{Graph, GraphCanvas};
-use crate::io::{Encoding, Io};
-use crate::keys::KeymapRef;
-use crate::line::{get_line_attr, get_line_color, LineType, LINE_COMMIT, LINE_DIFF_HEADER, LINE_NONE};
-use crate::options::ViewColumnOptions;
-use crate::refdb::Ref;
-use crate::request::Request;
-use crate::string::BString;
-use crate::types::{enum_name, ViewColumnType, VIEW_COLUMN_TYPE_MAP};
-use crate::util::{Global, Ident, StatusCode, Time};
-use crate::watch::Watch;
+use crate::io::{
+    default_encoding, encoding_convert, io_can_read, io_done, io_eof, io_error, io_exec, io_get, io_kill, io_run_buf, io_strerror, Encoding, Io,
+    IO_RD, IO_RD_FORWARD_STDIN, IO_RD_WITH_STDERR,
+};
+use crate::keys::{get_keymap, KeymapRef};
+use crate::line::{
+    get_line_attr, get_line_color, LineType, LINE_COMMIT, LINE_DIFF_ADD_FILE, LINE_DIFF_DEL_FILE, LINE_DIFF_HEADER, LINE_NONE, LINE_TITLE_BLUR,
+    LINE_TITLE_FOCUS,
+};
+use crate::options::{column_option_info, find_option_info, format_option_value, opt, parse_option, OptionInfo, ViewColumnOptions};
+use crate::refdb::{load_refs, ref_compare, Ref};
+use crate::repo::repo;
+use crate::request::*;
+use crate::search::{grep_text, reset_search};
+use crate::string::{cstr, memchr, strcmp, string_ncopy, string_rev_is_null, strncasecmp, strncmp, utf8_width, BString};
+use crate::tig::{SIZEOF_REF, SIZEOF_STR};
+use crate::types::{enum_equals, enum_name, enum_name_copy, Date, ViewColumnType, VIEW_COLUMN_TYPE_MAP};
+use crate::util::{
+    apply_step, count_digits, get_status_message, ident_compare, mkauthor, mkdate, mkfilesize, mkmode, mkstatus, timecmp, Global, Ident,
+    StatusCode, Time, SUCCESS,
+};
+use crate::watch::{watch_dirty, watch_update_single, Watch, WATCH_EVENT_SWITCH_VIEW, WATCH_REFS};
 
 /*
  * Boxes: text lines with coloured cells.
@@ -253,6 +273,17 @@ impl BoxStore {
             self.cells[index + count].length += extra.len() as u32;
         }
         true
+    }
+}
+
+impl BoxStore {
+    /// Zero the text of box `id` from offset `from` to its end (C: the `strncpy()` padding
+    /// of a text that contains a NUL).
+    pub fn zero_fill_from(&mut self, id: u32, from: usize) {
+        let rec = self.recs[id as usize];
+        let start = rec.text as usize + from.min(rec.len as usize);
+        let end = (rec.text + rec.len) as usize;
+        self.text[start..end].fill(0);
     }
 }
 
@@ -1021,28 +1052,354 @@ pub fn view_has_line(view: V, line: usize) -> bool {
  * Navigation
  */
 
-pub fn goto_view_line(view: V, offset: usize, lineno: usize) -> bool {
-    todo!("goto_view_line")
+pub fn goto_view_line(mut view: V, offset: usize, lineno: usize) -> bool {
+    let mut offset = offset;
+    let mut lineno = lineno;
+    let lines = view.lines();
+    /* C mixes `int height` into `unsigned long` arithmetic: sign-extending conversion. */
+    let height = view.height as usize;
+
+    if lineno >= lines {
+        lineno = if lines > 0 { lines - 1 } else { 0 };
+    }
+
+    if offset > lineno || offset.wrapping_add(height) <= lineno {
+        let half = (view.height / 2) as usize;
+
+        if lineno > half {
+            offset = lineno - half;
+        } else {
+            offset = 0;
+        }
+    }
+
+    if offset != view.pos.offset || lineno != view.pos.lineno {
+        view.pos.offset = offset;
+        view.pos.lineno = lineno;
+        return true;
+    }
+
+    false
+}
+
+/// Scrolling backend
+pub fn do_scroll_view(mut view: V, lines: i32) {
+    let mut redraw_current_line = false;
+    let height = view.height as usize;
+
+    /* The rendering expects the new offset. */
+    view.pos.offset = view.pos.offset.wrapping_add(lines as usize);
+
+    /* assert(0 <= view->pos.offset && view->pos.offset < view->lines); assert(lines); (NDEBUG) */
+
+    /* Move current line into the view. */
+    if view.pos.lineno < view.pos.offset {
+        view.pos.lineno = view.pos.offset;
+        redraw_current_line = true;
+    } else if view.pos.lineno >= view.pos.offset.wrapping_add(height) {
+        view.pos.lineno = view.pos.offset.wrapping_add(height).wrapping_sub(1);
+        redraw_current_line = true;
+    }
+
+    /* Redraw the whole screen if scrolling is pointless. */
+    if view.height < lines.wrapping_abs() {
+        redraw_view(view);
+    } else {
+        let mut line = if lines > 0 { view.height - lines } else { 0 };
+        let end = line + lines.wrapping_abs();
+
+        curses::scrollok(view.win, true);
+        curses::wscrl(view.win, lines);
+        curses::scrollok(view.win, false);
+
+        while line < end && draw_view_line(view, line as u32) {
+            line += 1;
+        }
+
+        if redraw_current_line {
+            draw_view_line(view, view.pos.lineno.wrapping_sub(view.pos.offset) as u32);
+        }
+        curses::wnoutrefresh(view.win);
+    }
+
+    report_clear();
+}
+
+/// Scroll frontend
+pub fn scroll_view(mut view: V, request: Request) {
+    let mut lines: i32 = 1;
+    let height = view.height as usize;
+    let nlines = view.lines();
+
+    /* assert(view_is_displayed(view)); (NDEBUG) */
+
+    if request == REQ_SCROLL_WHEEL_DOWN || request == REQ_SCROLL_WHEEL_UP {
+        lines = opt().mouse_scroll;
+    }
+
+    match request {
+        REQ_SCROLL_FIRST_COL => {
+            view.pos.col = 0;
+            redraw_view_from(view, 0);
+            report_clear();
+            return;
+        }
+        REQ_SCROLL_LEFT => {
+            if view.pos.col == 0 {
+                report!("Cannot scroll beyond the first column");
+                return;
+            }
+            let step = apply_step(opt().horizontal_scroll, view.width) as usize;
+            if view.pos.col <= step {
+                view.pos.col = 0;
+            } else {
+                view.pos.col = view.pos.col.wrapping_sub(step);
+            }
+            redraw_view_from(view, 0);
+            report_clear();
+            return;
+        }
+        REQ_SCROLL_RIGHT => {
+            let step = apply_step(opt().horizontal_scroll, view.width) as usize;
+            view.pos.col = view.pos.col.wrapping_add(step);
+            redraw_view(view);
+            report_clear();
+            return;
+        }
+        REQ_SCROLL_PAGE_DOWN | REQ_SCROLL_HALF_PAGE_DOWN | REQ_SCROLL_WHEEL_DOWN | REQ_SCROLL_LINE_DOWN => {
+            if request == REQ_SCROLL_PAGE_DOWN || request == REQ_SCROLL_HALF_PAGE_DOWN {
+                lines = if request == REQ_SCROLL_PAGE_DOWN { view.height } else { view.height / 2 };
+            }
+
+            if view.pos.offset.wrapping_add(lines as usize) > nlines {
+                lines = nlines.wrapping_sub(view.pos.offset) as i32;
+            }
+
+            /* do not scroll past bottom ... */
+            if view.pos.offset.wrapping_add(height).wrapping_add(lines as usize) > nlines {
+                lines = nlines.wrapping_sub(view.pos.offset).wrapping_sub(height) as i32;
+            }
+
+            if lines == 0 || view.pos.offset.wrapping_add(height) >= nlines {
+                report!("Cannot scroll beyond the last line");
+                /* if wanted to move down when can no longer scroll ...
+                 * move_view(view, REQ_MOVE_DOWN); */
+                return;
+            }
+        }
+        REQ_SCROLL_PAGE_UP | REQ_SCROLL_HALF_PAGE_UP | REQ_SCROLL_LINE_UP | REQ_SCROLL_WHEEL_UP => {
+            if request == REQ_SCROLL_PAGE_UP || request == REQ_SCROLL_HALF_PAGE_UP {
+                lines = if request == REQ_SCROLL_PAGE_UP { view.height } else { view.height / 2 };
+            }
+
+            if lines as usize > view.pos.offset {
+                lines = view.pos.offset as i32;
+            }
+
+            if lines == 0 {
+                report!("Cannot scroll beyond the first line");
+                /* if wanted to move up when can no longer scroll ...
+                 * move_view(view, REQ_MOVE_UP); */
+                return;
+            }
+
+            lines = lines.wrapping_neg();
+        }
+        _ => die!("request %d not handled in switch", request.0),
+    }
+
+    let orig_offset = view.pos.offset;
+    let orig_lineno = view.pos.lineno;
+
+    do_scroll_view(view, lines);
+
+    let move_lines = view.pos.offset.wrapping_sub(orig_offset).wrapping_sub(view.pos.lineno.wrapping_sub(orig_lineno)) as i32;
+
+    let mut i = 0;
+    while i < move_lines.wrapping_abs() {
+        move_view(view, if move_lines < 0 { REQ_MOVE_UP } else { REQ_MOVE_DOWN });
+        i += 1;
+    }
+}
+
+/// Cursor moving
+pub fn move_view(mut view: V, request: Request) {
+    let mut scroll_steps: i32 = 0;
+    let lineno = view.pos.lineno;
+    let lines = view.lines();
+    /* `int` operands are converted to `unsigned long` in the C expressions below. */
+    let height = view.height as usize;
+    let half_height = (view.height / 2) as usize;
+    let mouse_scroll = opt().mouse_scroll as usize;
+    let to_last = lines.wrapping_sub(lineno).wrapping_sub(1);
+
+    let steps: i32 = match request {
+        REQ_MOVE_FIRST_LINE => lineno.wrapping_neg() as i32,
+
+        REQ_MOVE_LAST_LINE => to_last as i32,
+
+        REQ_MOVE_PAGE_UP => (if height > lineno { lineno.wrapping_neg() } else { height.wrapping_neg() }) as i32,
+
+        REQ_MOVE_PAGE_DOWN => (if lineno.wrapping_add(height) >= lines { to_last } else { height }) as i32,
+
+        REQ_MOVE_HALF_PAGE_UP => (if half_height > lineno { lineno.wrapping_neg() } else { half_height.wrapping_neg() }) as i32,
+
+        REQ_MOVE_HALF_PAGE_DOWN => (if lineno.wrapping_add(half_height) >= lines { to_last } else { half_height }) as i32,
+
+        REQ_MOVE_WHEEL_DOWN => (if lineno.wrapping_add(mouse_scroll) >= lines { to_last } else { mouse_scroll }) as i32,
+
+        REQ_MOVE_WHEEL_UP => (if mouse_scroll > lineno { lineno.wrapping_neg() } else { mouse_scroll.wrapping_neg() }) as i32,
+
+        REQ_MOVE_UP | REQ_PREVIOUS => -1,
+
+        REQ_MOVE_DOWN | REQ_NEXT => 1,
+
+        _ => die!("request %d not handled in switch", request.0),
+    };
+
+    if steps <= 0 && view.pos.lineno == 0 {
+        report!("Cannot move beyond the first line");
+        return;
+    } else if steps >= 0 && view.pos.lineno.wrapping_add(1) >= lines {
+        report!("Cannot move beyond the last line");
+        return;
+    }
+
+    /* Move the current line */
+    view.pos.lineno = view.pos.lineno.wrapping_add(steps as usize);
+    /* assert(0 <= view->pos.lineno && view->pos.lineno < view->lines); (NDEBUG) */
+
+    /* Check whether the view needs to be scrolled */
+    if view.pos.lineno < view.pos.offset || view.pos.lineno >= view.pos.offset.wrapping_add(height) {
+        scroll_steps = steps;
+        if steps < 0 && steps.wrapping_neg() as usize > view.pos.offset {
+            scroll_steps = view.pos.offset.wrapping_neg() as i32;
+        } else if steps > 0 {
+            if view.pos.lineno == lines.wrapping_sub(1) && lines > height {
+                scroll_steps = lines.wrapping_sub(view.pos.offset).wrapping_sub(1) as i32;
+                if scroll_steps >= view.height {
+                    scroll_steps -= view.height - 1;
+                }
+            }
+        }
+    }
+
+    if !view_is_displayed(view) {
+        view.pos.offset = view.pos.offset.wrapping_add(scroll_steps as usize);
+        /* assert(0 <= view->pos.offset && view->pos.offset < view->lines); (NDEBUG) */
+        (view.ops.select)(view, view.pos.lineno);
+        return;
+    }
+
+    /* Repaint the old "current" line if we be scrolling */
+    if steps.wrapping_abs() < view.height {
+        draw_view_line(view, view.pos.lineno.wrapping_sub(steps as usize).wrapping_sub(view.pos.offset) as u32);
+    }
+
+    if scroll_steps != 0 {
+        do_scroll_view(view, scroll_steps);
+        return;
+    }
+
+    /* Draw the current line */
+    draw_view_line(view, view.pos.lineno.wrapping_sub(view.pos.offset) as u32);
+
+    curses::wnoutrefresh(view.win);
+    report_clear();
 }
 
 pub fn select_view_line(view: V, lineno: usize) {
-    todo!("select_view_line")
-}
+    let old = view.pos;
 
-pub fn do_scroll_view(view: V, lines: i32) {
-    todo!("do_scroll_view")
-}
-
-pub fn scroll_view(view: V, request: Request) {
-    todo!("scroll_view")
-}
-
-pub fn move_view(view: V, request: Request) {
-    todo!("move_view")
+    if goto_view_line(view, view.pos.offset, lineno) {
+        if view_is_displayed(view) {
+            if old.offset != view.pos.offset {
+                redraw_view(view);
+            } else {
+                draw_view_line(view, old.lineno.wrapping_sub(view.pos.offset) as u32);
+                draw_view_line(view, view.pos.lineno.wrapping_sub(view.pos.offset) as u32);
+                curses::wnoutrefresh(view.win);
+            }
+        } else {
+            (view.ops.select)(view, view.pos.lineno);
+        }
+    }
 }
 
 pub fn goto_id(view: V, expression: &[u8], from_start: bool, save_search: bool) {
-    todo!("goto_id")
+    let expr = expression;
+    let mut column_data = ViewColumnData::new();
+    let mut id = BString::new();
+    let line = view.pos.lineno;
+
+    if view.ops.column_bits & view_column_bit(ViewColumnType::ID) == 0 {
+        report!("Jumping to ID is not supported by the %s view", view.name);
+        return;
+    } else {
+        /* snprintf(tmp, SIZEOF_STR, "%s^{}", expr) */
+        let mut tmp = bformat!("%s^{}", expr);
+        tmp.truncate(SIZEOF_STR - 1);
+        let rev = argv_format_arg(view.env(), &tmp);
+        let ok = match &rev {
+            Some(rev) => {
+                let rev_parse_argv = argv!["git", "rev-parse", "--revs-only", rev];
+                io_run_buf(&rev_parse_argv, &mut id, SIZEOF_STR, None, true)
+            }
+            None => false,
+        };
+
+        if !ok {
+            report!("Failed to parse expression '%s'", expr);
+            return;
+        }
+    }
+
+    let id = cstr(&id);
+
+    if id.is_empty() {
+        /* C passes `&view->line[view->pos.lineno]` unchecked; an empty view has no line. */
+        if view_has_line(view, line)
+            && get_column_data(view, line, &mut column_data)
+            && column_data.id.is_some_and(string_rev_is_null)
+        {
+            select_view_line(view, view.pos.lineno.wrapping_add(1));
+            report_clear();
+        } else {
+            report!("Expression '%s' is not a meaningful revision", expr);
+        }
+        return;
+    }
+
+    let mut line = if from_start { 0 } else { view.pos.lineno };
+    let idlen = id.len();
+
+    while view_has_line(view, line) {
+        let mut column_data = ViewColumnData::new();
+
+        if get_column_data(view, line, &mut column_data)
+            && column_data.id.is_some_and(|column_id| strncasecmp(column_id, id, idlen) == 0)
+        {
+            if save_search {
+                string_ncopy(&mut view.env().search, SIZEOF_STR, id);
+            }
+            select_view_line(view, line);
+            report_clear();
+            return;
+        }
+        line += 1;
+    }
+
+    report!("Unable to find commit '%s'", id);
+}
+
+/// `view->ops->get_column_data(view, line, &column_data)`; a view without the callback
+/// (C: `NULL`, never called there) provides no data.
+#[inline]
+fn get_column_data(view: V, line: usize, column_data: &mut ViewColumnData) -> bool {
+    match view.ops.get_column_data {
+        Some(get_column_data) => get_column_data(view, line, column_data),
+        None => false,
+    }
 }
 
 /*
@@ -1079,6 +1436,11 @@ impl<T> Default for ViewHistory<T> {
     }
 }
 
+#[inline]
+fn view_history_is_empty<T>(history: &ViewHistory<T>) -> bool {
+    history.stack.is_empty()
+}
+
 /// C `push_view_history_state(history, position, data)`.  Nothing is pushed when `data`
 /// equals the data on top of the stack.  Returns the (new or existing) top state.
 /// `data` `None` (C `NULL`) pushes `T::default()` (C: zeroed).
@@ -1100,6 +1462,9 @@ pub fn push_view_history_state<'a, T: Clone + PartialEq + Default>(
 
 /// C `pop_view_history_state(history, position, data)`.
 pub fn pop_view_history_state<T: Clone>(history: &mut ViewHistory<T>, position: Option<&mut Position>, data: Option<&mut T>) -> bool {
+    if view_history_is_empty(history) {
+        return false;
+    }
     let Some(state) = history.stack.pop() else {
         return false;
     };
@@ -1120,19 +1485,471 @@ pub fn reset_view_history<T: Clone>(history: &mut ViewHistory<T>) {
 }
 
 /*
+ * Incremental updating
+ */
+
+#[inline]
+pub fn check_position(pos: &Position) -> bool {
+    pos.lineno != 0 || pos.col != 0 || pos.offset != 0
+}
+
+#[inline]
+pub fn clear_position(pos: &mut Position) {
+    *pos = Position::new();
+}
+
+/// C `reset_view(view)`.  Calls [`View::reset_line_data`] for the storage part.
+pub fn reset_view(mut view: V) {
+    /* C frees the line data first but only forgets about the lines (`view->lines = 0`)
+     * at the end; the order matters for the `!view->lines` test below. */
+    reset_search(view);
+    view.prev_pos = view.pos;
+    /* A view without a previous view is the first view */
+    if view.prev.is_none() && view.lines() == 0 && view.prev_pos.lineno == 0 {
+        view.prev_pos.lineno = view.env().goto_lineno as usize;
+    }
+    clear_position(&mut view.pos);
+
+    if !view.columns.is_null() {
+        view_column_reset(view);
+    }
+
+    view.reset_line_data();
+    view.vid.clear();
+    view.custom_lines = 0;
+    view.update_secs = 0;
+}
+
+fn restore_view_position(mut view: V) -> bool {
+    /* Ensure that the view position is in a valid state. */
+    if !check_position(&view.prev_pos) || (view.pipe && view.lines() <= view.prev_pos.lineno) {
+        return goto_view_line(view, view.pos.offset, view.pos.lineno);
+    }
+
+    /* Changing the view position cancels the restoring. */
+    /* FIXME: Changing back to the first line is not detected. */
+    if check_position(&view.pos) {
+        clear_position(&mut view.prev_pos);
+        return false;
+    }
+
+    if goto_view_line(view, view.prev_pos.offset, view.prev_pos.lineno) && view_is_displayed(view) {
+        curses::werase(view.win);
+    }
+
+    view.pos.col = view.prev_pos.col;
+    clear_position(&mut view.prev_pos);
+
+    true
+}
+
+pub fn end_update(mut view: V, force: bool) {
+    if !view.pipe {
+        return;
+    }
+    /* A view that is loading always has a reader; without one there is nothing to wait
+     * for (C would call a NULL pointer). */
+    if let Some(read) = view.ops.read {
+        while !read(view, None, force) {
+            if !force {
+                return;
+            }
+        }
+    }
+    if force {
+        io_kill(&mut view.io);
+    }
+    io_done(&mut view.io);
+    view.pipe = false;
+}
+
+fn setup_update(mut view: V, vid: &[u8]) {
+    reset_view(view);
+    /* XXX: Do not use string_copy_rev(), it copies until first space. */
+    string_ncopy(&mut view.vid, SIZEOF_REF, vid);
+    view.pipe = true;
+    view.start_time = unsafe { libc::time(std::ptr::null_mut()) };
+}
+
+fn view_no_refresh(view: V, flags: OpenFlags) -> bool {
+    let reload = flags.has(OPEN_ALWAYS_LOAD) || view.lines() == 0;
+
+    (!reload && strcmp(&view.vid, view.ops.id.get()) == 0) || (flags.has(OPEN_REFRESH) && !view_can_refresh(view))
+}
+
+/// C `stat_arg(view, flags)` (C: static result buffer of 64 bytes).
+fn stat_arg(view: V, flags: OpenFlags) -> BString {
+    let views = displayed_views();
+    let split = (views == 1 && flags.has(OPEN_SPLIT)) || views == 2;
+    let (height, mut width) = curses::getmaxyx(curses::stdscr());
+
+    if split && vertical_split_is_enabled(opt().vertical_split, height, width) {
+        let is_base_view = display()[0] == Some(view);
+        let split_width = apply_vertical_split(width);
+
+        if is_base_view {
+            width -= split_width;
+        } else {
+            width = split_width - 1;
+        }
+    }
+
+    let mut opt_stat_arg = BString::new();
+    string_format!(opt_stat_arg, 64, "--stat=%d", width.max(0));
+    opt_stat_arg
+}
+
+pub fn view_exec(mut view: V, flags: OpenFlags) -> bool {
+    let mut argv = Argv::new();
+
+    let forward_stdin = if flags.has(OPEN_FORWARD_STDIN) { IO_RD_FORWARD_STDIN } else { 0 };
+    let with_stderr = if flags.has(OPEN_WITH_STDERR) { IO_RD_WITH_STDERR } else { 0 };
+    let io_flags = forward_stdin | with_stderr;
+
+    for arg in view.argv.iter() {
+        if strcmp(arg, b"--stat") != 0 {
+            argv_append(&mut argv, arg);
+        }
+        if strcmp(arg, b"--stat") == 0 || strcmp(arg, b"--patch-with-stat") == 0 {
+            argv_append(&mut argv, &stat_arg(view, flags));
+        }
+    }
+
+    let this = view;
+    io_exec(&mut view.io, IO_RD, this.dir.as_deref(), &[], &argv[..], io_flags)
+}
+
+/// C `begin_update(view, dir, argv, flags)`; `argv` `None` is C `NULL` (keep `view.argv`).
+pub fn begin_update<S: AsRef<[u8]>>(mut view: V, dir: Option<&[u8]>, argv: Option<&[S]>, flags: OpenFlags) -> StatusCode {
+    let extra = flags.has(OPEN_EXTRA);
+    let refresh = flags.has(OPEN_REFRESH | OPEN_PREPARED | OPEN_STDIN);
+
+    if view_no_refresh(view, flags) {
+        return SUCCESS;
+    }
+
+    if view.pipe {
+        if extra {
+            io_done(&mut view.io);
+        } else {
+            end_update(view, true);
+        }
+    }
+
+    view.unrefreshable = open_in_pager_mode(flags);
+
+    if let (false, Some(argv)) = (refresh, argv) {
+        let mut flags = 0;
+        if view.prev.is_none() {
+            flags |= argv_flag_first;
+        }
+        if !view_has_flags(view, VIEW_FILE_FILTER) || opt().file_filter {
+            flags |= argv_flag_file_filter;
+        }
+        if !view_has_flags(view, VIEW_REV_FILTER) || opt().rev_filter {
+            flags |= argv_flag_rev_filter;
+        }
+
+        let dir = dir.map(|dir| dir.to_vec());
+        view.dir = dir;
+        let env = view.env();
+        if !argv_format(env, &mut view.argv, argv, flags) {
+            return error!("Failed to format %s arguments", view.name);
+        }
+    }
+
+    if !view.argv.is_null() && !view.argv.is_empty() && !view_exec(view, flags) {
+        return error!("Failed to open %s view", view.name);
+    }
+
+    if open_from_stdin(flags) {
+        if !io_open!(&mut view.io, "%s", "") {
+            die!("Failed to open stdin");
+        }
+    }
+
+    if !extra {
+        setup_update(view, view.ops.id.get());
+    }
+
+    SUCCESS
+}
+
+/// `begin_update(view, NULL, NULL, flags)` (avoids naming the argv element type).
+#[inline]
+pub fn begin_update_prepared(view: V, flags: OpenFlags) -> StatusCode {
+    begin_update::<&[u8]>(view, None, None, flags)
+}
+
+pub fn update_view(mut view: V) -> bool {
+    /* Clear the view and redraw everything since the tree sorting
+     * might have rearranged things. */
+    let mut redraw = view.lines() == 0;
+    let mut can_read = true;
+    let encoding = view.encoding.or(default_encoding());
+
+    if !view.pipe {
+        return true;
+    }
+
+    if !io_can_read(&view.io, false) {
+        if view.lines() == 0 && view_is_displayed(view) {
+            let secs = unsafe { libc::time(std::ptr::null_mut()) } - view.start_time;
+
+            if secs > 1 && secs > view.update_secs {
+                if view.update_secs == 0 {
+                    redraw_view(view);
+                }
+                update_view_title(view);
+                view.update_secs = secs;
+            }
+        }
+        return true;
+    }
+
+    /* The reader (C: view->pipe) is borrowed through a second handle: `read` gets the
+     * line as a slice into the io buffer and the view itself. */
+    let mut pipe = view;
+    while let Some(mut line) = io_get(&mut pipe.io, b'\n', can_read) {
+        if let Some(encoding) = encoding {
+            match encoding_convert(encoding, line) {
+                Some(converted) => line = converted,
+                None => report!("Encoding failure"),
+            }
+        }
+
+        let done = match view.ops.read {
+            Some(read) => read(view, Some(line), false),
+            None => true,
+        };
+        if !done {
+            report!("Allocation failure");
+            end_update(view, true);
+            return false;
+        }
+        can_read = false;
+    }
+
+    if io_error(&view.io) != 0 {
+        report!("Failed to read: %s", io_strerror(&view.io));
+        end_update(view, true);
+    } else if io_eof(&view.io) {
+        end_update(view, false);
+    }
+
+    if restore_view_position(view) {
+        redraw = true;
+    }
+
+    if !view_is_displayed(view) {
+        return true;
+    }
+
+    if redraw || view.force_redraw {
+        redraw_view_from(view, 0);
+    } else {
+        redraw_view_dirty(view);
+    }
+    view.force_redraw = false;
+
+    /* Update the title _after_ the redraw so that if the redraw picks up a
+     * commit reference in view->ref it'll be available here. */
+    update_view_title(view);
+    reset_search(view);
+    true
+}
+
+/// Scratch buffer for the title texts (`wprintw` formats into a curses-owned buffer).
+static TITLE_BUF: Global<BString> = Global::new(Vec::new());
+
+pub fn update_view_title(view: V) {
+    let window = view.title;
+    let update_increment: usize =
+        if view_has_flags(view, VIEW_LOG_LIKE | VIEW_GREP_LIKE) { 100 } else if view_has_flags(view, VIEW_DIFF_LIKE) { 10 } else { 1 };
+    let buf = TITLE_BUF.get();
+
+    /* assert(view_is_displayed(view)); (NDEBUG) */
+
+    if display()[current_view()] == Some(view) {
+        curses::wbkgdset(window, get_view_attr(view, LINE_TITLE_FOCUS));
+    } else {
+        curses::wbkgdset(window, get_view_attr(view, LINE_TITLE_BLUR));
+    }
+
+    /* Each C wprintw() is one waddstr(): keep them separate calls, a write that hits the
+     * end of the window does not stop the following ones from being attempted. */
+    curses::werase(window);
+    buf.clear();
+    bwrite!(*buf, "[%s]", view.name);
+    curses::mvwaddstr(window, 0, 0, buf);
+
+    if !cstr(&view.ref_).is_empty() {
+        buf.clear();
+        bwrite!(*buf, " %s", &view.ref_);
+        curses::waddstr(window, buf);
+    }
+
+    if !view_has_flags(view, VIEW_CUSTOM_STATUS) && !view.line.is_empty() {
+        let line = view.pos.lineno;
+        if view_has_line(view, line) && view.line[line].lineno() != 0 {
+            let lineno = view.line[line].lineno();
+            let lines = view.lines().wrapping_sub(view.custom_lines as usize);
+            let total = if view.pipe { update_increment.wrapping_mul(lines / update_increment) } else { lines };
+
+            buf.clear();
+            bwrite!(*buf, " - %s %u of %zu", view.ops.type_, lineno, (lineno as usize).max(total));
+            curses::waddstr(window, buf);
+        }
+    }
+
+    if view.pipe {
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let secs = unsafe { libc::difftime(now, view.start_time) } as i64;
+
+        /* Three git seconds are a long time ... */
+        if secs > 2 {
+            buf.clear();
+            bwrite!(*buf, " loading %llds", secs);
+            curses::waddstr(window, buf);
+        }
+    }
+
+    let view_lines = view.pos.offset.wrapping_add(view.height as usize) as u32;
+    let lines: u32 = if view.lines() != 0 { ((view_lines as usize).min(view.lines()).wrapping_mul(100) / view.lines()) as u32 } else { 0 };
+    buf.clear();
+    bwrite!(*buf, " %u%%", lines);
+    curses::mvwaddstr(window, 0, view.width - count_digits(lines as u64) - 2, buf);
+
+    curses::wnoutrefresh(window);
+}
+
+/*
  * View opening
  */
 
-pub fn split_view(prev: V, view: V) {
-    todo!("split_view")
+pub fn split_view(mut prev: V, mut view: V) {
+    let nviews = displayed_views();
+    let (height, width) = curses::getmaxyx(curses::stdscr());
+    let vsplit = vertical_split_is_enabled(opt().vertical_split, height, width);
+
+    display()[1] = Some(view);
+    set_current_view(if opt().focus_child { 1 } else { 0 });
+    view.parent = Some(prev);
+    resize_display();
+
+    if prev.pos.lineno.wrapping_sub(prev.pos.offset) >= prev.height as usize {
+        /* Take the title line into account. */
+        let lines = prev.pos.lineno.wrapping_sub(prev.pos.offset).wrapping_sub(prev.height as usize).wrapping_add(1) as i32;
+
+        /* Scroll the view that was split if the current line is
+         * outside the new limited view. */
+        do_scroll_view(prev, lines);
+    }
+
+    if view != prev && view_is_displayed(prev) {
+        /* "Blur" the previous view. */
+        update_view_title(prev);
+        draw_view_line(prev, prev.pos.lineno.wrapping_sub(prev.pos.offset) as u32);
+        curses::wnoutrefresh(prev.win);
+    }
+
+    if view_has_flags(prev, VIEW_FLEX_WIDTH) && vsplit && nviews == 1 {
+        reload_view(prev);
+    }
 }
 
 pub fn maximize_view(view: V, redraw: bool) {
-    todo!("maximize_view")
+    let nviews = displayed_views();
+    let (height, width) = curses::getmaxyx(curses::stdscr());
+    let vsplit = vertical_split_is_enabled(opt().vertical_split, height, width);
+
+    *display() = [None, None];
+    set_current_view(0);
+    display()[current_view()] = Some(view);
+    resize_display();
+    if redraw {
+        redraw_display(false);
+        report_clear();
+    }
+
+    if view_has_flags(view, VIEW_FLEX_WIDTH) && vsplit && nviews > 1 {
+        reload_view(view);
+    }
 }
 
-pub fn load_view(view: V, prev: Option<V>, flags: OpenFlags) {
-    todo!("load_view")
+pub fn load_view(mut view: V, prev: Option<V>, flags: OpenFlags) {
+    let mut flags = flags;
+    let mut refresh = !view_no_refresh(view, flags);
+
+    /* When prev == view it means this is the first loaded view. */
+    if let Some(prev) = prev {
+        if view != prev {
+            view.prev = Some(prev);
+        }
+    }
+
+    if !refresh && view_can_refresh(view) {
+        let changed = watch_update_single(&mut view.watch, WATCH_EVENT_SWITCH_VIEW);
+
+        if !changed.is_empty() {
+            if changed.has(WATCH_REFS) {
+                load_refs(true);
+            }
+
+            refresh = watch_dirty(&mut view.watch);
+            if refresh {
+                flags |= OPEN_REFRESH;
+            }
+        }
+    }
+
+    if refresh {
+        if view.pipe {
+            end_update(view, true);
+        }
+        if view.ops.private_new.is_some() {
+            if view.private.is_none() {
+                view.reset_private();
+            } else {
+                if let Some(done) = view.ops.done {
+                    done(view);
+                }
+                view.reset_private();
+            }
+        }
+
+        let code = (view.ops.open)(view, flags);
+        if code != SUCCESS {
+            report!("%s", get_status_message(code));
+            return;
+        }
+    }
+
+    if let Some(prev) = prev {
+        let split = flags.has(OPEN_SPLIT);
+
+        if split {
+            split_view(prev, view);
+        } else {
+            maximize_view(view, false);
+        }
+    }
+
+    restore_view_position(view);
+
+    if view.pipe && view.lines() == 0 {
+        /* Clear the old view and let the incremental updating refill
+         * the screen. */
+        curses::werase(view.win);
+        /* Do not clear the position if it is the first view. */
+        if view.prev.is_some() && !flags.has(OPEN_RELOAD | OPEN_REFRESH) {
+            clear_position(&mut view.prev_pos);
+            report_clear();
+        }
+    } else if view_is_displayed(view) {
+        redraw_view(view);
+        report_clear();
+    }
 }
 
 /// `refresh_view(view)`.
@@ -1147,16 +1964,56 @@ pub fn reload_view(view: V) {
     load_view(view, None, OPEN_RELOAD)
 }
 
-pub fn open_view(prev: Option<V>, view: V, flags: OpenFlags) {
-    todo!("open_view")
+pub fn open_view(prev: Option<V>, mut view: V, flags: OpenFlags) {
+    let mut prev = prev;
+    let reload = flags.has(OPEN_RELOAD | OPEN_PREPARED);
+    let nviews = displayed_views();
+
+    /* assert(flags ^ OPEN_REFRESH); (NDEBUG) */
+
+    if Some(view) == prev && nviews == 1 && !reload {
+        if view.parent.is_some() {
+            view.parent = None;
+        } else {
+            report!("Already in %s view", view.name);
+        }
+        return;
+    }
+
+    if !view_has_flags(view, VIEW_NO_GIT_DIR) && cstr(&repo().git_dir).is_empty() {
+        report!("The %s view is disabled in pager mode", view.name);
+        return;
+    }
+
+    /* don't use a child view as previous view */
+    if let Some(p) = prev {
+        if p.parent.is_some() && Some(p) == display()[1] {
+            prev = p.parent;
+        }
+    }
+
+    if Some(view) != display()[0] {
+        view.parent = None;
+    }
+
+    if view.keymap.is_none() {
+        view.keymap = get_keymap(view.name.as_bytes());
+    }
+    load_view(view, Some(prev.unwrap_or(view)), flags);
 }
 
-pub fn open_argv<S: AsRef<[u8]>>(prev: Option<V>, view: V, argv: &[S], dir: Option<&[u8]>, flags: OpenFlags) {
-    todo!("open_argv")
-}
+pub fn open_argv<S: AsRef<[u8]>>(prev: Option<V>, mut view: V, argv: &[S], dir: Option<&[u8]>, flags: OpenFlags) {
+    if view.pipe {
+        end_update(view, true);
+    }
+    let dir = dir.map(|dir| dir.to_vec());
+    view.dir = dir;
 
-pub fn view_exec(view: V, flags: OpenFlags) -> bool {
-    todo!("view_exec")
+    if !argv_copy(&mut view.argv, argv) {
+        report!("Failed to open %s view: %s", view.name, io_strerror(&view.io));
+    } else {
+        open_view(prev, view, flags | OPEN_PREPARED);
+    }
 }
 
 /*
@@ -1169,54 +2026,769 @@ pub fn get_sort_field(view: V) -> ViewColumnType {
     unsafe { (*view.sort.current).type_ }
 }
 
-pub fn resort_view(view: V, renumber: bool) {
-    todo!("resort_view")
+/// C `apply_comparator(cmp, o1, o2)`.
+#[inline]
+fn apply_comparator<T>(cmp: impl FnOnce(T, T) -> i32, o1: Option<T>, o2: Option<T>) -> i32 {
+    match (o1, o2) {
+        (Some(o1), Some(o2)) => cmp(o1, o2),
+        (o1, o2) => o2.is_some() as i32 - o1.is_some() as i32,
+    }
 }
 
-pub fn sort_view(view: V, change_field: bool) {
-    todo!("sort_view")
+/// C `number_compare(size1, size2)` on `unsigned long`: the difference truncated to `int`.
+#[inline]
+fn number_compare(size1: u64, size2: u64) -> i32 {
+    size1.wrapping_sub(size2) as i32
+}
+
+/// C `mode_is_dir(mode)`.
+#[inline]
+fn mode_is_dir(mode: Option<libc::mode_t>) -> bool {
+    mode.is_some_and(|mode| mode & libc::S_IFMT == libc::S_IFDIR)
+}
+
+/// `column_data->section->opt.section.text` (C dereferences the section unchecked).
+#[inline]
+fn section_text(column_data: &ViewColumnData) -> Option<&'static [u8]> {
+    unsafe { column_data.section.as_ref() }.and_then(|section| section.opt.section.text)
+}
+
+fn compare_view_column(
+    column: ViewColumnType,
+    use_file_mode: bool,
+    line1: &Line,
+    column_data1: &ViewColumnData,
+    line2: &Line,
+    column_data2: &ViewColumnData,
+) -> i32 {
+    match column {
+        ViewColumnType::AUTHOR => {
+            apply_comparator(|a, b| ident_compare(Some(a), Some(b)), column_data1.author, column_data2.author)
+        }
+
+        ViewColumnType::COMMITTER => {
+            apply_comparator(|a, b| ident_compare(Some(a), Some(b)), column_data1.committer, column_data2.committer)
+        }
+
+        ViewColumnType::DATE => apply_comparator(|a, b| timecmp(a, b), column_data1.date.as_ref(), column_data2.date.as_ref()),
+
+        ViewColumnType::ID => apply_comparator(strcmp, column_data1.id, column_data2.id),
+
+        ViewColumnType::FILE_NAME => {
+            if use_file_mode && mode_is_dir(column_data1.mode) != mode_is_dir(column_data2.mode) {
+                return if mode_is_dir(column_data1.mode) { -1 } else { 1 };
+            }
+            apply_comparator(strcmp, column_data1.file_name, column_data2.file_name)
+        }
+
+        ViewColumnType::FILE_SIZE => apply_comparator(number_compare, column_data1.file_size, column_data2.file_size),
+
+        ViewColumnType::LINE_NUMBER => line1.lineno() as i32 - line2.lineno() as i32,
+
+        ViewColumnType::MODE => {
+            apply_comparator(|a: libc::mode_t, b: libc::mode_t| a.wrapping_sub(b) as i32, column_data1.mode, column_data2.mode)
+        }
+
+        ViewColumnType::REF => apply_comparator(ref_compare, column_data1.ref_, column_data2.ref_),
+
+        ViewColumnType::COMMIT_TITLE => apply_comparator(strcmp, column_data1.commit_title, column_data2.commit_title),
+
+        ViewColumnType::SECTION => apply_comparator(strcmp, section_text(column_data1), section_text(column_data2)),
+
+        ViewColumnType::STATUS => {
+            /* `*status1 - *status2` on (signed) chars. */
+            apply_comparator(|a: u8, b: u8| a as i8 as i32 - b as i8 as i32, column_data1.status, column_data2.status)
+        }
+
+        ViewColumnType::TEXT => {
+            if let (Some(box1), Some(box2)) = (&column_data1.box_, &column_data2.box_) {
+                return strcmp(box1.text, box2.text);
+            }
+            apply_comparator(strcmp, column_data1.text, column_data2.text)
+        }
+    }
+}
+
+static VIEW_COLUMN_ORDER: [ViewColumnType; 13] = [
+    ViewColumnType::FILE_NAME,
+    ViewColumnType::STATUS,
+    ViewColumnType::MODE,
+    ViewColumnType::FILE_SIZE,
+    ViewColumnType::DATE,
+    ViewColumnType::AUTHOR,
+    ViewColumnType::COMMITTER,
+    ViewColumnType::COMMIT_TITLE,
+    ViewColumnType::LINE_NUMBER,
+    ViewColumnType::SECTION,
+    ViewColumnType::TEXT,
+    ViewColumnType::REF,
+    ViewColumnType::ID,
+];
+
+/// C `sort_view_compare(l1, l2)` for the lines at index `l1` and `l2` of the sorting view
+/// (C: the static `sorting_view`).
+fn sort_view_compare(sorting_view: V, l1: usize, l2: usize) -> i32 {
+    let mut column_data1 = ViewColumnData::new();
+    let mut column_data2 = ViewColumnData::new();
+    let reverse = sorting_view.sort.reverse;
+    let column = get_sort_field(sorting_view);
+
+    if !get_column_data(sorting_view, l1, &mut column_data1) {
+        return -1;
+    } else if !get_column_data(sorting_view, l2, &mut column_data2) {
+        return 1;
+    }
+
+    let line1 = sorting_view.line[l1];
+    let line2 = sorting_view.line[l2];
+    let mut cmp = compare_view_column(column, true, &line1, &column_data1, &line2, &column_data2);
+
+    /* Ensure stable sorting by ordering by the other
+     * columns if the selected column values are equal. */
+    let mut i = 0;
+    while cmp == 0 && i < VIEW_COLUMN_ORDER.len() {
+        if column != VIEW_COLUMN_ORDER[i] {
+            cmp = compare_view_column(VIEW_COLUMN_ORDER[i], false, &line1, &column_data1, &line2, &column_data2);
+        }
+        i += 1;
+    }
+
+    if reverse {
+        cmp.wrapping_neg()
+    } else {
+        cmp
+    }
+}
+
+/// glibc's `qsort()` is a top-down merge sort (`msort_with_tmp()`); this is the same
+/// algorithm with the same sequence of comparisons, so the result is identical even for
+/// the cases where `sort_view_compare()` is not a consistent ordering (lines without
+/// column data).  While two runs are merged both still live in `view.line`, which is what
+/// lets the comparator work on line indices.
+fn msort_with_tmp(mut view: V, tmp: &mut Vec<Line>, b: usize, n: usize) {
+    if n <= 1 {
+        return;
+    }
+
+    let mut n1 = n / 2;
+    let mut n2 = n - n1;
+    let mut b1 = b;
+    let mut b2 = b + n1;
+
+    msort_with_tmp(view, tmp, b1, n1);
+    msort_with_tmp(view, tmp, b2, n2);
+
+    tmp.clear();
+    while n1 > 0 && n2 > 0 {
+        if sort_view_compare(view, b1, b2) <= 0 {
+            tmp.push(view.line[b1]);
+            b1 += 1;
+            n1 -= 1;
+        } else {
+            tmp.push(view.line[b2]);
+            b2 += 1;
+            n2 -= 1;
+        }
+    }
+
+    if n1 > 0 {
+        tmp.extend_from_slice(&view.line[b1..b1 + n1]);
+    }
+    view.line[b..b + (n - n2)].copy_from_slice(&tmp[..n - n2]);
+}
+
+pub fn resort_view(mut view: V, renumber: bool) {
+    let mut tmp = Vec::with_capacity(view.lines());
+    msort_with_tmp(view, &mut tmp, 0, view.lines());
+
+    if renumber {
+        let mut lineno = 1;
+
+        for line in view.line.iter_mut() {
+            if line.lineno() != 0 {
+                line.set_lineno(lineno);
+                lineno += 1;
+            }
+        }
+    }
+}
+
+pub fn sort_view(mut view: V, change_field: bool) {
+    if change_field {
+        loop {
+            let next = unsafe { (*view.sort.current).next };
+            view.sort.current = if !next.is_null() { next } else { view.columns };
+            if get_sort_field(view) == ViewColumnType::ID && !unsafe { (*view.sort.current).opt.id.display } {
+                continue;
+            }
+            break;
+        }
+    } else {
+        view.sort.reverse = !view.sort.reverse;
+    }
+
+    resort_view(view, false);
+}
+
+/// C `view_column_text(view, column_data, column)`.  The result is the raw byte string;
+/// C string semantics (text up to the first NUL) are applied by the callers.
+fn view_column_text(view: V, column_data: &ViewColumnData, column: &ViewColumn) -> &'static [u8] {
+    let mut text: Option<&'static [u8]> = Some(b"");
+
+    match column.type_ {
+        ViewColumnType::AUTHOR => {
+            if column_data.author.is_some() {
+                text = Some(mkauthor(column_data.author, column.opt.author.width, column.opt.author.display));
+            }
+        }
+
+        ViewColumnType::COMMITTER => {
+            if column_data.committer.is_some() {
+                text = Some(mkauthor(column_data.committer, column.opt.committer.width, column.opt.committer.display));
+            }
+        }
+
+        ViewColumnType::COMMIT_TITLE => text = column_data.commit_title,
+
+        ViewColumnType::DATE => {
+            if let Some(date) = &column_data.date {
+                text = Some(mkdate(Some(date), column.opt.date.display, column.opt.date.local, column.opt.date.format));
+            }
+        }
+
+        ViewColumnType::REF => {
+            if let Some(ref_) = column_data.ref_ {
+                text = Some(ref_.name.as_slice());
+            }
+        }
+
+        ViewColumnType::FILE_NAME => {
+            if let Some(file_name) = column_data.file_name {
+                text = Some(file_name);
+            }
+        }
+
+        ViewColumnType::FILE_SIZE => {
+            if let Some(file_size) = column_data.file_size {
+                text = Some(mkfilesize(file_size, column.opt.file_size.display));
+            }
+        }
+
+        ViewColumnType::ID => {
+            if column.opt.id.display {
+                text = column_data.id;
+            }
+        }
+
+        ViewColumnType::LINE_NUMBER => {}
+
+        ViewColumnType::MODE => {
+            if let Some(mode) = column_data.mode {
+                text = Some(mkmode(mode).as_bytes());
+            }
+        }
+
+        ViewColumnType::STATUS => {
+            if let Some(status) = column_data.status {
+                text = Some(mkstatus(status, column.opt.status.display));
+            }
+        }
+
+        ViewColumnType::SECTION => text = section_text(column_data),
+
+        ViewColumnType::TEXT => text = column_data.text,
+    }
+
+    text.unwrap_or(b"")
+}
+
+fn grep_refs(view: V, column: &ViewColumn, ref_: Option<&'static Ref>) -> bool {
+    /* C: regexec(view->regex, ref->name, ...) for each ref of the list. */
+    let mut ref_ = ref_;
+    while let Some(r) = ref_ {
+        if grep_text(view, &[r.name.as_slice()]) {
+            return true;
+        }
+        ref_ = r.next();
+    }
+
+    false
+}
+
+/// The generic `ops.grep`.
+pub fn view_column_grep(view: V, line: usize) -> bool {
+    let mut column_data = ViewColumnData::new();
+    let ok = get_column_data(view, line, &mut column_data);
+
+    if !ok {
+        return false;
+    }
+
+    if !column_data.section.is_null() {
+        return match section_text(&column_data) {
+            Some(text) => grep_text(view, &[text]),
+            None => grep_text(view, &[]),
+        };
+    }
+
+    for column in foreach_view_column(view.columns) {
+        let text = view_column_text(view, &column_data, column);
+
+        if grep_text(view, &[text]) {
+            return true;
+        }
+
+        if column.type_ == ViewColumnType::COMMIT_TITLE && column.opt.commit_title.refs && grep_refs(view, column, column_data.refs) {
+            return true;
+        }
+    }
+
+    false
+}
+
+pub fn view_column_info_changed(view: V, update: bool) -> bool {
+    let mut changed = false;
+
+    for column in foreach_view_column(view.columns) {
+        if column.prev_opt != column.opt {
+            if !update {
+                return true;
+            }
+            column.prev_opt = column.opt;
+            changed = true;
+        }
+    }
+
+    changed
+}
+
+pub fn view_column_reset(view: V) {
+    view_column_info_changed(view, true);
+    for column in foreach_view_column(view.columns) {
+        column.width = 0;
+    }
+}
+
+/// C `parse_view_column_config_expr(&pos, &name, &value, first)` on the NUL terminated
+/// buffer `buf`.  Returns the name and value as ranges of `buf`; `None` stands for the C
+/// literals `"display"` (name) and `"yes"` (value).
+fn parse_view_column_config_expr(
+    buf: &mut [u8],
+    pos: &mut usize,
+    first: bool,
+) -> (Option<std::ops::Range<usize>>, Option<std::ops::Range<usize>>) {
+    let start = *pos;
+    let strlen = cstr(&buf[start..]).len();
+    let len = buf[start..start + strlen].iter().position(|&c| c == b',').unwrap_or(strlen);
+
+    if strlen > len {
+        buf[start + len] = 0;
+    }
+    let optlen = buf[start..start + len].iter().position(|&c| c == b':' || c == b'=').unwrap_or(len);
+
+    if first {
+        if optlen == len {
+            let value = if len != 0 { Some(start..start + len) } else { None };
+            *pos += len + 1;
+            return (None, value);
+        }
+
+        /* Fake boolean enum value. */
+        return (None, None);
+    }
+
+    let name = start..start + optlen;
+    let value = if optlen == len { None } else { Some(start + optlen + 1..start + len) };
+    buf[start + optlen] = 0;
+    *pos += len + 1;
+
+    (Some(name), value)
+}
+
+fn parse_view_column_option(column: &mut ViewColumn, opt_name: &[u8], opt_value: &[u8]) -> StatusCode {
+    let type_ = column.type_;
+    let (name, mut info) = column_option_info(type_, &mut column.opt);
+
+    match find_option_info(&mut info, b"", opt_name) {
+        Some(option) => parse_option(option, name.as_bytes(), opt_value),
+        None => error!("Unknown option `%s' for column %s", opt_name, view_column_name(type_)),
+    }
+}
+
+fn parse_view_column_config_exprs(column: &mut ViewColumn, arg: &[u8]) -> StatusCode {
+    let mut buf = BString::new();
+    let mut first = true;
+    let mut code = SUCCESS;
+
+    string_ncopy(&mut buf, SIZEOF_STR, arg);
+    let end = buf.len();
+    buf.push(0);
+
+    let mut pos = 0;
+    while code == SUCCESS && pos <= end {
+        let (name, value) = parse_view_column_config_expr(&mut buf, &mut pos, first);
+        let name: &[u8] = match name {
+            Some(name) => &buf[name],
+            None => b"display",
+        };
+        let value: &[u8] = match value {
+            Some(value) => &buf[value],
+            None => b"yes",
+        };
+
+        code = parse_view_column_option(column, name, value);
+        first = false;
+    }
+
+    code
+}
+
+/// C `parse_view_column_type(column, &arg)`.
+fn parse_view_column_type(column: &mut ViewColumn, arg: &mut &[u8]) -> StatusCode {
+    let typelen = arg.iter().position(|&c| c == b':' || c == b',').unwrap_or(arg.len());
+
+    for (type_, entry) in VIEW_COLUMN_TYPE_MAP.entries.iter().enumerate() {
+        if enum_equals(entry.name.as_bytes(), &arg[..typelen]) {
+            *arg = &arg[typelen + (typelen < arg.len()) as usize..];
+            column.type_ = ViewColumnType::from_i32(type_ as i32);
+            return SUCCESS;
+        }
+    }
+
+    error!("Failed to parse view column type: %.*s", typelen as i32, *arg)
+}
+
+fn find_view(view_name: &[u8]) -> Option<V> {
+    foreach_view().find(|view| strncmp(view_name, view.name.as_bytes(), view.name.len()) == 0)
+}
+
+/// C `parse_view_column_config(view_name, type, option_name, argv)`; `option_name` may be
+/// `None` (C `NULL`: `argv` holds `name:value` expressions).
+pub fn parse_view_column_config<S: AsRef<[u8]>>(view_name: &[u8], type_: ViewColumnType, option_name: Option<&[u8]>, argv: &[S]) -> StatusCode {
+    let Some(view) = find_view(view_name) else {
+        return error!("Unknown view: %s", view_name);
+    };
+
+    if view.ops.column_bits & view_column_bit(type_) == 0 {
+        return error!("The %s view does not support %s column", view.name, view_column_name(type_));
+    }
+
+    let Some(column) = get_view_column(view, type_) else {
+        return error!("The %s view does not have a %s column configured", view.name, view_column_name(type_));
+    };
+
+    let arg: &[u8] = argv.first().map_or(b"" as &[u8], |arg| cstr(arg.as_ref()));
+    if let Some(option_name) = option_name {
+        return parse_view_column_option(column, option_name, arg);
+    }
+    parse_view_column_config_exprs(column, arg)
+}
+
+/// The column arrays allocated by [`parse_view_config`] that are still in use, as
+/// `(address, columns)`: what is needed to `free(view->columns)`.
+static VIEW_COLUMN_ARRAYS: Global<Vec<(usize, usize)>> = Global::new(Vec::new());
+
+fn free_view_columns(columns: *mut ViewColumn) {
+    let arrays = VIEW_COLUMN_ARRAYS.get();
+
+    if let Some(index) = arrays.iter().position(|&(address, _)| address == columns as usize) {
+        let (_, size) = arrays.swap_remove(index);
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(columns, size)) });
+    }
+}
+
+/// C `parse_view_config(&column, view_name, argv)`: (re)build the column list for the
+/// `<view_name>-view` option; `column` is the option variable (`&mut opt().main_view`).
+pub fn parse_view_config<S: AsRef<[u8]>>(column_ref: &mut *mut ViewColumn, view_name: &[u8], argv: &[S]) -> StatusCode {
+    let mut code = SUCCESS;
+    let size = argv_size(argv);
+    let Some(mut view) = find_view(view_name) else {
+        return error!("Unknown view: %s", view_name);
+    };
+
+    /* columns = calloc(size, sizeof(*columns)) */
+    let zeroed = ViewColumn {
+        next: std::ptr::null_mut(),
+        type_: ViewColumnType::from_i32(0),
+        width: 0,
+        prev_opt: ViewColumnOptions::default(),
+        opt: ViewColumnOptions::default(),
+        hidden: false,
+    };
+    let columns: *mut ViewColumn =
+        if size > 0 { Box::into_raw(vec![zeroed; size].into_boxed_slice()) as *mut ViewColumn } else { std::ptr::null_mut() };
+    if !columns.is_null() {
+        VIEW_COLUMN_ARRAYS.get().push((columns as usize, size));
+    }
+
+    let mut column: *mut ViewColumn = std::ptr::null_mut();
+    let mut i = 0;
+    while code == SUCCESS && i < size {
+        let mut arg: &[u8] = cstr(argv[i].as_ref());
+
+        if !column.is_null() {
+            unsafe { (*column).next = columns.add(i) };
+        }
+        column = unsafe { columns.add(i) };
+        let column = unsafe { &mut *column };
+
+        code = parse_view_column_type(column, &mut arg);
+        if code != SUCCESS {
+            break;
+        }
+
+        if view.ops.column_bits & view_column_bit(column.type_) == 0 {
+            /* (C leaks the array here.) */
+            let code = error!("The %s view does not support %s column", view.name, view_column_name(column.type_));
+            free_view_columns(columns);
+            return code;
+        }
+
+        if (column.type_ == ViewColumnType::TEXT || column.type_ == ViewColumnType::COMMIT_TITLE) && i + 1 < size {
+            let code = error!("The %s column must always be last", view_column_name(column.type_));
+            free_view_columns(columns);
+            return code;
+        }
+
+        code = parse_view_column_config_exprs(column, arg);
+        column.prev_opt = column.opt;
+        i += 1;
+    }
+
+    if code == SUCCESS {
+        free_view_columns(view.columns);
+        view.columns = columns;
+        view.sort.current = view.columns;
+        *column_ref = columns;
+    } else {
+        free_view_columns(columns);
+    }
+
+    code
+}
+
+fn format_view_column_options(options: &[OptionInfo], buf: &mut BString, bufsize: usize) -> StatusCode {
+    let mut name = BString::new();
+    let mut bufpos = 0;
+    let mut sep = ":";
+
+    buf.clear();
+
+    for option in options {
+        let mut assign = "=";
+
+        if !enum_name_copy(&mut name, SIZEOF_STR, option.name.as_bytes()) {
+            return error!("No space left in buffer");
+        }
+        let Some(value) = format_option_value(option, SIZEOF_STR) else {
+            return error!("No space left in buffer");
+        };
+
+        if strcmp(&name, b"display") == 0 {
+            name.clear();
+            assign = "";
+        }
+
+        if option.type_ == "bool" && strcmp(&value, b"yes") == 0 {
+            if name.is_empty() {
+                sep = ":yes,";
+                continue;
+            }
+
+            /* For non-display boolean options 'yes' is implied. */
+        }
+
+        if option.type_ == "int" && strcmp(&value, b"0") == 0 {
+            continue;
+        }
+
+        if !string_format_from!(*buf, bufsize, &mut bufpos, "%s%s%s%s", sep, &name, assign, &value) {
+            return error!("No space left in buffer");
+        }
+
+        sep = ",";
+    }
+
+    SUCCESS
+}
+
+fn format_view_column(column: &mut ViewColumn, buf: &mut BString, bufsize: usize) -> StatusCode {
+    let (_, info) = column_option_info(column.type_, &mut column.opt);
+
+    format_view_column_options(&info, buf, bufsize)
+}
+
+/// C `format_view_config(column, buf, bufsize)`.
+pub fn format_view_config(column: *mut ViewColumn, buf: &mut BString, bufsize: usize) -> StatusCode {
+    let map = &VIEW_COLUMN_TYPE_MAP;
+    let mut sep = "";
+    let mut bufpos = 0;
+    let mut type_ = BString::new();
+    let mut value = BString::new();
+
+    for column in foreach_view_column(column) {
+        let code = format_view_column(column, &mut value, SIZEOF_STR);
+
+        if code != SUCCESS {
+            return code;
+        }
+
+        if !enum_name_copy(&mut type_, SIZEOF_STR, map.entries[column.type_ as usize].name.as_bytes())
+            || !string_format_from!(*buf, bufsize, &mut bufpos, "%s%s%s", sep, &type_, &value)
+        {
+            return error!("No space left in buffer");
+        }
+
+        sep = " ";
+    }
+
+    SUCCESS
 }
 
 pub fn get_view_column(view: V, type_: ViewColumnType) -> Option<&'static mut ViewColumn> {
     foreach_view_column(view.columns).find(|column| column.type_ == type_)
 }
 
-/// The generic `ops.grep`.
-pub fn view_column_grep(view: V, line: usize) -> bool {
-    todo!("view_column_grep")
+/// C `MAXWIDTH(maxwidth)`.
+#[inline]
+fn maxwidth(view: V, width: i32, maxwidth: i32) -> i32 {
+    if width == 0 {
+        if maxwidth < 0 {
+            maxwidth.wrapping_neg().wrapping_mul(view.width) / 100
+        } else {
+            maxwidth
+        }
+    } else {
+        0
+    }
 }
 
-pub fn view_column_info_changed(view: V, update: bool) -> bool {
-    todo!("view_column_info_changed")
+/// The display width of a `date` column text that is known without formatting it: the
+/// default formats (`%Y-%m-%d %H:%M` plus a five character time zone unless shown in local
+/// time) have a fixed width for any four digit year.  `None` when `mkdate()` has to tell.
+#[inline]
+fn fixed_date_width(date: &Time, display: Date, local: bool) -> Option<i32> {
+    /* 250e9: a bit before the year 9999, with room for any time zone offset. */
+    if display == Date::DEFAULT && date.sec > 0 && (date.sec as i64) < 250_000_000_000 {
+        Some(if local { 16 } else { 22 })
+    } else {
+        None
+    }
 }
 
-pub fn view_column_reset(view: V) {
-    todo!("view_column_reset")
+pub fn view_column_info_update(mut view: V, line: usize) -> bool {
+    let mut column_data = ViewColumnData::new();
+    let mut changed = false;
+
+    if !get_column_data(view, line, &mut column_data) {
+        return false;
+    }
+
+    for column in foreach_view_column(view.columns) {
+        let mut width = 0;
+        let mut maxwidth_ = 0;
+
+        match column.type_ {
+            ViewColumnType::AUTHOR => {
+                width = column.opt.author.width;
+                maxwidth_ = maxwidth(view, width, column.opt.author.maxwidth);
+            }
+
+            ViewColumnType::COMMITTER => {
+                width = column.opt.committer.width;
+                maxwidth_ = maxwidth(view, width, column.opt.committer.maxwidth);
+            }
+
+            ViewColumnType::COMMIT_TITLE => {}
+
+            ViewColumnType::DATE => width = column.opt.date.width,
+
+            ViewColumnType::FILE_NAME => {
+                width = column.opt.file_name.width;
+                maxwidth_ = maxwidth(view, width, column.opt.file_name.maxwidth);
+            }
+
+            ViewColumnType::FILE_SIZE => width = column.opt.file_size.width,
+
+            ViewColumnType::ID => {
+                width = column.opt.id.width;
+                if width == 0 {
+                    width = opt().id_width;
+                }
+                if width == 0 {
+                    width = 7;
+                }
+            }
+
+            ViewColumnType::LINE_NUMBER => {
+                width = column.opt.line_number.width;
+                if width == 0 {
+                    width = match column_data.line_number {
+                        Some(line_number) => count_digits(line_number),
+                        None => count_digits(view.lines() as u64),
+                    };
+                }
+                if width < 3 {
+                    width = 3;
+                }
+            }
+
+            ViewColumnType::MODE => width = column.opt.mode.width,
+
+            ViewColumnType::REF => {
+                width = column.opt.ref_.width;
+                maxwidth_ = maxwidth(view, width, column.opt.ref_.maxwidth);
+            }
+
+            ViewColumnType::SECTION => {}
+
+            ViewColumnType::STATUS => {}
+
+            ViewColumnType::TEXT => {}
+        }
+
+        /* C: `if (*text && !width) width = utf8_width(text);` with the text computed up
+         * front for every column.  The text is only needed here, so it is only produced
+         * here; and since a character is never wider than its encoding is long, a text
+         * that has no more bytes than the column is wide cannot widen the column. */
+        if width == 0 {
+            let known = match (column.type_, &column_data.date) {
+                (ViewColumnType::DATE, Some(date)) => fixed_date_width(date, column.opt.date.display, column.opt.date.local),
+                _ => None,
+            };
+
+            match known {
+                Some(known) => width = known,
+                None => {
+                    let text = view_column_text(view, &column_data, column);
+
+                    if text.len() as u64 > column.width.max(0) as u64 {
+                        width = utf8_width(cstr(text));
+                    }
+                }
+            }
+        }
+
+        if maxwidth_ > 0 && width > maxwidth_ {
+            width = maxwidth_;
+        }
+
+        if width > column.width {
+            column.width = width;
+            changed = true;
+        }
+    }
+
+    if changed {
+        view.force_redraw = true;
+    }
+    changed
 }
 
-pub fn view_column_info_update(view: V, line: usize) -> bool {
-    todo!("view_column_info_update")
-}
-
-/// C `parse_view_config(&column, view_name, argv)`: (re)build the column list for the
-/// `<view_name>-view` option; `column` is the option variable (`&mut opt().main_view`).
-pub fn parse_view_config<S: AsRef<[u8]>>(column: &mut *mut ViewColumn, view_name: &[u8], argv: &[S]) -> StatusCode {
-    todo!("parse_view_config")
-}
-
-/// C `parse_view_column_config(view_name, type, option_name, argv)`; `option_name` may be
-/// `None` (C `NULL`: `argv` holds `name:value` expressions).
-pub fn parse_view_column_config<S: AsRef<[u8]>>(view_name: &[u8], type_: ViewColumnType, option_name: Option<&[u8]>, argv: &[S]) -> StatusCode {
-    todo!("parse_view_column_config")
-}
-
-/// C `format_view_config(column, buf, bufsize)`.
-pub fn format_view_config(column: *mut ViewColumn, buf: &mut BString, bufsize: usize) -> StatusCode {
-    todo!("format_view_config")
-}
-
+/// Declared in `view.h` but not defined (nor used) upstream: whether any line of the view
+/// is a wrapped continuation line.
 pub fn view_has_wrapped_lines(view: V) -> bool {
-    todo!("view_has_wrapped_lines")
+    view.line.iter().any(|line| line.wrapped())
 }
 
 /// C `find_line_by_type(view, line, type, direction, fence)`: starting at line index `line`
@@ -1281,51 +2853,41 @@ pub fn get_view_attr(view: V, type_: LineType) -> crate::curses::attr_t {
     get_line_attr(Some(view.keymap.expect("view keymap").name), type_)
 }
 
+#[inline]
+fn forward_request_to_child(child: Option<V>, request: Request) -> bool {
+    displayed_views() == 2
+        && child.is_some_and(|child| view_is_displayed(child) && strcmp(&child.vid, child.ops.id.get()) == 0)
+}
+
 /// C `view_request(view, request)`; `view` may be `None` (C `NULL`).
 pub fn view_request(view: Option<V>, request: Request) -> Request {
-    todo!("view_request")
-}
+    let Some(view) = view else {
+        return request;
+    };
+    if view.lines() == 0 {
+        return request;
+    }
 
-/*
- * Incremental updating
- */
+    if request == REQ_ENTER
+        && Some(view) == display()[0]
+        && !opt().focus_child
+        && opt().send_child_enter
+        && view_has_flags(view, VIEW_SEND_CHILD_ENTER)
+    {
+        let child = display()[1];
 
-#[inline]
-pub fn check_position(pos: &Position) -> bool {
-    pos.lineno != 0 || pos.col != 0 || pos.offset != 0
-}
+        if forward_request_to_child(child, request) {
+            view_request(child, request);
+            return REQ_NONE;
+        }
+    }
 
-#[inline]
-pub fn clear_position(pos: &mut Position) {
-    *pos = Position::new();
-}
+    if request == REQ_REFRESH && !view_can_refresh(view) {
+        report!("This view can not be refreshed");
+        return REQ_NONE;
+    }
 
-/// C `reset_view(view)`.  Must call [`View::reset_line_data`] for the storage part.
-pub fn reset_view(view: V) {
-    todo!("reset_view")
-}
-
-/// C `begin_update(view, dir, argv, flags)`; `argv` `None` is C `NULL` (keep `view.argv`).
-pub fn begin_update<S: AsRef<[u8]>>(view: V, dir: Option<&[u8]>, argv: Option<&[S]>, flags: OpenFlags) -> StatusCode {
-    todo!("begin_update")
-}
-
-/// `begin_update(view, NULL, NULL, flags)` (avoids naming the argv element type).
-#[inline]
-pub fn begin_update_prepared(view: V, flags: OpenFlags) -> StatusCode {
-    begin_update::<&[u8]>(view, None, None, flags)
-}
-
-pub fn end_update(view: V, force: bool) {
-    todo!("end_update")
-}
-
-pub fn update_view(view: V) -> bool {
-    todo!("update_view")
-}
-
-pub fn update_view_title(view: V) {
-    todo!("update_view_title")
+    (view.ops.request)(view, request, view.pos.lineno)
 }
 
 /*
@@ -1357,10 +2919,42 @@ pub fn box_text_length(box_: &BoxRef<'_>) -> usize {
 /// (`>= view.lines()` appends) with `Line.data = data` ([`NO_DATA`], a box id or a row
 /// index — the data itself is added to its store by the caller).  Returns the line index.
 pub fn add_line_at(view: V, pos: usize, data: u32, type_: LineType, custom: bool) -> Option<usize> {
-    todo!("add_line_at")
+    let view = view.get();
+    let lines = view.line.len();
+    let mut line = Line::new(type_, data);
+
+    line.set_dirty(true);
+
+    if pos < lines {
+        if custom {
+            view.custom_lines = view.custom_lines.wrapping_add(1);
+        } else {
+            line.set_lineno(view.line[pos].lineno());
+        }
+
+        /* C renumbers and marks dirty everything from `pos` on (the slot that the new
+         * line overwrites included). */
+        view.line.insert(pos, line);
+        for moved in &mut view.line[pos + 1..] {
+            moved.set_lineno(moved.lineno().wrapping_add(1));
+            moved.set_dirty(true);
+        }
+
+        Some(pos)
+    } else {
+        if custom {
+            view.custom_lines = view.custom_lines.wrapping_add(1);
+        } else {
+            line.set_lineno((lines + 1).wrapping_sub(view.custom_lines as usize) as u32);
+        }
+        view.line.push(line);
+
+        Some(lines)
+    }
 }
 
 /// C `add_line(view, data, type, data_size, custom)`.
+#[inline]
 pub fn add_line(view: V, data: u32, type_: LineType, custom: bool) -> Option<usize> {
     add_line_at(view, view.line.len(), data, type_, custom)
 }
@@ -1379,34 +2973,86 @@ pub fn add_line_nodata(view: V, type_: LineType) -> Option<usize> {
     add_line(view, NO_DATA, type_, false)
 }
 
-/// C `add_line_text(view, text, type)`.
-pub fn add_line_text(view: V, text: &[u8], type_: LineType) -> Option<usize> {
-    add_line_text_at(view, view.line.len(), text, type_, 1)
+/// The common tail of `add_line_text_at_()`: `text` is the final box text.
+#[inline]
+fn add_line_box(mut view: V, pos: usize, text: &[u8], type_: LineType, custom: bool) -> Option<usize> {
+    let data = view.boxes.add(text, type_)?;
+    let line = add_line_at(view, pos, data, type_, custom)?;
+
+    if view.ops.column_bits != 0 {
+        view_column_info_update(view, line);
+    }
+    Some(line)
+}
+
+/// C `add_line_text_at_(view, pos, text, textlen, type, cells, custom)`: the text is
+/// `text[..textlen]`.
+pub fn add_line_text_at_(mut view: V, pos: usize, text: &[u8], textlen: usize, type_: LineType, cells: usize, custom: bool) -> Option<usize> {
+    let text = &text[..textlen.min(text.len())];
+    let line = add_line_box(view, pos, text, type_, custom)?;
+
+    /* C copies with strncpy(): a NUL inside the text ends it, the rest of the `textlen`
+     * bytes (which the cell still covers) is zero filled. */
+    if let Some(nul) = memchr(text, 0) {
+        let data = view.line[line].data;
+        view.boxes.zero_fill_from(data, nul);
+    }
+    Some(line)
 }
 
 /// C `add_line_text_at(view, pos, text, type, cells)`.  `cells` is the number of cells the
 /// caller is going to set afterwards with `view.boxes.set_cells()` (C: allocation hint);
 /// the new box always starts with one cell of `type_` covering the text.
 pub fn add_line_text_at(view: V, pos: usize, text: &[u8], type_: LineType, cells: usize) -> Option<usize> {
-    todo!("add_line_text_at")
+    let text = cstr(text);
+    let mut textlen = text.len();
+
+    /* If the filename contains a space, Git adds a tab at the end of
+     * the line, to satisfy GNU patch. Drop it to correct the filename. */
+    if (type_ == LINE_DIFF_ADD_FILE || type_ == LINE_DIFF_DEL_FILE) && textlen > 0 && text[textlen - 1] == b'\t' {
+        textlen -= 1;
+    }
+
+    add_line_box(view, pos, &text[..textlen], type_, false)
 }
 
-/// C `add_line_text_at_(view, pos, text, textlen, type, cells, custom)`: the text is
-/// `text[..textlen]`.
-pub fn add_line_text_at_(view: V, pos: usize, text: &[u8], textlen: usize, type_: LineType, cells: usize, custom: bool) -> Option<usize> {
-    todo!("add_line_text_at_")
+/// C `add_line_text(view, text, type)`.
+pub fn add_line_text(view: V, text: &[u8], type_: LineType) -> Option<usize> {
+    add_line_text_at(view, view.line.len(), text, type_, 1)
 }
 
 /// C `add_line_format(view, type, fmt, ...)` with the text already formatted (see
 /// `add_line_format!`).  `None` when the text does not fit `SIZEOF_STR`, like C.
 pub fn add_line_format(view: V, type_: LineType, text: &[u8]) -> Option<usize> {
-    todo!("add_line_format")
+    /* FORMAT_BUFFER(buf, sizeof(buf), fmt, retval, false) */
+    if text.len() >= SIZEOF_STR {
+        return None;
+    }
+    add_line_text(view, text, type_)
 }
 
 /// C `append_line_format(view, line, fmt, ...)` with the text already formatted (see
 /// `append_line_format!`): append to box line `line` (`view.boxes.append_text()`).
-pub fn append_line_format(view: V, line: usize, text: &[u8]) -> bool {
-    todo!("append_line_format")
+pub fn append_line_format(mut view: V, line: usize, text: &[u8]) -> bool {
+    /* The formatted text ends up in a C string. */
+    let text = cstr(text);
+    let fmtlen = text.len();
+
+    if fmtlen == 0 {
+        return false;
+    }
+
+    let data = view.line[line].data;
+    if !view.boxes.append_text(data, text) {
+        return false;
+    }
+    view.line[line].set_dirty(true);
+
+    if view.ops.column_bits != 0 {
+        view_column_info_update(view, line);
+    }
+
+    true
 }
 
 #[cfg(test)]
