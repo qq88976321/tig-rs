@@ -32,9 +32,9 @@ test_setup_work_dir()
 test_tig
 
 assert_equals 'reword.screen' <<EOF
-2009-02-13 23:31 +0000 A. U. Thor o [mas|commit 4ad875b63d33bb0913b969ae5fc0d55d
-2009-02-13 23:31 +0000 A. U. Thor o Seco|Author:     A. U. Thor <a.u.thor@exampl
-2009-02-13 23:31 +0000 A. U. Thor I Firs|AuthorDate: Sun Feb 22 11:53:40 2009 +0
+2009-02-13 23:31 +0000 A. U. Thor ~ [mas|commit 4ad875b63d33bb0913b969ae5fc0d55d
+2009-02-13 23:31 +0000 A. U. Thor ~ Seco|Author:     A. U. Thor <a.u.thor@exampl
+2009-02-13 23:31 +0000 A. U. Thor @ Firs|AuthorDate: Sun Feb 22 11:53:40 2009 +0
                                         |Commit:     Committer <c.ommitter@examp
                                         |CommitDate: Fri Feb 13 23:31:30 2009 +0
                                         |

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 #
 # Test ref filtering (GitHub issue #1160)
 
@@ -33,7 +34,7 @@ steps '
 test_tig
 
 assert_equals 'main.screen' <<EOF
-2009-02-13 23:31 +0000 Committer I [master] [my-branch2] {origin/my-branch2} <my-tag2> [refs/my-raw-ref2] Initial commit
+2009-02-13 23:31 +0000 Committer @ [master] [my-branch2] {origin/my-branch2} <my-tag2> [refs/my-raw-ref2] Initial commit
 
 
 

@@ -67,8 +67,8 @@ in_work_dir git tag v1.0
 test_tig
 
 assert_equals 'main.screen' <<EOF
-0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Unstaged changes
-70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        I [master] <v1.0> Initial commit
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet ~ Unstaged changes
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        @ [master] <v1.0> Initial commit
  
  
  
@@ -87,8 +87,8 @@ assert_equals 'main.screen' <<EOF
 EOF
 
 assert_equals 'diff.screen' <<EOF
-0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Unstaged changes
-70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        I [master] <v1.0> Initial commit
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet ~ Unstaged changes
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        @ [master] <v1.0> Initial commit
  
  
  
@@ -247,9 +247,9 @@ index 73c302c..306beaa 100644
 EOF
 
 assert_equals 'main-staged.screen' <<EOF
-0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Unstaged changes
-0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet o Staged changes
-70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        I [master] <v1.0> Initial commit
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet ~ Unstaged changes
+0000000000000000000000000000000000000000000000000000000000000000 Not Committed Yet ~ Staged changes
+70cd9e57860433fcc6e977efb51adcde53fc98a34dded2180a30885811a05ee2 A. U. Thor        @ [master] <v1.0> Initial commit
  
  
  

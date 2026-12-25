@@ -23,25 +23,25 @@ git_clone 'repo-one'
 test_tig
 
 assert_equals 'third-item.screen' <<EOF
-2010-04-07 05:37 +0000 MPower    o [master] {origin/master} {origin/HEAD} Commit
-2010-03-29 17:15 +0000 JTBrahe   o Commit 10 D
+2010-04-07 05:37 +0000 MPower    ~ [master] {origin/master} {origin/HEAD} Commit
+2010-03-29 17:15 +0000 JTBrahe   ~ Commit 10 D
 [main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
 EOF
 
 assert_equals 'quit.screen' <<EOF
-2010-04-07 05:37 +0000 MPower    o [master] {origin/master} {origin/HEAD} Commit
-2010-03-29 17:15 +0000 JTBrahe   o Commit 10 D
+2010-04-07 05:37 +0000 MPower    ~ [master] {origin/master} {origin/HEAD} Commit
+2010-03-29 17:15 +0000 JTBrahe   ~ Commit 10 D
 [main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
 EOF
 
 assert_equals 'first-item.screen' <<EOF
-  1x 2010-04-07 05:37 +0000 MPower    o [master] {origin/master} {origin/HEAD} C
-   x 2010-03-29 17:15 +0000 JTBrahe   o Commit 10 D
+  1x 2010-04-07 05:37 +0000 MPower    ~ [master] {origin/master} {origin/HEAD} C
+   x 2010-03-29 17:15 +0000 JTBrahe   ~ Commit 10 D
 [main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
 EOF
 
 assert_equals 'hotkey.screen' <<EOF
-  1x 2010-04-07 05:37 +0000 power123@example.org        o [master] {origin/maste
-   x 2010-03-29 17:15 +0000 brache@example.dk           o Commit 10 D
+  1x 2010-04-07 05:37 +0000 power123@example.org        ~ [master] {origin/maste
+   x 2010-03-29 17:15 +0000 brache@example.dk           ~ Commit 10 D
 [main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
 EOF

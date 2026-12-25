@@ -34,6 +34,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1279: a cursor colour defined by an attribute instead of a background colour (`color cursor default default reverse`, also `underline`/`standout`) now covers the whole line, not only the drawn text.
 - #1260: `%(remote)` of a local branch is now its tracking remote (`branch.<name>.remote`, taken from the `git config --list` output tig already reads) instead of always the default `origin`; branches without a tracking remote still give `origin`, and in views where several refs share a commit a remote ref of that commit keeps deciding.
 - #1315: blame navigation is documented (new "Blame and diff navigation" section in doc/manual.adoc, upstream PR #1373), and the blame status messages for `,` (`:parent`) and `b` name the commit: "Commit 1234abcd (blamed for the selected line) has no parents with this file", "Commit 1234abcd is already being displayed".
+- PR #985: in the default line-graphics mode the commit graph draws ordinary commits as a bullet (ACS_BULLET), merges as a diamond (ACS_DIAMOND) and the initial commit as `@` instead of `o`, `M` and `I`; `o` is now used for boundary commits only. `line-graphics = ascii` and `utf-8` are unchanged. (In `:save-display` output the bullet and diamond read `~` and `` ` ``.)
 
 ## 0.1.0
 

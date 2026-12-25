@@ -1253,16 +1253,18 @@ pub fn graph_symbol_to_chtype(symbol: GraphSymbol) -> [chtype; 2] {
     let space = b' ' as chtype;
 
     if symbol.commit() {
+        /* Upstream PR #985: bullet, diamond and '@' instead of 'o', 'M' and 'I'; only
+         * boundary commits keep the 'o'. */
         let commit = if symbol.boundary() {
-            b'o'
+            b'o' as chtype
         } else if symbol.initial() {
-            b'I'
+            b'@' as chtype
         } else if symbol.merge() {
-            b'M'
+            crate::curses::ACS_DIAMOND()
         } else {
-            b'o' //ACS_DIAMOND; //'*';
+            crate::curses::ACS_BULLET()
         };
-        return [space, commit as chtype];
+        return [space, commit];
     }
 
     match symbol.glyph() as u8 {
