@@ -7,8 +7,10 @@
 
 use crate::curses;
 use crate::refdb::Ref;
-use crate::string::BString;
+use crate::string::{cstr, getenv, strncasecmp, BString};
 use crate::tig::COLOR_DEFAULT;
+use crate::types::{enum_equals, ReferenceType};
+use crate::util::{detach, Global};
 
 /// `enum line_type`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
@@ -314,6 +316,10 @@ pub struct LineRule {
     /// Option name (`namelen` is `name.len()`); built-in rules use the `LINE_INFO` names
     /// (`"DIFF_HEADER"`), custom rules have an empty name.
     pub name: BString,
+    /// Queries only: C `query->name != NULL`, i.e. the query looks a rule up by name (an
+    /// unquoted `color` area, possibly the empty string) rather than by line prefix.  A named
+    /// query never creates a rule.
+    pub by_name: bool,
     /// The start of line to match (`linelen` is `line.len()`).
     pub line: BString,
     /// Pre-compiled regexp (`regcomp`), owned by the rule.
@@ -323,45 +329,432 @@ pub struct LineRule {
 }
 
 impl LineRule {
-    /// An empty query.
+    /// An empty query (C: `struct line_rule rule = {0}`).
     pub fn query() -> LineRule {
-        LineRule { name: Vec::new(), line: Vec::new(), regex: None, info: LineInfo::new(None) }
+        LineRule { name: Vec::new(), by_name: false, line: Vec::new(), regex: None, info: LineInfo::new(None) }
     }
 }
 
+impl Drop for LineRule {
+    /// C: `regfree(query->regex); free(query->regex);` (and `free(query->line)`).
+    fn drop(&mut self) {
+        if let Some(regex) = self.regex.as_mut() {
+            unsafe { libc::regfree(&mut **regex) };
+        }
+    }
+}
+
+/// `static struct line_rule *line_rule` + `line_rules`.
+static LINE_RULE: Global<Vec<LineRule>> = Global::new(Vec::new());
+
+/// `static struct line_info **color_pair` + `color_pairs`.  C stores pointers to the line
+/// infos (whose colors may change later); here an info is identified by its rule index and
+/// its position in the rule's info list, which stays valid when the rule table grows.
+static COLOR_PAIR: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+
+/*
+ * Line type lookup.
+ *
+ * `get_line_type()` is called for every line of pager/diff output.  C walks all rules for
+ * every line; the result only depends on the first rule (in table order) that matches, and a
+ * prefix rule can only match lines starting with its first byte (either case).  So the rules
+ * are indexed by first byte and only the handful of candidates for a line are compared, in
+ * table order.  Rules with a regex (custom `color "/.../"` rules) are kept in a separate
+ * ordered list and merged into the walk, so the outcome is identical to the C loop.
+ */
+
+/// A prefix rule candidate: rule index and the rule's line prefix inside `LineMatcher::text`.
+#[derive(Clone, Copy)]
+struct LineCandidate {
+    rule: u16,
+    len: u16,
+    start: u32,
+}
+
+struct LineMatcher {
+    /// Per first byte of a line: `(start, count)` of its candidates in `cand`.
+    first: [(u16, u16); 256],
+    /// Candidates grouped by first byte, in rule order inside a group.
+    cand: Vec<LineCandidate>,
+    /// The rule prefixes (lower-cased) referenced by `cand`.
+    text: Vec<u8>,
+    /// Indexes of the rules with a regex, ascending.
+    regex: Vec<u16>,
+    /// NUL-terminated copy of the line for `regexec()`.
+    scratch: Vec<u8>,
+}
+
+static LINE_MATCHER: Global<LineMatcher> =
+    Global::new(LineMatcher { first: [(0, 0); 256], cand: Vec::new(), text: Vec::new(), regex: Vec::new(), scratch: Vec::new() });
+
+/// Rebuild the lookup index after the rule table changed.
+fn update_line_matcher() {
+    let rules = LINE_RULE.get();
+    let matcher = LINE_MATCHER.get();
+    let mut count = [0u16; 256];
+
+    matcher.cand.clear();
+    matcher.text.clear();
+    matcher.regex.clear();
+
+    for (index, rule) in rules.iter().enumerate() {
+        if rule.regex.is_some() {
+            matcher.regex.push(index as u16);
+        }
+        if let Some(&c) = rule.line.first() {
+            count[c.to_ascii_lowercase() as usize] += 1;
+            if c.to_ascii_lowercase() != c.to_ascii_uppercase() {
+                count[c.to_ascii_uppercase() as usize] += 1;
+            }
+        }
+    }
+
+    let mut start = 0u16;
+    for c in 0..256 {
+        matcher.first[c] = (start, 0);
+        start += count[c];
+    }
+    matcher.cand.resize(start as usize, LineCandidate { rule: 0, len: 0, start: 0 });
+
+    for (index, rule) in rules.iter().enumerate() {
+        let Some(&c) = rule.line.first() else { continue };
+        let candidate = LineCandidate { rule: index as u16, len: rule.line.len() as u16, start: matcher.text.len() as u32 };
+
+        matcher.text.extend(rule.line.iter().map(|c| c.to_ascii_lowercase()));
+        for c in [c.to_ascii_lowercase(), c.to_ascii_uppercase()] {
+            let (start, used) = &mut matcher.first[c as usize];
+            matcher.cand[(*start + *used) as usize] = candidate;
+            *used += 1;
+            if c.to_ascii_lowercase() == c.to_ascii_uppercase() {
+                break;
+            }
+        }
+    }
+}
+
+/// `linelen >= rule->linelen && !strncasecmp(rule->line, line, rule->linelen)` with the
+/// rule's prefix already lower-cased.  (A NUL inside the compared part of `line` can never
+/// equal a prefix byte, which gives the same result as C's `strlen()` based length check.)
+#[inline(always)]
+fn line_has_prefix(line: &[u8], prefix: &[u8]) -> bool {
+    line.len() >= prefix.len() && line.iter().zip(prefix).all(|(&c, &p)| c.to_ascii_lowercase() == p)
+}
+
 /// C `get_line_type(line)`: classify a line of pager/diff output.
+#[inline]
 pub fn get_line_type(line: &[u8]) -> LineType {
-    todo!("get_line_type")
+    let matcher = LINE_MATCHER.get();
+    let candidates: &[LineCandidate] = match line.first() {
+        Some(&c) => {
+            let (start, count) = matcher.first[c as usize];
+            &matcher.cand[start as usize..start as usize + count as usize]
+        }
+        None => &[],
+    };
+
+    if !matcher.regex.is_empty() {
+        return get_line_type_regex(line, candidates);
+    }
+
+    for candidate in candidates {
+        /* Case insensitive search matches Signed-off-by lines better. */
+        let start = candidate.start as usize;
+        if line_has_prefix(line, &matcher.text[start..start + candidate.len as usize]) {
+            return LineType(candidate.rule);
+        }
+    }
+
+    LINE_DEFAULT
+}
+
+/// The general form of [`get_line_type`] used when regex rules exist: walk the prefix
+/// candidates and the regex rules together in rule order.
+#[inline(never)]
+fn get_line_type_regex(line: &[u8], candidates: &[LineCandidate]) -> LineType {
+    let matcher = LINE_MATCHER.get();
+    let rules = LINE_RULE.get();
+    let mut candidate_pos = 0;
+    let mut regex_pos = 0;
+
+    let line = cstr(line);
+    let mut scratch = std::mem::take(&mut matcher.scratch);
+    scratch.clear();
+    scratch.extend_from_slice(line);
+    scratch.push(0);
+
+    let mut result = LINE_DEFAULT;
+    loop {
+        let candidate = candidates.get(candidate_pos);
+        let regex = matcher.regex.get(regex_pos).copied();
+        let type_ = match (candidate, regex) {
+            (Some(candidate), Some(regex)) => candidate.rule.min(regex),
+            (Some(candidate), None) => candidate.rule,
+            (None, Some(regex)) => regex,
+            (None, None) => break,
+        };
+
+        if regex == Some(type_) {
+            regex_pos += 1;
+            if let Some(regex) = rules[type_ as usize].regex.as_deref() {
+                let matched =
+                    unsafe { libc::regexec(regex, scratch.as_ptr() as *const libc::c_char, 0, std::ptr::null_mut(), 0) } == 0;
+                if matched {
+                    result = LineType(type_);
+                    break;
+                }
+            }
+        }
+
+        if let Some(candidate) = candidate {
+            if candidate.rule == type_ {
+                let start = candidate.start as usize;
+                candidate_pos += 1;
+                if line_has_prefix(line, &matcher.text[start..start + candidate.len as usize]) {
+                    result = LineType(type_);
+                    break;
+                }
+            }
+        }
+    }
+
+    matcher.scratch = scratch;
+    result
 }
 
 pub fn get_line_type_from_ref(ref_: &Ref) -> LineType {
-    todo!("get_line_type_from_ref")
+    match ref_.type_ {
+        ReferenceType::HEAD => LINE_MAIN_HEAD,
+        ReferenceType::LOCAL_TAG => LINE_MAIN_LOCAL_TAG,
+        ReferenceType::TAG => LINE_MAIN_TAG,
+        ReferenceType::TRACKED_REMOTE => LINE_MAIN_TRACKED,
+        ReferenceType::REMOTE => LINE_MAIN_REMOTE,
+        ReferenceType::STASH => LINE_MAIN_STASH,
+        ReferenceType::NOTE => LINE_MAIN_NOTE,
+        ReferenceType::PREFETCH => LINE_MAIN_PREFETCH,
+        ReferenceType::OTHER => LINE_MAIN_OTHER,
+        ReferenceType::REPLACE => LINE_MAIN_REPLACE,
+        _ => LINE_MAIN_REF,
+    }
 }
 
 /// C `get_line_type_name(type)`: the rule's name (`"DIFF_HEADER"`, `""` for custom rules).
 pub fn get_line_type_name(type_: LineType) -> &'static [u8] {
-    todo!("get_line_type_name")
+    let rules = LINE_RULE.get();
+    assert!(type_.index() < rules.len());
+    detach(&rules[type_.index()].name[..])
+}
+
+/// C `info->prefix == prefix` for two non-NULL prefixes.  All prefixes are keymap names
+/// (unique statics), so comparing the text is equivalent to comparing the pointers.
+#[inline(always)]
+fn same_prefix(a: Option<&'static str>, b: Option<&'static str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// C `get_line_info(prefix, type)`: the info for `prefix` or the rule's default info.
+#[inline]
 pub fn get_line_info(prefix: Option<&'static str>, type_: LineType) -> &'static mut LineInfo {
-    todo!("get_line_info")
+    let rules = LINE_RULE.get();
+    assert!(type_.index() < rules.len());
+    let rule: *mut LineInfo = &mut rules[type_.index()].info;
+
+    unsafe {
+        /* Without view specific colors every lookup ends at the rule's own info. */
+        if (*rule).next.is_none() {
+            return &mut *rule;
+        }
+
+        let mut info = rule;
+        loop {
+            if same_prefix((*info).prefix, prefix) {
+                return &mut *info;
+            }
+            match (*info).next.as_deref_mut() {
+                Some(next) => info = next,
+                None => return &mut *rule,
+            }
+        }
+    }
+}
+
+fn init_line_info(
+    prefix: Option<&'static str>,
+    name: &[u8],
+    line: BString,
+    regex: Option<Box<libc::regex_t>>,
+) -> &'static mut LineInfo {
+    let rules = LINE_RULE.get();
+
+    if rules.len() >= u16::MAX as usize {
+        die!("Failed to allocate line info");
+    }
+
+    rules.push(LineRule { name: name.to_vec(), by_name: false, line, regex, info: LineInfo::new(prefix) });
+    let info: *mut LineInfo = &mut rules.last_mut().unwrap().info;
+    unsafe { &mut *info }
+}
+
+/// `INIT_BUILTIN_LINE_INFO` for the whole `LINE_INFO` table.
+fn init_builtin_line_info() {
+    for (name, line) in LINE_INFO.iter() {
+        init_line_info(None, name.as_bytes(), line.to_vec(), None);
+    }
+    update_line_matcher();
+}
+
+/// C `find_line_rule(query)`: the index of the matching rule.
+fn find_line_rule(query: &LineRule) -> Option<usize> {
+    if LINE_RULE.get().is_empty() {
+        init_builtin_line_info();
+    }
+
+    for (type_, rule) in LINE_RULE.get().iter().enumerate() {
+        if !query.name.is_empty() && enum_equals(&rule.name, &query.name) {
+            return Some(type_);
+        }
+
+        if !query.line.is_empty()
+            && query.line.len() == rule.line.len()
+            && strncasecmp(&rule.line, &query.line, rule.line.len()) == 0
+        {
+            return Some(type_);
+        }
+    }
+
+    None
 }
 
 /// C `add_line_rule(prefix, query)`.  Takes ownership of the query's `line`/`regex` when a
 /// new rule is created.  `None` when a named rule does not exist.
-pub fn add_line_rule(prefix: Option<&'static str>, query: LineRule) -> Option<&'static mut LineInfo> {
-    todo!("add_line_rule")
-}
+pub fn add_line_rule(prefix: Option<&'static str>, mut query: LineRule) -> Option<&'static mut LineInfo> {
+    let Some(type_) = find_line_rule(&query) else {
+        if query.by_name {
+            return None;
+        }
 
-pub fn init_colors() {
-    todo!("init_colors")
+        let info = init_line_info(prefix, b"", std::mem::take(&mut query.line), query.regex.take());
+        update_line_matcher();
+        return Some(info);
+    };
+
+    /* When a rule already exists and we are just adding view-specific
+     * colors, query->line and query->regex can be freed. */
+    drop(query);
+
+    let mut info: *mut LineInfo = &mut LINE_RULE.get()[type_].info;
+    unsafe {
+        loop {
+            if same_prefix((*info).prefix, prefix) {
+                return Some(&mut *info);
+            }
+            match (*info).next.as_deref_mut() {
+                Some(next) => info = next,
+                None => break,
+            }
+        }
+
+        /* C: calloc(), i.e. fg and bg are 0 (COLOR_BLACK) until the caller sets them. */
+        (*info).next = Some(Box::new(LineInfo { next: None, prefix, fg: 0, bg: 0, attr: 0, color_pair: 0 }));
+        (*info).next.as_deref_mut()
+    }
 }
 
 /// C `foreach_line_rule(visitor, data)`; the closure replaces `visitor` + `data`.
 /// Stops and returns false when the visitor returns false.
 pub fn foreach_line_rule(visitor: &mut dyn FnMut(&LineRule) -> bool) -> bool {
-    todo!("foreach_line_rule")
+    let mut type_ = 0;
+
+    while type_ < LINE_RULE.get().len() {
+        let rule = detach(&LINE_RULE.get()[type_]);
+
+        if !visitor(rule) {
+            return false;
+        }
+        type_ += 1;
+    }
+
+    true
+}
+
+/// The line info a `color_pair[]` entry points to.
+fn color_pair_info(pair: (u32, u32)) -> Option<&'static LineInfo> {
+    let mut info = Some(&LINE_RULE.get().get(pair.0 as usize)?.info);
+
+    for _ in 0..pair.1 {
+        info = info?.next.as_deref();
+    }
+    info
+}
+
+fn init_line_info_color_pair(info: &mut LineInfo, id: (u32, u32), default_bg: i32, default_fg: i32) {
+    let bg = if info.bg == COLOR_DEFAULT { default_bg } else { info.bg };
+    let fg = if info.fg == COLOR_DEFAULT { default_fg } else { info.fg };
+    let color_pair = COLOR_PAIR.get();
+
+    for (i, &pair) in color_pair.iter().enumerate() {
+        /* C compares through the stored pointers; `id` is this very info. */
+        let (pair_fg, pair_bg) = if pair == id {
+            (info.fg, info.bg)
+        } else {
+            match color_pair_info(pair) {
+                Some(other) => (other.fg, other.bg),
+                None => continue,
+            }
+        };
+
+        if pair_fg == info.fg && pair_bg == info.bg {
+            info.color_pair = i as i32;
+            return;
+        }
+    }
+
+    color_pair.push(id);
+    info.color_pair = color_pair.len() as i32 - 1;
+    curses::init_pair(color_id(info.color_pair) as libc::c_short, fg as libc::c_short, bg as libc::c_short);
+}
+
+pub fn init_colors() {
+    let no_color = getenv("NO_COLOR");
+    let mut query = LineRule::query();
+    query.name = b"default".to_vec();
+    query.by_name = true;
+    let rule = find_line_rule(&query);
+    let mut default_bg = rule.map_or(curses::COLOR_BLACK, |type_| LINE_RULE.get()[type_].info.bg);
+    let mut default_fg = rule.map_or(curses::COLOR_WHITE, |type_| LINE_RULE.get()[type_].info.fg);
+
+    /* XXX: Even if the terminal does not support colors (e.g.
+     * TERM=dumb) init_colors() must ensure that the built-in rules
+     * have been initialized. This is done by the above call to
+     * find_line_rule(). */
+    if !curses::has_colors() || no_color.is_some_and(|no_color| !no_color.is_empty()) {
+        return;
+    }
+
+    curses::start_color();
+
+    if curses::assume_default_colors(default_fg, default_bg) == curses::ERR {
+        default_bg = curses::COLOR_BLACK;
+        default_fg = curses::COLOR_WHITE;
+    }
+
+    for type_ in 0..LINE_RULE.get().len() {
+        let mut info: *mut LineInfo = &mut LINE_RULE.get()[type_].info;
+        let mut position = 0u32;
+
+        loop {
+            let current = unsafe { &mut *info };
+            init_line_info_color_pair(current, (type_ as u32, position), default_bg, default_fg);
+            match current.next.as_deref_mut() {
+                Some(next) => info = next,
+                None => break,
+            }
+            position += 1;
+        }
+    }
 }
 
 /// `COLOR_ID(line_type)`: color IDs must be 1 or higher. [GH #15]

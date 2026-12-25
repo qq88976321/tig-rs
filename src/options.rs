@@ -18,13 +18,30 @@
 //! (head of the view's column list, shared with `view.columns`); `struct ref_format **` ->
 //! [`RefFormats`].
 
-use crate::argv::Argv;
-use crate::line::LineType;
-use crate::refdb::RefFormats;
-use crate::string::BString;
+use std::io::Write;
+
+use crate::argv::{argv_append, argv_append_array, argv_contains, argv_containsn, argv_copy, argv_from_string, Argv};
+use crate::curses;
+use crate::io::{
+    encoding_arg_clear, encoding_open, io_done, io_error, io_read, io_run_load, io_strerror, path_expand, Encoding, Io,
+    DEFAULT_ENCODING,
+};
+use crate::keys::{
+    add_keybinding, add_run_request, foreach_key, format_run_request_flags, get_key_value, get_keymap, Key, KeymapRef,
+    RunRequest,
+};
+use crate::line::{add_line_rule, foreach_line_rule, LineInfo, LineRule, LineType};
+use crate::refdb::{format_ref_formats, parse_ref_formats, RefFormats};
+use crate::repo::repo;
+use crate::request::{get_request, Request, RequestInfo, REQ_UNKNOWN};
+use crate::string::{
+    atoi, cstr, getenv, isdigit, memchr, prefixcmp, strcasecmp, strchr, strcmp, string_isnumber, string_ncopy,
+    string_ncopy_do, string_trim, strncmp, strstr, suffixcmp, to_cstring, utf8_width_of, BString,
+};
+use crate::tig::{BUFSIZ, COLOR_DEFAULT, SIZEOF_REF, SIZEOF_REV, SIZEOF_STR, SYSCONFDIR};
 use crate::types::*;
-use crate::util::{Global, StatusCode};
-use crate::view::{ViewColumn, ViewFlag};
+use crate::util::{detach, get_status_message, Global, StatusCode, StatusCode::*};
+use crate::view::{format_view_config, parse_view_column_config, parse_view_config, ViewColumn, ViewFlag};
 
 /// `TIG_USER_CONFIG` (`~/.tigrc` unless overridden at build time).
 pub const TIG_USER_CONFIG: &str = env!("TIG_USER_CONFIG");
@@ -657,59 +674,243 @@ pub fn column_option_info(type_: ViewColumnType, opts: &mut ViewColumnOptions) -
     }
 }
 
+/// The address of an option variable, for `find_option_info_by_value()` /
+/// `mark_option_seen()` (C: `&opt_diff_context`): `opt_addr!(diff_context)`.
+macro_rules! opt_addr {
+    ($field:ident) => {
+        std::ptr::addr_of!(opt().$field) as usize
+    };
+}
+
+/// C `find_option_info_by_value(value)` on the tracked [`option_info()`] table.
+fn find_option_info_by_value(value: usize) -> Option<&'static mut OptionInfo> {
+    option_info().iter_mut().find(|option| option.value.addr() == value)
+}
+
+fn mark_option_seen(value: usize) {
+    if let Some(option) = find_option_info_by_value(value) {
+        option.seen = true;
+    }
+}
+
+/// `find_option_info_by_value(value)->seen`.
+fn option_seen(value: usize) -> bool {
+    find_option_info_by_value(value).is_some_and(|option| option.seen)
+}
+
+/// Keep an option string for the rest of the program (C: `strdup()`).
+fn leak(bytes: BString) -> &'static [u8] {
+    Box::leak(bytes.into_boxed_slice())
+}
+
 /*
  * Mapping between options and command argument mapping.
  */
+
+/// `static char opt_diff_context_arg[9]`.
+static OPT_DIFF_CONTEXT_ARG: Global<BString> = Global::new(Vec::new());
+
+/// Result lives in a static buffer (C: `static char opt_diff_context_arg[9]`).
+pub fn diff_context_arg() -> &'static [u8] {
+    let arg = OPT_DIFF_CONTEXT_ARG.get();
+
+    if opt().diff_context < 0 || !string_format!(*arg, 9, "-U%u", opt().diff_context) {
+        return b"";
+    }
+
+    detach(&arg[..])
+}
+
+pub fn diff_prefix_arg() -> &'static [u8] {
+    /* --default-prefix did not exist before Git 2.41. */
+    if opt().diff_noprefix {
+        b"--no-prefix"
+    } else {
+        b""
+    }
+}
+
+pub fn word_diff_arg() -> &'static [u8] {
+    if opt().word_diff {
+        b"--word-diff=plain"
+    } else {
+        b"--word-diff=none"
+    }
+}
+
+pub fn use_mailmap_arg() -> &'static [u8] {
+    if opt().mailmap {
+        b"--use-mailmap"
+    } else {
+        b"--no-use-mailmap"
+    }
+}
+
+pub fn recurse_tree_arg() -> &'static [u8] {
+    if opt().recurse_tree {
+        b"-r"
+    } else {
+        b""
+    }
+}
+
+pub fn log_custom_pretty_arg() -> &'static [u8] {
+    if opt().show_notes {
+        if opt().mailmap {
+            b"--pretty=format:commit %m %H %P%x00%aN <%aE> %ad%x00%cN <%cE> %cd%x00%s%x00%N%x03"
+        } else {
+            b"--pretty=format:commit %m %H %P%x00%an <%ae> %ad%x00%cn <%ce> %cd%x00%s%x00%N%x03"
+        }
+    } else if opt().mailmap {
+        b"--pretty=format:commit %m %H %P%x00%aN <%aE> %ad%x00%cN <%cE> %cd%x00%s"
+    } else {
+        b"--pretty=format:commit %m %H %P%x00%an <%ae> %ad%x00%cn <%ce> %cd%x00%s"
+    }
+}
+
+/// `ENUM_ARG(enum_name, arg_string)`.
+const fn enum_arg(value: i32, arg_string: &'static str) -> EnumMapEntry {
+    EnumMapEntry::new(arg_string, value)
+}
+
+static IGNORE_SPACE_ARG_MAP: [EnumMapEntry; 4] = [
+    enum_arg(IgnoreSpace::NO as i32, ""),
+    enum_arg(IgnoreSpace::ALL as i32, "--ignore-all-space"),
+    enum_arg(IgnoreSpace::SOME as i32, "--ignore-space-change"),
+    enum_arg(IgnoreSpace::AT_EOL as i32, "--ignore-space-at-eol"),
+];
+
+pub fn ignore_space_arg() -> &'static [u8] {
+    IGNORE_SPACE_ARG_MAP[opt().ignore_space as usize].name.as_bytes()
+}
+
+static COMMIT_ORDER_ARG_MAP: [EnumMapEntry; 6] = [
+    enum_arg(CommitOrder::AUTO as i32, ""),
+    enum_arg(CommitOrder::DEFAULT as i32, ""),
+    enum_arg(CommitOrder::TOPO as i32, "--topo-order"),
+    enum_arg(CommitOrder::DATE as i32, "--date-order"),
+    enum_arg(CommitOrder::AUTHOR_DATE as i32, "--author-date-order"),
+    enum_arg(CommitOrder::REVERSE as i32, "--reverse"),
+];
+
+pub fn commit_order_arg() -> &'static [u8] {
+    COMMIT_ORDER_ARG_MAP[opt().commit_order as usize].name.as_bytes()
+}
+
+pub fn commit_order_arg_with_graph(graph_display: GraphDisplay) -> &'static [u8] {
+    let mut commit_order = opt().commit_order;
+
+    if commit_order == CommitOrder::AUTO && graph_display != GraphDisplay::NO {
+        commit_order = CommitOrder::TOPO;
+    }
+
+    COMMIT_ORDER_ARG_MAP[commit_order as usize].name.as_bytes()
+}
+
+/* Use --show-notes to support Git >= 1.7.6 */
+const NOTES_ARG: &str = "--show-notes";
+const NOTES_EQ_ARG: &str = "--show-notes=";
+
+/// `static char opt_notes_arg[SIZEOF_STR] = NOTES_ARG`.
+static OPT_NOTES_ARG: Global<Option<BString>> = Global::new(None);
+
+fn opt_notes_arg() -> &'static mut BString {
+    OPT_NOTES_ARG.get().get_or_insert_with(|| NOTES_ARG.as_bytes().to_vec())
+}
+
+/// Result may point to the static `opt_notes_arg` buffer.
+pub fn show_notes_arg() -> &'static [u8] {
+    if opt().show_notes {
+        return detach(&opt_notes_arg()[..]);
+    }
+    /* Notes are disabled by default when passing --pretty args. */
+    b""
+}
 
 /// C `update_options_from_argv(argv)`: consume the diff/log flags tig tracks as options
 /// (`--topo-order`, `-w`, `-U<n>`, `--word-diff`...) from `argv`, removing them in place
 /// (C compacts the array).
 pub fn update_options_from_argv(argv: &mut Argv) {
-    todo!("update_options_from_argv")
-}
+    if argv.is_null() {
+        return;
+    }
 
-/* The `*_arg()` functions return a git flag, or `""` when no flag is needed. */
+    let args = argv.vec();
+    let mut flags_pos = 0;
 
-pub fn ignore_space_arg() -> &'static [u8] {
-    todo!("ignore_space_arg")
-}
+    for next in 0..args.len() {
+        let mut value: i32 = -1;
 
-pub fn commit_order_arg() -> &'static [u8] {
-    todo!("commit_order_arg")
-}
+        {
+            let flag: &[u8] = &args[next];
 
-pub fn commit_order_arg_with_graph(graph_display: GraphDisplay) -> &'static [u8] {
-    todo!("commit_order_arg_with_graph")
-}
+            if map_enum(&mut value, &COMMIT_ORDER_ARG_MAP, flag) {
+                opt().commit_order = CommitOrder::from_i32(value);
+                mark_option_seen(opt_addr!(commit_order));
+                continue;
+            }
 
-pub fn log_custom_pretty_arg() -> &'static [u8] {
-    todo!("log_custom_pretty_arg")
-}
+            if map_enum(&mut value, &IGNORE_SPACE_ARG_MAP, flag) {
+                opt().ignore_space = IgnoreSpace::from_i32(value);
+                mark_option_seen(opt_addr!(ignore_space));
+                continue;
+            }
 
-pub fn use_mailmap_arg() -> &'static [u8] {
-    todo!("use_mailmap_arg")
-}
+            if strcmp(flag, b"--no-notes") == 0 {
+                opt().show_notes = false;
+                mark_option_seen(opt_addr!(show_notes));
+                continue;
+            }
 
-/// Result lives in a static buffer (C: `static char opt_diff_context_arg[9]`).
-pub fn diff_context_arg() -> &'static [u8] {
-    todo!("diff_context_arg")
-}
+            if prefixcmp(flag, b"--show-notes") == 0 || prefixcmp(flag, b"--notes") == 0 {
+                opt().show_notes = true;
+                string_ncopy(opt_notes_arg(), SIZEOF_STR, flag);
+                mark_option_seen(opt_addr!(show_notes));
+                continue;
+            }
 
-pub fn diff_prefix_arg() -> &'static [u8] {
-    todo!("diff_prefix_arg")
-}
+            if prefixcmp(flag, b"-U") == 0 && parse_int(&mut value, &flag[2..], 0, 999999) == SUCCESS {
+                opt().diff_context = value;
+                mark_option_seen(opt_addr!(diff_context));
+                continue;
+            }
 
-pub fn word_diff_arg() -> &'static [u8] {
-    todo!("word_diff_arg")
-}
+            if strcmp(flag, b"--word-diff=none") == 0 {
+                opt().word_diff = false;
+                mark_option_seen(opt_addr!(word_diff));
+                continue;
+            }
 
-/// Result may point to the static `opt_notes_arg` buffer.
-pub fn show_notes_arg() -> &'static [u8] {
-    todo!("show_notes_arg")
-}
+            if strcmp(flag, b"--word-diff") == 0 || strcmp(flag, b"--word-diff=plain") == 0 {
+                opt().word_diff = true;
+                mark_option_seen(opt_addr!(word_diff));
+                continue;
+            }
 
-pub fn recurse_tree_arg() -> &'static [u8] {
-    todo!("recurse_tree_arg")
+            if prefixcmp(flag, b"--word-diff-regex=") == 0 {
+                opt().word_diff = true;
+                mark_option_seen(opt_addr!(word_diff));
+                /* Keep the flag in argv. */
+            }
+
+            if strcmp(flag, b"--no-prefix") == 0 {
+                opt().diff_noprefix = true;
+                mark_option_seen(opt_addr!(diff_noprefix));
+                /* Keep the flag in argv. */
+            }
+
+            if strcmp(flag, b"--default-prefix") == 0 {
+                opt().diff_noprefix = false;
+                mark_option_seen(opt_addr!(diff_noprefix));
+                /* Keep the flag in argv. */
+            }
+        }
+
+        args.swap(flags_pos, next);
+        flags_pos += 1;
+    }
+
+    args.truncate(flags_pos);
 }
 
 /*
@@ -719,12 +920,35 @@ pub fn recurse_tree_arg() -> &'static [u8] {
 /// C `find_option_info(option, options, prefix, name)`: the entry whose
 /// `enum_name_prefixed(prefix, option.name)` equals `name` (enum-style comparison).
 pub fn find_option_info<'a>(option: &'a mut [OptionInfo], prefix: &[u8], name: &[u8]) -> Option<&'a mut OptionInfo> {
-    todo!("find_option_info")
-}
+    let mut name = cstr(name);
+    let mut prefixed = BString::new();
 
-/// C `parse_option(option, prefix, arg)`.
-pub fn parse_option(option: &mut OptionInfo, prefix: &[u8], arg: &[u8]) -> StatusCode {
-    todo!("parse_option")
+    if !prefix.is_empty() && name.len() == prefix.len() && string_enum_compare(prefix, name, name.len()) == 0 {
+        name = b"display";
+    }
+
+    for i in 0..option.len() {
+        let option_name = option[i].name.as_bytes();
+
+        if option[i].type_ == "view_settings" && enum_equals_prefix(option_name, name) {
+            return Some(&mut option[i]);
+        }
+
+        if enum_equals(option_name, name) {
+            return Some(&mut option[i]);
+        }
+
+        /* Without a prefix this is the same comparison as enum_equals() above. */
+        if !prefix.is_empty()
+            && enum_name_prefixed(&mut prefixed, SIZEOF_STR, prefix, option_name)
+            && name.len() == prefixed.len()
+            && string_enum_compare(&prefixed, name, name.len()) == 0
+        {
+            return Some(&mut option[i]);
+        }
+    }
+
+    None
 }
 
 /// C `find_column_option_info(type, opts, option, &column_info, &column_name)`: look up
@@ -732,38 +956,1511 @@ pub fn parse_option(option: &mut OptionInfo, prefix: &[u8], arg: &[u8]) -> Statu
 /// a column of `type_`.  Returns the copied entry (C: `*column_info`) and the column option
 /// struct name (C: `*column_name`).  Use [`column_option_info`] for the table.
 pub fn find_column_option_info(type_: ViewColumnType, opts: &mut ViewColumnOptions, option: &[u8]) -> Option<(OptionInfo, &'static str)> {
-    todo!("find_column_option_info")
+    let (column_name, mut info) = column_option_info(type_, opts);
+
+    find_option_info(&mut info, column_name.as_bytes(), option).map(|column_info| (*column_info, column_name))
 }
 
-pub fn parse_int(opt: &mut i32, arg: &[u8], min: i32, max: i32) -> StatusCode {
-    todo!("parse_int")
+/*
+ * User config file handling.
+ */
+
+static COLOR_MAP: [EnumMapEntry; 9] = [
+    EnumMapEntry::new("DEFAULT", COLOR_DEFAULT),
+    EnumMapEntry::new("BLACK", curses::COLOR_BLACK),
+    EnumMapEntry::new("BLUE", curses::COLOR_BLUE),
+    EnumMapEntry::new("CYAN", curses::COLOR_CYAN),
+    EnumMapEntry::new("GREEN", curses::COLOR_GREEN),
+    EnumMapEntry::new("MAGENTA", curses::COLOR_MAGENTA),
+    EnumMapEntry::new("RED", curses::COLOR_RED),
+    EnumMapEntry::new("WHITE", curses::COLOR_WHITE),
+    EnumMapEntry::new("YELLOW", curses::COLOR_YELLOW),
+];
+
+static ATTR_MAP: [EnumMapEntry; 7] = [
+    EnumMapEntry::new("NORMAL", curses::A_NORMAL as i32),
+    EnumMapEntry::new("BLINK", curses::A_BLINK as i32),
+    EnumMapEntry::new("BOLD", curses::A_BOLD as i32),
+    EnumMapEntry::new("DIM", curses::A_DIM as i32),
+    EnumMapEntry::new("REVERSE", curses::A_REVERSE as i32),
+    EnumMapEntry::new("STANDOUT", curses::A_STANDOUT as i32),
+    EnumMapEntry::new("UNDERLINE", curses::A_UNDERLINE as i32),
+];
+
+/// `set_attribute(attr, name)`.
+#[inline]
+fn set_attribute(attr: &mut i32, name: &[u8]) -> bool {
+    map_enum(attr, &ATTR_MAP, name)
 }
 
 pub fn parse_step(opt: &mut f64, arg: &[u8]) -> StatusCode {
-    todo!("parse_step")
+    let arg = cstr(arg);
+    let value = atoi(arg);
+
+    if value == 0 && !arg.first().is_some_and(|&c| isdigit(c)) {
+        return error!("Invalid double or percentage");
+    }
+
+    *opt = value as f64;
+    if strchr(arg, b'%').is_none() {
+        return SUCCESS;
+    }
+
+    /* "Shift down" so 100% and 1 does not conflict. */
+    *opt /= 100.0;
+    if *opt >= 1.0 {
+        *opt = 0.99;
+        return error!("Percentage is larger than 100%%");
+    }
+    if *opt < 0.0 {
+        *opt = 1.0;
+        return error!("Percentage is less than 0%%");
+    }
+    SUCCESS
+}
+
+pub fn parse_int(opt: &mut i32, arg: &[u8], min: i32, max: i32) -> StatusCode {
+    let value = atoi(arg);
+
+    if min <= value && value <= max {
+        *opt = value;
+        return SUCCESS;
+    }
+
+    error!("Value must be between %d and %d", min, max)
+}
+
+fn set_color(color: &mut i32, name: &[u8]) -> bool {
+    let mut name = name;
+
+    if map_enum(color, &COLOR_MAP, name) {
+        return true;
+    }
+    /* Git expects a plain int w/o prefix, however, color<int> is
+     * the preferred Tig color notation.  */
+    if prefixcmp(name, b"color") == 0 {
+        name = &name[5..];
+    }
+    string_isnumber(name) && parse_int(color, name, 0, 255) == SUCCESS
+}
+
+#[inline]
+fn is_quoted(c: u8) -> bool {
+    c == b'"' || c == b'\''
+}
+
+/// C `parse_color_name(color, rule, prefix_ptr)`: fill in the line rule query for a color
+/// area (`[keymap.]name`, `"line prefix"` or `"/regex/"`).
+fn parse_color_name(color: &[u8], rule: &mut LineRule, prefix_ptr: Option<&mut Option<&'static str>>) -> StatusCode {
+    let mut color = cstr(color);
+    let prefixend = if color.first().is_some_and(|&c| is_quoted(c)) { None } else { strchr(color, b'.') };
+
+    if let Some(prefixend) = prefixend {
+        let Some(keymap) = get_keymap(&color[..prefixend]) else {
+            return error!("Unknown key map: %.*s", prefixend as i32, color);
+        };
+        if let Some(prefix_ptr) = prefix_ptr {
+            *prefix_ptr = Some(keymap.name);
+        }
+        color = &color[prefixend + 1..];
+    }
+
+    *rule = LineRule::query();
+    if color.first().is_some_and(|&c| is_quoted(c)) {
+        let len = color.len();
+
+        /* Interpret strings of the form "/.../" as regular expressions. */
+        if len >= 4 && color[1] == b'/' && color[len - 2] == b'/' {
+            /* rule->line and rule->regex are allocated here rather
+             * than in add_line_rule() to allow proper error reporting.
+             * Though only rule->regex will be used for matching regular
+             * expressions, rule->line and rule->linelen are still filled
+             * to look up exiting rules when defining view-specific
+             * colors. */
+            let line = color[2..len - 2].to_vec();
+            let pattern = to_cstring(&line);
+            let mut regex: Box<libc::regex_t> = Box::new(unsafe { std::mem::zeroed() });
+            let regex_err = unsafe { libc::regcomp(&mut *regex, pattern.as_ptr(), libc::REG_EXTENDED) };
+
+            if regex_err != 0 {
+                let mut buf = [0u8; SIZEOF_STR];
+
+                unsafe { libc::regerror(regex_err, &*regex, buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+                return error!("Invalid color mapping: %s", cstr(&buf));
+            }
+
+            rule.line = line;
+            rule.regex = Some(regex);
+        } else {
+            /* NB: the last character is dropped whether or not it is a quote. */
+            let linelen = len.saturating_sub(2);
+
+            rule.line = color[1..1 + linelen].to_vec();
+        }
+    } else {
+        /* Built-in area names are preloaded on first call to
+         * find_line_rule(), so rule->name is only used to look
+         * up an existing rule and does not need to persist. */
+        rule.name = color.to_vec();
+        rule.by_name = true;
+    }
+
+    SUCCESS
+}
+
+fn find_remapped(remapped: &[[&str; 2]], arg: &[u8]) -> Option<usize> {
+    let arg = cstr(arg);
+    let arglen = arg.len();
+
+    remapped
+        .iter()
+        .position(|[name, _]| arglen == name.len() && string_enum_compare(arg, name.as_bytes(), name.len()) == 0)
+}
+
+/* Wants: object fgcolor bgcolor [attribute] */
+fn option_color_command(argv: &[&[u8]]) -> StatusCode {
+    static OBSOLETE: [[&str; 2]; 24] = [
+        ["acked", "'    Acked-by'"],
+        ["diff-copy-from", "'copy from '"],
+        ["diff-copy-to", "'copy to '"],
+        ["diff-deleted-file-mode", "'deleted file mode '"],
+        ["diff-dissimilarity", "'dissimilarity '"],
+        ["diff-rename-from", "'rename from '"],
+        ["diff-rename-to", "'rename to '"],
+        ["diff-tree", "'diff-tree '"],
+        ["filename", "file"],
+        ["help-keymap", "help.section"],
+        ["main-revgraph", ""],
+        ["pp-adate", "'AuthorDate: '"],
+        ["pp-author", "'Author: '"],
+        ["pp-cdate", "'CommitDate: '"],
+        ["pp-commit", "'Commit: '"],
+        ["pp-date", "'Date: '"],
+        ["reviewed", "'    Reviewed-by'"],
+        ["signoff", "'    Signed-off-by'"],
+        ["stat-head", "status.header"],
+        ["stat-section", "status.section"],
+        ["tested", "'    Tested-by'"],
+        ["tree-dir", "tree.directory"],
+        ["tree-file", "tree.file"],
+        ["tree-head", "tree.header"],
+    ];
+    let mut argc = argv.len();
+    let mut rule = LineRule::query();
+    let mut prefix: Option<&'static str> = None;
+
+    if argc < 3 {
+        return error!("Invalid color mapping: color area fgcolor bgcolor [attrs]");
+    }
+
+    let mut code = parse_color_name(argv[0], &mut rule, Some(&mut prefix));
+    if code != SUCCESS {
+        return code;
+    }
+
+    let name = rule.name.clone();
+    let mut info = add_line_rule(prefix, rule);
+    if info.is_none() {
+        let Some(index) = find_remapped(&OBSOLETE, &name) else {
+            return error!("Unknown color name: %s", argv[0]);
+        };
+
+        if OBSOLETE[index][1].is_empty() {
+            return error!("%s is obsolete", argv[0]);
+        }
+        /* Keep the initial prefix if defined. */
+        let mut rule = LineRule::query();
+        let keep_prefix = prefix.is_some();
+        code = parse_color_name(
+            OBSOLETE[index][1].as_bytes(),
+            &mut rule,
+            if keep_prefix { None } else { Some(&mut prefix) },
+        );
+        if code != SUCCESS {
+            return code;
+        }
+        info = add_line_rule(prefix, rule);
+
+        if info.is_none() {
+            return error!("Unknown color name: %s", argv[0]);
+        }
+
+        code = error!("%s has been replaced by %s", OBSOLETE[index][0], OBSOLETE[index][1]);
+    }
+
+    let Some(info) = info else {
+        return error!("Unknown color name: %s", argv[0]);
+    };
+
+    if !set_color(&mut info.fg, argv[1]) {
+        return error!("Unknown color: %s", argv[1]);
+    }
+
+    if !set_color(&mut info.bg, argv[2]) {
+        return error!("Unknown color: %s", argv[2]);
+    }
+
+    info.attr = 0;
+    while argc > 3 {
+        let mut attr = 0;
+
+        argc -= 1;
+        if !set_attribute(&mut attr, argv[argc]) {
+            return error!("Unknown color attribute: %s", argv[argc]);
+        }
+        info.attr |= attr;
+    }
+
+    code
+}
+
+fn parse_bool(opt: &mut bool, arg: &[u8]) -> StatusCode {
+    *opt = strcmp(arg, b"1") == 0 || strcmp(arg, b"true") == 0 || strcmp(arg, b"yes") == 0;
+    if *opt || strcmp(arg, b"0") == 0 || strcmp(arg, b"false") == 0 || strcmp(arg, b"no") == 0 {
+        return SUCCESS;
+    }
+    error!("Non-boolean value treated as false: %s", arg)
+}
+
+fn parse_enum(name: &[u8], opt: &mut i32, arg: &[u8], map: &EnumMap) -> StatusCode {
+    let mut is_true = false;
+
+    assert!(map.size() > 1);
+
+    if map_enum_do(map.entries, opt, arg) {
+        return SUCCESS;
+    }
+
+    let code = parse_bool(&mut is_true, arg);
+    *opt = if is_true { map.entries[1].value } else { map.entries[0].value };
+    if code == SUCCESS {
+        return code;
+    }
+
+    if strcmp(name, b"date-display") == 0 {
+        let mut msg = "";
+
+        if strcasecmp(arg, b"local") == 0 {
+            msg = ", use the 'date-local' column option";
+        } else if strcasecmp(arg, b"short") == 0 {
+            msg = ", use the 'custom' display mode and set 'date-format'";
+        }
+
+        *opt = map.entries[1].value;
+        return error!("'%s' is no longer supported for %s%s", arg, name, msg);
+    }
+
+    error!(
+        "'%s' is not a valid value for %s; using %s",
+        arg,
+        name,
+        enum_name(map.entries[*opt as usize].name)
+    )
+}
+
+/// C `parse_string(opt, arg, optsize)`.
+fn parse_string(opt: &mut BString, arg: &[u8], optsize: usize) -> StatusCode {
+    let mut arg = cstr(arg);
+    let arglen = arg.len();
+
+    if let Some(&quote) = arg.first() {
+        if is_quoted(quote) {
+            if arglen == 1 || arg[arglen - 1] != quote {
+                return ERROR_UNMATCHED_QUOTATION;
+            }
+            arg = &arg[1..arglen - 1];
+        }
+    }
+
+    string_ncopy_do(opt, optsize, arg);
+    SUCCESS
+}
+
+fn parse_encoding(encoding_ref: &mut Option<&'static Encoding>, arg: &[u8], priority: bool) -> StatusCode {
+    let mut buf = BString::new();
+    let code = parse_string(&mut buf, arg, SIZEOF_STR);
+
+    if code == SUCCESS {
+        if encoding_ref.is_some() && !priority {
+            return code;
+        }
+        if let Some(encoding) = encoding_open(&buf) {
+            *encoding_ref = Some(encoding);
+        }
+    }
+
+    code
+}
+
+fn parse_args(args: &mut Argv, argv: &[&[u8]], append: bool) -> StatusCode {
+    if append {
+        if !argv_append_array(args, argv) {
+            return ERROR_OUT_OF_MEMORY;
+        }
+        return SUCCESS;
+    }
+
+    if !argv_copy(args, argv) {
+        return ERROR_OUT_OF_MEMORY;
+    }
+    SUCCESS
+}
+
+/// C `parse_option(option, prefix, arg)`.
+pub fn parse_option(option: &mut OptionInfo, prefix: &[u8], arg: &[u8]) -> StatusCode {
+    let mut name = BString::new();
+    let mut arg = cstr(arg);
+
+    if !enum_name_prefixed(&mut name, SIZEOF_STR, prefix, option.name.as_bytes()) {
+        return error!("Failed to parse option");
+    }
+
+    match option.value {
+        OptionValue::Bool(value) => {
+            let value = unsafe { &mut *value };
+
+            if strcmp(b"show-notes", &name) == 0 {
+                if parse_bool(value, arg) == SUCCESS {
+                    return SUCCESS;
+                }
+
+                *value = true;
+                let mut notes = BString::new();
+                let res = parse_string(&mut notes, arg, SIZEOF_STR - NOTES_EQ_ARG.len());
+                let opt_notes_arg = opt_notes_arg();
+
+                /* C: the "--show-notes=" prefix stays in place when the value is not a
+                 * properly quoted string. */
+                string_ncopy(opt_notes_arg, SIZEOF_STR, NOTES_EQ_ARG.as_bytes());
+                if res == SUCCESS {
+                    if notes.is_empty() {
+                        opt_notes_arg.truncate(NOTES_ARG.len());
+                    } else {
+                        opt_notes_arg.extend_from_slice(&notes);
+                    }
+                }
+                return res;
+            }
+
+            parse_bool(value, arg)
+        }
+
+        OptionValue::Double(value) => parse_step(unsafe { &mut *value }, arg),
+
+        OptionValue::Enum(value) => {
+            let value = unsafe { &mut *value };
+
+            if strcmp(&name, b"line-graphics") == 0 && strcasecmp(arg, b"auto") == 0 {
+                let locale = [getenv("LC_ALL"), getenv("LC_CTYPE"), getenv("LANG")]
+                    .into_iter()
+                    .flatten()
+                    .find(|locale| !locale.is_empty());
+
+                *value = match locale {
+                    Some(locale) if strstr(locale, b"UTF").is_some() || strstr(locale, b"utf").is_some() => {
+                        Graphic::UTF_8 as i32
+                    }
+                    _ => Graphic::DEFAULT as i32,
+                };
+                SUCCESS
+            } else {
+                let type_ = &option.type_.as_bytes()["enum ".len()..];
+                let Some(map) = find_enum_map(type_) else {
+                    return error!("Unhandled option: %s", name);
+                };
+
+                parse_enum(&name, value, arg, map)
+            }
+        }
+
+        OptionValue::Int(value) => {
+            let value = unsafe { &mut *value };
+
+            if strstr(&name, b"title-overflow").is_some() {
+                let mut enabled = false;
+
+                /* We try to parse it as a boolean (and set the
+                 * value to 0 if false), otherwise we parse it as
+                 * an integer and use the given value. */
+                if parse_bool(&mut enabled, arg) == SUCCESS {
+                    if !enabled {
+                        *value = 0;
+                        return SUCCESS;
+                    }
+                    arg = b"50";
+                }
+            }
+
+            if strstr(&name, b"-maxwidth").is_some() && strchr(arg, b'%').is_some() && parse_int(value, arg, 0, 100) == SUCCESS {
+                /* Use negative values to signify maxwidth is
+                 * not fixed but is a % of the view width. */
+                *value *= -1;
+                return SUCCESS;
+            }
+
+            if strcmp(&name, b"line-number-interval") == 0 || strcmp(&name, b"tab-size") == 0 {
+                parse_int(value, arg, 1, 1024)
+            } else if strcmp(&name, b"id-width") == 0 {
+                parse_int(value, arg, 0, SIZEOF_REV as i32 - 1)
+            } else {
+                parse_int(value, arg, 0, 1024)
+            }
+        }
+
+        OptionValue::Str(value) => {
+            let is_diff_highlight = value as usize == opt_addr!(diff_highlight);
+            let value = unsafe { &mut *value };
+            let mut alloc: Option<BString> = None;
+
+            if is_diff_highlight {
+                let mut enabled = false;
+
+                if parse_bool(&mut enabled, arg) == SUCCESS {
+                    if !enabled {
+                        *value = None;
+                        return SUCCESS;
+                    }
+                    arg = b"diff-highlight";
+                }
+            }
+
+            if !arg.is_empty() {
+                if arg[0] == b'"' && arg[arg.len() - 1] == b'"' {
+                    /* strndup(arg + 1, strlen(arg + 1) - 1) */
+                    alloc = Some(arg[1..arg.len().max(2) - 1].to_vec());
+                } else {
+                    alloc = Some(arg.to_vec());
+                }
+            }
+
+            if let Some(delimiter) = alloc.as_mut() {
+                if strcmp(&name, b"truncation-delimiter") == 0 {
+                    if delimiter == b"utf-8" || delimiter == b"utf8" {
+                        *delimiter = "\u{22ef}".as_bytes().to_vec();
+                    } else if utf8_width_of(delimiter, -1) != 1 {
+                        *delimiter = b"~".to_vec();
+                    }
+                }
+            }
+
+            *value = alloc.map(leak);
+            SUCCESS
+        }
+
+        /* C has no enum map for `enum line_type` (section columns) and would crash. */
+        _ => error!("Unhandled option: %s", name),
+    }
+}
+
+fn parse_view_settings(view_column: &mut *mut ViewColumn, name_: &[u8], argv: &[&[u8]]) -> StatusCode {
+    let mut buf = BString::new();
+    let name: &[u8] = if enum_name_copy(&mut buf, SIZEOF_STR, name_) { &buf } else { name_ };
+
+    if let Some(prefixed) = strstr(name, b"-view-") {
+        let column_name = &name[prefixed + "-view-".len()..];
+
+        for (type_, column) in VIEW_COLUMN_TYPE_MAP.entries.iter().enumerate() {
+            let type_ = ViewColumnType::from_i32(type_ as i32);
+
+            if enum_equals(column.name.as_bytes(), column_name) {
+                return parse_view_column_config(name, type_, None, argv);
+            }
+
+            if enum_equals_prefix(column.name.as_bytes(), column_name) {
+                return parse_view_column_config(name, type_, Some(&column_name[column.namelen + 1..]), argv);
+            }
+        }
+    }
+
+    parse_view_config(view_column, name, argv)
+}
+
+fn option_update(option: OptionInfo, argv: &[&[u8]], append: bool) -> StatusCode {
+    let argc = argv.len();
+
+    if option.seen {
+        return SUCCESS;
+    }
+
+    if let OptionValue::Args(value) = option.value {
+        return parse_args(unsafe { &mut *value }, &argv[2..], append);
+    }
+
+    if append {
+        return error!("Option %s does not support +=", argv[0]);
+    }
+
+    if argc < 3 {
+        return error!("Invalid set command: set option = value");
+    }
+
+    if let OptionValue::ViewSettings(value) = option.value {
+        return parse_view_settings(unsafe { &mut *value }, argv[0], &argv[2..]);
+    }
+
+    if let OptionValue::RefFormats(value) = option.value {
+        return parse_ref_formats(unsafe { &mut *value }, &argv[2..]);
+    }
+
+    let mut option = option;
+    let code = parse_option(&mut option, b"", argv[2]);
+    if code == SUCCESS && argc != 3 {
+        return error!("Option %s only takes one value", argv[0]);
+    }
+
+    code
+}
+
+/* Wants: name = value */
+fn option_set_command(argv: &[&[u8]]) -> StatusCode {
+    let argc = argv.len();
+    let append;
+
+    if argc < 2 {
+        return error!("Invalid set command: set option = value");
+    }
+
+    if strcmp(argv[1], b"=") == 0 {
+        append = false;
+    } else if strcmp(argv[1], b"+=") == 0 {
+        append = true;
+    } else {
+        return error!("No value assigned to %s", argv[0]);
+    }
+
+    /* The table entry is copied so that no reference into the global table is held while
+     * the option is being parsed. */
+    let option = find_option_info(option_info(), b"", argv[0]).map(|option| *option);
+    if let Some(option) = option {
+        return option_update(option, argv, append);
+    }
+
+    {
+        static OBSOLETE: [[&str; 2]; 1] = [["status-untracked-dirs", "status-show-untracked-dirs"]];
+
+        if let Some(index) = find_remapped(&OBSOLETE, argv[0]) {
+            let option = find_option_info(option_info(), b"", OBSOLETE[index][1].as_bytes()).map(|option| *option);
+
+            if let Some(option) = option {
+                let code = option_update(option, argv, append);
+
+                if code != SUCCESS {
+                    return code;
+                }
+                return error!("%s has been renamed to %s", OBSOLETE[index][0], OBSOLETE[index][1]);
+            }
+        }
+    }
+
+    {
+        static OBSOLETE: [[&str; 2]; 12] = [
+            ["author-width", "author"],
+            ["filename-width", "file-name"],
+            ["line-number-interval", "line-number"],
+            ["show-author", "author"],
+            ["show-date", "date"],
+            ["show-file-size", "file-size"],
+            ["show-filename", "file-name"],
+            ["show-id", "id"],
+            ["show-line-numbers", "line-number"],
+            ["show-refs", "commit-title"],
+            ["show-rev-graph", "commit-title"],
+            ["title-overflow", "commit-title and text"],
+        ];
+
+        if let Some(index) = find_remapped(&OBSOLETE, argv[0]) {
+            return error!(
+                "%s is obsolete; see tigrc(5) for how to set the %s column option",
+                OBSOLETE[index][0],
+                OBSOLETE[index][1]
+            );
+        }
+
+        if strcmp(argv[0], b"read-git-colors") == 0 {
+            return error!("read-git-colors has been obsoleted by the git-colors option");
+        }
+
+        if strcmp(argv[0], b"cmdline-args") == 0 {
+            return error!("cmdline-args is obsolete; use view-specific options instead, e.g. main-options");
+        }
+    }
+
+    error!("Unknown option name: %s", argv[0])
+}
+
+/* Wants: mode request key */
+fn option_bind_command(argv: &[&[u8]]) -> StatusCode {
+    let argc = argv.len();
+    let mut key = [Key::default(); 16];
+    let mut keys = 0;
+
+    if argc < 3 {
+        return error!("Invalid key binding: bind keymap key action");
+    }
+
+    let mut keymap: Option<KeymapRef> = get_keymap(argv[0]);
+    if keymap.is_none() {
+        if strcmp(argv[0], b"branch") == 0 {
+            keymap = get_keymap(b"refs");
+        }
+    }
+    let Some(keymap) = keymap else {
+        return error!("Unknown key map: %s", argv[0]);
+    };
+
+    let mut key_arg: &[u8] = cstr(argv[1]);
+    while !key_arg.is_empty() && keys < key.len() {
+        let code = get_key_value(&mut key_arg, &mut key[keys]);
+
+        if code != SUCCESS {
+            return code;
+        }
+        keys += 1;
+    }
+
+    if !key_arg.is_empty() && keys == key.len() {
+        return error!("Except for <Esc> combos only one key is allowed in key combos: %s", argv[1]);
+    }
+
+    let request = get_request(argv[2]);
+    if request == REQ_UNKNOWN {
+        static OBSOLETE: [[&str; 2]; 1] = [["view-branch", "view-refs"]];
+        static TOGGLES: [[&str; 2]; 25] = [
+            ["diff-context-down", "diff-context"],
+            ["diff-context-up", "diff-context"],
+            ["stage-next", ":/^@@"],
+            ["status-untracked-dirs", "status-show-untracked-dirs"],
+            ["toggle-author", "author"],
+            ["toggle-changes", "show-changes"],
+            ["toggle-commit-order", "show-commit-order"],
+            ["toggle-date", "date"],
+            ["toggle-files", "file-filter"],
+            ["toggle-file-filter", "file-filter"],
+            ["toggle-rev-filter", "rev-filter"],
+            ["toggle-file-size", "file-size"],
+            ["toggle-filename", "filename"],
+            ["toggle-graphic", "show-graphic"],
+            ["toggle-id", "id"],
+            ["toggle-ignore-space", "show-ignore-space"],
+            ["toggle-lineno", "line-number"],
+            ["toggle-refs", "commit-title-refs"],
+            ["toggle-rev-graph", "commit-title-graph"],
+            ["toggle-show-changes", "show-changes"],
+            ["toggle-sort-field", "sort-field"],
+            ["toggle-sort-order", "sort-order"],
+            ["toggle-title-overflow", "commit-title-overflow"],
+            ["toggle-untracked-dirs", "status-show-untracked-dirs"],
+            ["toggle-vertical-split", "show-vertical-split"],
+        ];
+
+        if let Some(alias) = find_remapped(&OBSOLETE, argv[2]) {
+            let action = OBSOLETE[alias][1];
+
+            add_keybinding(keymap, get_request(action.as_bytes()), &key[..keys]);
+            return error!("%s has been renamed to %s", OBSOLETE[alias][0], action);
+        }
+
+        if let Some(alias) = find_remapped(&TOGGLES, argv[2]) {
+            let action = TOGGLES[alias][0];
+            let arg: Option<&str> = if prefixcmp(action.as_bytes(), b"diff-context-") != 0 {
+                None
+            } else if action.contains("-down") {
+                Some("-1")
+            } else {
+                Some("+1")
+            };
+            let mapped = TOGGLES[alias][1];
+            let is_other = mapped.starts_with(':');
+            let mut prompt: Vec<&[u8]> = Vec::with_capacity(3);
+
+            if is_other {
+                prompt.push(mapped.as_bytes());
+            } else {
+                prompt.push(b":toggle");
+                prompt.push(mapped.as_bytes());
+                if let Some(arg) = arg {
+                    prompt.push(arg.as_bytes());
+                }
+            }
+
+            let mut code = add_run_request(keymap, &key[..keys], &prompt);
+
+            if code == SUCCESS {
+                code = error!(
+                    "%s has been replaced by `%s%s%s%s'",
+                    action,
+                    if is_other { mapped } else { ":toggle " },
+                    if is_other { "" } else { mapped },
+                    if arg.is_some() { " " } else { "" },
+                    arg.unwrap_or("")
+                );
+            }
+            return code;
+        }
+    }
+
+    if request == REQ_UNKNOWN {
+        return add_run_request(keymap, &key[..keys], &argv[2..]);
+    }
+
+    add_keybinding(keymap, request, &key[..keys])
+}
+
+fn option_source_command(argv: &[&[u8]]) -> StatusCode {
+    let argc = argv.len();
+    let mut quiet = false;
+
+    if argc < 1 || argc > 2 {
+        return error!("Invalid source command: source [-q] <path>");
+    }
+
+    if argc == 2 {
+        if strcmp(argv[0], b"-q") == 0 {
+            quiet = true;
+        } else {
+            return error!("Invalid source option: %s", argv[0]);
+        }
+    }
+
+    let code = load_option_file(argv[argc - 1]);
+
+    if quiet {
+        return if code == ERROR_FILE_DOES_NOT_EXIST { SUCCESS } else { code };
+    }
+
+    if code == ERROR_FILE_DOES_NOT_EXIST {
+        error!("File does not exist: %s", argv[argc - 1])
+    } else {
+        code
+    }
 }
 
 /// C `set_option(opt, argc, argv)`: one tigrc command (`opt` is `"set"`, `"bind"`,
 /// `"color"`, `"source"`) with its arguments.
 pub fn set_option<S: AsRef<[u8]>>(opt: &[u8], argv: &[S]) -> StatusCode {
-    todo!("set_option")
+    let argv: Vec<&[u8]> = argv.iter().map(|arg| cstr(arg.as_ref())).collect();
+
+    set_option_argv(opt, &argv)
+}
+
+fn set_option_argv(opt: &[u8], argv: &[&[u8]]) -> StatusCode {
+    if strcmp(opt, b"color") == 0 {
+        return option_color_command(argv);
+    }
+
+    if strcmp(opt, b"set") == 0 {
+        return option_set_command(argv);
+    }
+
+    if strcmp(opt, b"bind") == 0 {
+        return option_bind_command(argv);
+    }
+
+    if strcmp(opt, b"source") == 0 {
+        return option_source_command(argv);
+    }
+
+    error!("Unknown option command: %s", opt)
+}
+
+/// `struct config_state`.
+struct ConfigState<'a> {
+    path: &'a [u8],
+    lineno: usize,
+    errors: bool,
+}
+
+/// `strcspn(s, "#")`.
+#[inline]
+fn comment_start(s: &[u8]) -> usize {
+    memchr(s, b'#').unwrap_or(s.len())
+}
+
+fn read_option(opt: &[u8], value: &[u8], config: &mut ConfigState) -> StatusCode {
+    let mut status = ERROR_NO_OPTION_VALUE;
+
+    /* Check for comment markers, since read_properties() will
+     * only ensure opt and value are split at first " \t". */
+    let optlen = comment_start(opt);
+    if optlen == 0 {
+        return SUCCESS;
+    }
+
+    if optlen == opt.len() {
+        /* Look for comment endings in the value. */
+        let value = &value[..comment_start(value)];
+        let mut argv = Argv::new();
+
+        if !argv_from_string(&mut argv, value) {
+            status = error!("Too many option arguments for %s", opt);
+        } else {
+            status = set_option(opt, &argv);
+        }
+    }
+
+    if status != SUCCESS {
+        warn!("%s:%zu: %s", config.path, config.lineno, get_status_message(status));
+        config.errors = true;
+    }
+
+    /* Always keep going if errors are encountered. */
+    SUCCESS
+}
+
+/// C `io_load_span(io, " \t", &config.lineno, read_option, &config)` for a completely read
+/// input: the line splitting of io.c's `io_get_line()` (backslash-newline continuation,
+/// physical line counting) and the name/value splitting of `io_load_file()`.
+///
+/// This lives here because `read_option()` needs the line counter while the load is in
+/// progress, which `io::io_load_span()`'s callback cannot observe (the counter is exclusively
+/// borrowed by the loader for the duration of the call).
+///
+/// `complete` is false when reading stopped because of an error: C then does not deliver an
+/// unterminated last line.
+fn load_option_lines(data: &mut [u8], complete: bool, config: &mut ConfigState) -> StatusCode {
+    let mut state = SUCCESS;
+    let mut pos = 0;
+
+    while state == SUCCESS && pos < data.len() {
+        /* io_get_line(io, &buf, '\n', lineno, true, '\\') */
+        let rest = &mut data[pos..];
+        let mut eol = memchr(rest, b'\n');
+
+        while let Some(end) = eol {
+            if end == 0 || rest[end - 1] != b'\\' {
+                break;
+            }
+            config.lineno += 1;
+            rest[end - 1] = b' ';
+            rest[end] = b' ';
+            eol = memchr(rest, b'\n');
+        }
+
+        let line: &[u8] = match eol {
+            Some(end) => {
+                pos += end + 1;
+                &rest[..end]
+            }
+            None => {
+                if !complete {
+                    break;
+                }
+                pos += rest.len();
+                rest
+            }
+        };
+        config.lineno += 1;
+
+        /* io_load_file() */
+        let name = string_trim(cstr(line));
+        let namelen = name.iter().position(|&c| c == b' ' || c == b'\t').unwrap_or(name.len());
+        let value: &[u8] = if namelen < name.len() { string_trim(&name[namelen + 1..]) } else { b"" };
+
+        state = read_option(&name[..namelen], value, config);
+    }
+
+    state
+}
+
+fn load_option_file(path: &[u8]) -> StatusCode {
+    let path = cstr(path);
+    let mut config = ConfigState { path, lineno: 0, errors: false };
+    let mut io = Io::new();
+    let mut buf = BString::new();
+
+    /* Do not read configuration from stdin if set to "" */
+    if path.is_empty() {
+        return SUCCESS;
+    }
+
+    if !path_expand(&mut buf, SIZEOF_STR, Some(path)) {
+        return error!("Failed to expand path: %s", path);
+    }
+
+    /* It's OK that the file doesn't exist. */
+    if !io_open!(&mut io, "%s", buf) {
+        /* XXX: Must return ERROR_FILE_DOES_NOT_EXIST so missing
+         * system tigrc is detected properly. */
+        if io_error(&io) == libc::ENOENT {
+            return ERROR_FILE_DOES_NOT_EXIST;
+        }
+        return error!("Error loading file %s: %s", buf, io_strerror(&io));
+    }
+
+    let mut data = BString::new();
+    let mut chunk = [0u8; BUFSIZ];
+    loop {
+        let readsize = io_read(&mut io, &mut chunk);
+
+        if readsize <= 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..readsize as usize]);
+    }
+
+    let mut state = load_option_lines(&mut data, io_error(&io) == 0, &mut config);
+    if state == SUCCESS && io_error(&io) != 0 {
+        state = error!("%s", io_strerror(&io));
+    }
+    io_done(&mut io);
+
+    if state != SUCCESS || config.errors {
+        warn!("Errors while loading %s.", buf);
+    }
+    SUCCESS
 }
 
 pub fn load_options() -> StatusCode {
-    todo!("load_options")
-}
+    let mut tigrc_user = getenv("TIGRC_USER");
+    let mut tigrc_system = getenv("TIGRC_SYSTEM");
+    let tig_diff_opts = getenv("TIG_DIFF_OPTS");
+    let diff_opts_from_args = !opt().diff_options.is_null();
+    let custom_tigrc_system = tigrc_system.is_some();
+    let default_tigrc_system = bformat!("%s/tigrc", SYSCONFDIR);
+    let mut buf = BString::new();
 
-pub fn load_git_config() -> StatusCode {
-    todo!("load_git_config")
-}
+    opt().file_filter = true;
+    opt().rev_filter = true;
+    if !option_seen(opt_addr!(diff_context)) {
+        opt().diff_context = -3;
+    }
 
-pub fn save_options(path: &[u8]) -> StatusCode {
-    todo!("save_options")
+    let tigrc_system: &[u8] = tigrc_system.take().unwrap_or(&default_tigrc_system);
+
+    if tigrc_system.is_empty() || (load_option_file(tigrc_system) == ERROR_FILE_DOES_NOT_EXIST && !custom_tigrc_system) {
+        let mut config = ConfigState { path: b"<built-in>", lineno: 0, errors: false };
+        let mut data = BUILTIN_CONFIG.to_vec();
+
+        if load_option_lines(&mut data, true, &mut config) != SUCCESS || config.errors {
+            return error!("Error in built-in config");
+        }
+    }
+
+    if let Some(tigrc_user) = tigrc_user {
+        load_option_file(tigrc_user);
+    } else {
+        let xdg_config_home = getenv("XDG_CONFIG_HOME");
+
+        match xdg_config_home {
+            Some(xdg_config_home) if !xdg_config_home.is_empty() => {
+                if !string_format!(buf, SIZEOF_STR, "%s/tig/config", xdg_config_home) {
+                    return error!("Failed to expand $XDG_CONFIG_HOME");
+                }
+                tigrc_user = Some(detach(&buf[..]));
+            }
+            _ => tigrc_user = Some(b"~/.config/tig/config"),
+        }
+
+        if load_option_file(tigrc_user.unwrap_or(b"")) == ERROR_FILE_DOES_NOT_EXIST {
+            load_option_file(TIG_USER_CONFIG.as_bytes());
+        }
+    }
+
+    if let Some(tig_diff_opts) = tig_diff_opts {
+        if !diff_opts_from_args && !tig_diff_opts.is_empty() {
+            let mut diff_opts = Argv::new();
+            let mut buf = BString::new();
+
+            if !string_format!(buf, SIZEOF_STR, "%s", tig_diff_opts) || !argv_from_string(&mut diff_opts, &buf) {
+                return error!("TIG_DIFF_OPTS contains too many arguments");
+            } else if !argv_copy(&mut opt().diff_options, &diff_opts) {
+                return error!("Failed to format TIG_DIFF_OPTS arguments");
+            }
+        }
+    }
+
+    if !option_seen(opt_addr!(word_diff))
+        && (argv_contains(&opt().diff_options, b"--word-diff")
+            || argv_contains(&opt().diff_options, b"--word-diff=plain")
+            || argv_containsn(&opt().diff_options, b"--word-diff-regex=", "--word-diff-regex=".len()))
+    {
+        opt().word_diff = true;
+    }
+
+    SUCCESS
 }
 
 /// C `format_option_value(option, buf, bufsize)`: the value as tigrc text, `None` on
 /// overflow/unsupported type (C returned `buf`, a literal or NULL; here always an owned
 /// copy limited to `bufsize - 1` bytes).
 pub fn format_option_value(option: &OptionInfo, bufsize: usize) -> Option<BString> {
-    todo!("format_option_value")
+    let mut buf = BString::new();
+
+    match option.value {
+        OptionValue::Bool(opt) => {
+            let opt = unsafe { *opt };
+
+            if string_format!(buf, bufsize, "%s", if opt { "yes" } else { "no" }) {
+                return Some(buf);
+            }
+        }
+
+        OptionValue::Enum(opt) => {
+            let type_ = &option.type_.as_bytes()["enum ".len()..];
+            let opt = unsafe { *opt };
+            let map = find_enum_map(type_)?;
+
+            if enum_name_copy(&mut buf, bufsize, map.entries[opt as usize].name.as_bytes()) {
+                return Some(buf);
+            }
+        }
+
+        /* C has no enum map for `enum line_type` and would crash. */
+        OptionValue::LineType(_) => {}
+
+        OptionValue::Int(opt) => {
+            let is_diff_context = opt as usize == opt_addr!(diff_context);
+            let opt = unsafe { &mut *opt };
+
+            if is_diff_context && *opt < 0 {
+                *opt = opt.wrapping_neg();
+            }
+
+            if string_format!(buf, bufsize, "%d", *opt) {
+                return Some(buf);
+            }
+        }
+
+        OptionValue::Double(opt) => {
+            let opt = unsafe { *opt };
+
+            if opt >= 1.0 {
+                if string_format!(buf, bufsize, "%d", opt as i32) {
+                    return Some(buf);
+                }
+            } else if string_format!(buf, bufsize, "%.0f%%", opt * 100.0) {
+                return Some(buf);
+            }
+        }
+
+        OptionValue::Str(opt) => {
+            let opt = unsafe { *opt };
+            let mut bufpos = 0;
+
+            let Some(opt) = opt else {
+                return Some(b"\"\"".to_vec());
+            };
+            if !string_format_from!(buf, bufsize, &mut bufpos, "\"%s\"", opt) {
+                return None;
+            }
+            return Some(buf);
+        }
+
+        OptionValue::Args(opt) => {
+            let opt = unsafe { &*opt };
+            let mut sep = "";
+            let mut bufpos = 0;
+
+            for arg in opt.iter() {
+                if !string_format_from!(buf, bufsize, &mut bufpos, "%s%s", sep, arg) {
+                    return None;
+                }
+
+                sep = " ";
+            }
+
+            return Some(buf);
+        }
+
+        OptionValue::RefFormats(opt) => {
+            let opt = unsafe { &*opt };
+
+            if format_ref_formats(opt, &mut buf, bufsize) == SUCCESS {
+                return Some(buf);
+            }
+        }
+
+        OptionValue::ViewSettings(opt) => {
+            let opt = unsafe { *opt };
+
+            if format_view_config(opt, &mut buf, bufsize) == SUCCESS {
+                return Some(buf);
+            }
+        }
+    }
+
+    None
+}
+
+fn save_option_settings(file: &mut dyn Write) -> bool {
+    if !io_fprintf!(file, "%s", "\n## Settings\n") {
+        return false;
+    }
+
+    for i in 0..OPTION_INFO_SIZE {
+        let option = option_info()[i];
+        let name = enum_name(option.name);
+        let Some(value) = format_option_value(&option, SIZEOF_STR) else {
+            return false;
+        };
+
+        if suffixcmp(&name, name.len() as i32, b"-args") == 0 {
+            continue;
+        }
+
+        if !io_fprintf!(file, "\nset %-25s = %s", name, value) {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn save_option_keybinding(
+    file: &mut dyn Write,
+    group: Option<&'static str>,
+    keymap: KeymapRef,
+    request: Request,
+    key: &[u8],
+    req_info: Option<&'static RequestInfo>,
+    run_req: Option<&RunRequest>,
+) -> bool {
+    if let Some(group) = group {
+        if !io_fprintf!(file, "\n# %s", group) {
+            return false;
+        }
+    }
+
+    if !io_fprintf!(file, "\nbind %-10s %-15s ", enum_name(keymap.name), key) {
+        return false;
+    }
+
+    if let Some(req_info) = req_info {
+        io_fprintf!(file, "%s", enum_name(req_info.name))
+    } else if let Some(run_req) = run_req {
+        let flags = format_run_request_flags(run_req);
+        let mut sep: &[u8] = &flags;
+
+        for arg in run_req.argv.iter() {
+            if !io_fprintf!(file, "%s%s", sep, arg) {
+                return false;
+            }
+            sep = b" ";
+        }
+
+        true
+    } else {
+        true
+    }
+}
+
+fn save_option_keybindings(file: &mut dyn Write) -> bool {
+    if !io_fprintf!(file, "%s", "\n\n## Keybindings\n") {
+        return false;
+    }
+
+    foreach_key(
+        &mut |group, keymap, request, key, req_info, run_req| {
+            save_option_keybinding(file, group, keymap, request, key, req_info, run_req)
+        },
+        false,
+    )
+}
+
+fn save_option_color_name(file: &mut dyn Write, color: i32) -> bool {
+    for entry in COLOR_MAP.iter() {
+        if entry.value == color {
+            return io_fprintf!(file, " %-8s", enum_name(entry.name));
+        }
+    }
+
+    io_fprintf!(file, " color%d", color)
+}
+
+fn save_option_color_attr(file: &mut dyn Write, attr: i32) -> bool {
+    for entry in ATTR_MAP.iter() {
+        if (attr & entry.value) != 0 && !io_fprintf!(file, " %s", enum_name(entry.name)) {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn save_option_color(file: &mut dyn Write, rule: &LineRule) -> bool {
+    let mut info: Option<&LineInfo> = Some(&rule.info);
+
+    while let Some(current) = info {
+        let prefix = current.prefix.unwrap_or("");
+        let prefix_sep = if current.prefix.is_some() { "." } else { "" };
+        let quote = if !rule.line.is_empty() { "\"" } else { "" };
+        let enum_name_buf;
+        let name: &[u8] = if !rule.line.is_empty() {
+            &rule.line
+        } else {
+            enum_name_buf = enum_name(&rule.name);
+            &enum_name_buf
+        };
+        let name_width = prefix.len() + prefix_sep.len() + 2 * quote.len() + cstr(name).len();
+        let padding = if name_width > 30 { 0 } else { 30 - name_width };
+
+        if !io_fprintf!(file, "\ncolor %s%s%s%s%s%-*s", prefix, prefix_sep, quote, name, quote, padding as i32, "")
+            || !save_option_color_name(file, current.fg)
+            || !save_option_color_name(file, current.bg)
+            || !save_option_color_attr(file, current.attr)
+        {
+            return false;
+        }
+
+        info = current.next.as_deref();
+    }
+
+    true
+}
+
+fn save_option_colors(file: &mut dyn Write) -> bool {
+    if !io_fprintf!(file, "%s", "\n\n## Colors\n") {
+        return false;
+    }
+
+    foreach_line_rule(&mut |rule| save_option_color(file, rule))
+}
+
+pub fn save_options(path: &[u8]) -> StatusCode {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    /* open(path, O_WRONLY | O_CREAT | O_EXCL, 0666) */
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(std::ffi::OsStr::from_bytes(cstr(path)));
+    let mut code = SUCCESS;
+
+    let file = match file {
+        Ok(file) => file,
+        Err(err) => {
+            let errno = err.raw_os_error().unwrap_or(0);
+            let message = unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) };
+
+            return error!("%s", message.to_bytes());
+        }
+    };
+    let mut file = std::io::BufWriter::new(file);
+
+    if !io_fprintf!(&mut file, "%s", "# Saved by Tig\n")
+        || !save_option_settings(&mut file)
+        || !save_option_keybindings(&mut file)
+        || !save_option_colors(&mut file)
+    {
+        code = error!("Write returned an error");
+    }
+
+    let _ = file.flush();
+    code
+}
+
+/*
+ * Repository properties
+ */
+
+fn set_remote_branch(name: &[u8], value: &[u8]) {
+    if strcmp(name, b".remote") == 0 {
+        string_ncopy(&mut repo().remote, SIZEOF_REF, value);
+    } else if !repo().remote.is_empty() && strcmp(name, b".merge") == 0 {
+        let mut value = value;
+
+        if prefixcmp(value, b"refs/heads/") == 0 {
+            value = &value["refs/heads/".len()..];
+        }
+
+        let remote = repo().remote.clone();
+        if !string_format!(repo().upstream, SIZEOF_REF, "%s/%s", remote, value) {
+            repo().upstream.clear();
+        }
+    }
+}
+
+/// The tigrc command a `tig.*` git config variable maps to (C passes the command function).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepoConfigCommand {
+    Color,
+    Bind,
+    Set,
+}
+
+fn set_repo_config_option(name: &[u8], value: &[u8], cmd: RepoConfigCommand) {
+    /* const char *argv[SIZEOF_ARG] = { name, "=" };
+     * int argc = 1 + (cmd == option_set_command); */
+    let mut argv = Argv::new();
+    argv.vec().push(name.to_vec());
+    if cmd == RepoConfigCommand::Set {
+        argv.vec().push(b"=".to_vec());
+    }
+
+    let code = if !argv_from_string(&mut argv, value) {
+        error!("Too many arguments")
+    } else {
+        let argv: Vec<&[u8]> = argv.iter().map(|arg| cstr(arg)).collect();
+
+        match cmd {
+            RepoConfigCommand::Color => option_color_command(&argv),
+            RepoConfigCommand::Bind => option_bind_command(&argv),
+            RepoConfigCommand::Set => option_set_command(&argv),
+        }
+    };
+
+    if code != SUCCESS {
+        warn!("Option 'tig.%s': %s", name, get_status_message(code));
+    }
+}
+
+/// The colors parsed from a git `color.*` value (C: a scratch `struct line_info`).
+#[derive(Clone, Copy)]
+struct GitColor {
+    fg: i32,
+    bg: i32,
+    attr: i32,
+}
+
+fn parse_git_color_option(value: &[u8]) -> Option<GitColor> {
+    let mut argv = Argv::new();
+    let mut first_color = true;
+
+    if !argv_from_string(&mut argv, value) {
+        return None;
+    }
+
+    let mut info = GitColor { fg: COLOR_DEFAULT, bg: COLOR_DEFAULT, attr: 0 };
+
+    for arg in argv.iter() {
+        let mut attr = 0;
+        let mut arg: &[u8] = arg;
+
+        if strncmp(arg, b"ul", 2) == 0 {
+            arg = b"underline";
+        }
+        if set_attribute(&mut attr, arg) {
+            info.attr |= attr;
+        } else if set_color(&mut attr, arg) {
+            if first_color {
+                info.fg = attr;
+            } else {
+                info.bg = attr;
+            }
+            first_color = false;
+        }
+    }
+    Some(info)
+}
+
+fn set_git_color_option(name: &[u8], value: &[u8]) {
+    let mut color: Option<GitColor> = None;
+    let namelen = name.len();
+
+    if opt().git_colors.is_null() {
+        return;
+    }
+
+    let mut i = 0;
+    while i < opt().git_colors.len() {
+        /* The alias is copied: adding a line rule must not hold on to the option array. */
+        let alias: BString = opt().git_colors[i].clone();
+        let mut rule = LineRule::query();
+        let mut prefix: Option<&'static str> = None;
+
+        i += 1;
+
+        let Some(sep) = strchr(&alias, b'=') else {
+            continue;
+        };
+        if namelen != sep || string_enum_compare(name, &alias, namelen) != 0 {
+            continue;
+        }
+
+        let parsed = match color {
+            Some(parsed) => parsed,
+            None => {
+                let Some(parsed) = parse_git_color_option(value) else {
+                    return;
+                };
+                color = Some(parsed);
+                parsed
+            }
+        };
+
+        if parse_color_name(&alias[sep + 1..], &mut rule, Some(&mut prefix)) == SUCCESS {
+            if let Some(info) = add_line_rule(prefix, rule) {
+                info.fg = parsed.fg;
+                info.bg = parsed.bg;
+                info.attr = parsed.attr;
+            }
+        }
+    }
+}
+
+fn set_encoding(encoding_ref: &mut Option<&'static Encoding>, arg: &[u8], priority: bool) {
+    if strcasecmp(arg, b"utf-8") == 0 || strcasecmp(arg, b"utf8") == 0 {
+        return;
+    }
+    if parse_encoding(encoding_ref, arg, priority) == SUCCESS {
+        /* encoding_arg[0] = 0; */
+        encoding_arg_clear();
+    }
+}
+
+fn read_repo_config_option(name: &[u8], value: &[u8]) -> StatusCode {
+    let name = cstr(name);
+    let value = cstr(value);
+
+    if strcmp(name, b"i18n.commitencoding") == 0 {
+        set_encoding(DEFAULT_ENCODING.get(), value, false);
+    } else if strcmp(name, b"gui.encoding") == 0 {
+        set_encoding(DEFAULT_ENCODING.get(), value, true);
+    } else if strcmp(name, b"core.editor") == 0 {
+        string_ncopy(opt_editor(), SIZEOF_STR, value);
+    } else if strcmp(name, b"core.worktree") == 0 {
+        string_ncopy(&mut repo().worktree, SIZEOF_STR, value);
+    } else if strcmp(name, b"core.abbrev") == 0 {
+        parse_int(&mut opt().id_width, value, 0, SIZEOF_REV as i32 - 1);
+    } else if strcmp(name, b"diff.noprefix") == 0 {
+        if !option_seen(opt_addr!(diff_noprefix)) {
+            parse_bool(&mut opt().diff_noprefix, value);
+        }
+    } else if strcmp(name, b"status.showuntrackedfiles") == 0 {
+        opt().status_show_untracked_files = strcmp(value, b"no") != 0;
+        opt().status_show_untracked_dirs = strcmp(value, b"all") == 0;
+    } else if prefixcmp(name, b"tig.color.") == 0 {
+        set_repo_config_option(&name[10..], value, RepoConfigCommand::Color);
+    } else if prefixcmp(name, b"tig.bind.") == 0 {
+        set_repo_config_option(&name[9..], value, RepoConfigCommand::Bind);
+    } else if prefixcmp(name, b"tig.") == 0 {
+        set_repo_config_option(&name[4..], value, RepoConfigCommand::Set);
+    } else if prefixcmp(name, b"color.") == 0 {
+        set_git_color_option(&name["color.".len()..], value);
+    } else if !repo().head.is_empty()
+        && prefixcmp(name, b"branch.") == 0
+        && strncmp(&name[7..], &repo().head, repo().head.len()) == 0
+    {
+        set_remote_branch(&name[7 + repo().head.len()..], value);
+    } else if strcmp(name, b"diff.context") == 0 {
+        if !option_seen(opt_addr!(diff_context)) {
+            opt().diff_context = atoi(value).wrapping_neg();
+        }
+    } else if strcmp(name, b"format.pretty") == 0 {
+        if prefixcmp(value, b"format:") == 0 && strstr(value, b"%C(").is_some() {
+            argv_append(&mut opt().log_options, b"--pretty=medium");
+        }
+    } else if strcmp(name, b"log.follow") == 0 && !opt().file_args.is_null() && opt().file_args.len() < 2 {
+        parse_bool(opt_log_follow(), value);
+    }
+
+    SUCCESS
+}
+
+pub fn load_git_config() -> StatusCode {
+    let mut io = Io::new();
+    let config_list_argv = argv!["git", "config", "--list"];
+    let git_worktree = getenv("GIT_WORK_TREE");
+
+    let code = io_run_load(&mut io, &config_list_argv, b"=", &mut |name, value| read_repo_config_option(name, value));
+
+    if let Some(git_worktree) = git_worktree {
+        if !git_worktree.is_empty() {
+            string_ncopy(&mut repo().worktree, SIZEOF_STR, git_worktree);
+        }
+    }
+
+    code
 }

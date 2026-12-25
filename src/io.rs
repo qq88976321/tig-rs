@@ -79,10 +79,20 @@ pub struct Encoding {
 /// `char encoding_arg[]`: `"--encoding=UTF-8"`.
 pub const ENCODING_ARG: &str = "--encoding=UTF-8";
 
+/// The current contents of C's mutable `char encoding_arg[]`.
+static ENCODING_ARG_VALUE: Global<&'static str> = Global::new(ENCODING_ARG);
+
 /// `encoding_arg` (C global array) as a function, for use in `argv!` templates.
+/// `"--encoding=UTF-8"`, or `""` once [`encoding_arg_clear`] was called.
 #[inline]
 pub fn encoding_arg() -> &'static str {
-    ENCODING_ARG
+    *ENCODING_ARG_VALUE.get()
+}
+
+/// C `encoding_arg[0] = 0` (options.c `set_encoding()`: a commit encoding is configured, so
+/// git must not be asked to re-encode to UTF-8).
+pub fn encoding_arg_clear() {
+    *ENCODING_ARG_VALUE.get() = "";
 }
 
 /// `struct encoding *default_encoding` (set from `i18n.commitencoding`).
