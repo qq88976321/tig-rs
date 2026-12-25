@@ -1,0 +1,60 @@
+#!/bin/sh
+
+. libtest.sh
+. libgit.sh
+
+export LINES=12
+
+steps '
+	:7
+	:edit
+	:8
+	:edit
+	:9
+	:edit
+	:save-display log.screen
+'
+
+git_init
+
+test_setup_work_dir()
+{
+	mkdir -p dir/old
+	printf 'one\n' > a.txt
+	printf 'two\n' > old.txt
+	printf 'three\n' > dir/old/c.txt
+	git add .
+	git_commit --author="$IDENT_A" --message="First"
+	printf 'one more\n' >> a.txt
+	mkdir dir/new
+	git mv old.txt new.txt
+	git mv dir/old/c.txt dir/new/c.txt
+	git add .
+	git_commit --author="$IDENT_A" --message="Second"
+}
+
+test_tig log --graph --stat -M
+
+assert_equals 'log.screen' <<EOF
+* commit 088fd1c37f5f0bf5be92d330611439f6027fa2cf
+| Author: A. U. Thor <a.u.thor@example.com>
+| Date:   Sun Feb 22 11:53:40 2009 +0000
+|
+|     Second
+|
+|  a.txt                  | 1 +
+|  dir/{old => new}/c.txt | 0
+|  old.txt => new.txt     | 0
+|  3 files changed, 1 insertion(+)
+[log] 088fd1c37f5f0bf5be92d330611439f6027fa2cf - line 9 of 21                47%
+EOF
+
+assert_equals 'editor.log' <<EOF
+a.txt
+one
+one more
+dir/new/c.txt
+three
+new.txt
+two
+EOF

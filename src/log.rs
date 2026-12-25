@@ -16,7 +16,7 @@
 use crate::diff::{diff_common_add_diff_stat, diff_common_edit, diff_common_reword, open_diff_view};
 use crate::display::{display, view_is_displayed};
 use crate::io::encoding_arg;
-use crate::line::{get_line_type, LineType, LINE_COMMIT, LINE_DEFAULT, LINE_DIFF_START};
+use crate::line::{get_line_type, LineType, LINE_COMMIT, LINE_DEFAULT, LINE_DIFF_START, LINE_DIFF_STAT};
 use crate::options::{commit_order_arg, use_mailmap_arg};
 use crate::pager::pager_common_read;
 use crate::refdb::load_refs;
@@ -83,6 +83,54 @@ fn log_copy_rev(view: V, line: usize) {
     view.env().blob.clear();
 }
 
+/// The file a diff stat line of the log view is about (the new name for a rename), copied
+/// to `%(file)` so that the line can be edited; empty when the name was truncated by git
+/// (".../name") and is not known.
+#[cold]
+#[inline(never)]
+fn log_select_diff_stat(view: V, text: &[u8]) {
+    let env = view.env();
+    let text = &text[get_graph_indent(text)..];
+    let name = match text.iter().rposition(|&c| c == b'|') {
+        Some(pipe) => text[..pipe].trim_ascii(),
+        None => b"",
+    };
+
+    env.file.clear();
+    env.lineno = 0;
+
+    if name.starts_with(b".../") {
+        return;
+    }
+
+    let Some(arrow) = strstr(name, b" => ") else {
+        string_ncopy(&mut env.file, SIZEOF_STR, name);
+        return;
+    };
+
+    /* Renames: "old => new" or "common/{old => new}/common", either side of the braces
+     * may be empty. */
+    let open = name[..arrow].iter().rposition(|&c| c == b'{');
+    let close = name[arrow..].iter().position(|&c| c == b'}').map(|pos| pos + arrow);
+    let mut file = Vec::with_capacity(name.len());
+
+    match (open, close) {
+        (Some(open), Some(close)) => {
+            let new = &name[arrow + 4..close];
+            let mut suffix = &name[close + 1..];
+
+            file.extend_from_slice(&name[..open]);
+            file.extend_from_slice(new);
+            if new.is_empty() && suffix.starts_with(b"/") {
+                suffix = &suffix[1..];
+            }
+            file.extend_from_slice(suffix);
+        }
+        _ => file.extend_from_slice(&name[arrow + 4..]),
+    }
+    string_ncopy(&mut env.file, SIZEOF_STR, &file);
+}
+
 /// `log_ops.select`: Select a line.
 fn log_select(view: V, line: usize) {
     let state = view.private::<LogState>();
@@ -103,6 +151,9 @@ fn log_select(view: V, line: usize) {
     }
     string_copy_rev(&mut view.env().commit, &view.ref_);
     string_ncopy(&mut view.env().text, SIZEOF_STR, text);
+    if view.line[line].type_ == LINE_DIFF_STAT {
+        log_select_diff_stat(view, text);
+    }
     state.last_lineno = lineno;
     state.last_type = view.line[line].type_;
 }
