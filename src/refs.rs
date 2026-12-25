@@ -52,6 +52,8 @@ struct Reference {
 
 /// `static const struct ref *refs_all`
 static REFS_ALL: Global<Option<&'static Ref>> = Global::new(None);
+/// The column list the default sort column was last chosen for (upstream issue #408).
+static REFS_SORT_COLUMNS: Global<usize> = Global::new(0);
 const REFS_ALL_NAME: &str = "All references";
 const REFS_TAGS_NAME: &str = "All tags";
 const REFS_BRANCHES_NAME: &str = "All branches";
@@ -148,6 +150,29 @@ fn refs_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     let mut template_commit_time = Time::default();
 
     let Some(buf) = buf else {
+        /* Upstream issue #408: `refs_open()` sorts before the commit data arrives, so a
+         * sort column chosen by the user that depends on it (date, author, title, ...)
+         * needs another pass once everything is loaded.  Never needed for the default. */
+        if !force_stop && !view.sort.current.is_null() && get_sort_field(view) != ViewColumnType::REF {
+            /* Line numbers take part in the ordering of otherwise equal rows: number the
+             * rows in the default order first, exactly as on a first load followed by
+             * `:toggle sort-field` / `:toggle sort-order`. */
+            if let Some(column) = get_view_column(view, ViewColumnType::REF) {
+                let sort = view.sort;
+
+                view.sort.current = column;
+                view.sort.reverse = false;
+                resort_view(view, true);
+                view.sort = sort;
+            }
+            resort_view(view, false);
+            if view.pos.lineno < view.lines() {
+                refs_select(view, view.pos.lineno);
+            }
+            if !view.win.is_null() {
+                crate::draw::redraw_view(view);
+            }
+        }
         return true;
     };
     let buf: &[u8] = buf;
@@ -322,7 +347,11 @@ fn refs_open(view: V, flags: OpenFlags) -> StatusCode {
         return code;
     }
 
-    if view.lines() == 0 {
+    /* Upstream issue #408: C resets the sort column to the ref name on every (re)load
+     * (`view->lines == 0` always holds after the reload above) while keeping
+     * `sort.reverse`.  Only pick the default column the first time, or after the column
+     * list was replaced (which resets `sort.current` to the first column). */
+    if view.lines() == 0 && *REFS_SORT_COLUMNS.get() != view.columns as usize {
         match get_view_column(view, ViewColumnType::REF) {
             Some(column) => view.sort.current = column,
             None => {
@@ -330,6 +359,7 @@ fn refs_open(view: V, flags: OpenFlags) -> StatusCode {
                 die!("Failed to setup the refs view");
             }
         }
+        *REFS_SORT_COLUMNS.get() = view.columns as usize;
     }
     if let Some(refs_all) = *REFS_ALL.get() {
         refs_open_visitor(view, refs_all);
