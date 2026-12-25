@@ -4,36 +4,63 @@ use std::hash::Hasher;
 
 use crate::argv::{argv_from_string_no_quotes, Argv, ArgvEnv};
 use crate::io::{io_run_load, Io};
-use crate::map::{string_map_foreach, string_map_get, string_map_put_to, StringMap};
+use crate::map::string_map_hash_helper;
 use crate::repo::{load_repo_head, repo};
 use crate::string::{
     cstr, getenv, prefixcmp, strchr, strcmp, strcmp_numeric, string_copy_rev, string_ncopy, string_ncopy_do, strncmp, BString, Rev,
 };
 use crate::tig::{SIZEOF_REV, SIZEOF_STR};
 use crate::types::{enum_name_copy, string_enum_compare, ReferenceType, REFERENCE_TYPE_MAP};
-use crate::util::{Global, StatusCode, ERROR_OUT_OF_MEMORY, SUCCESS};
+use crate::util::{Global, StatusCode, SUCCESS};
 use crate::watch::{watch_apply, WatchTrigger, WATCH_HEAD, WATCH_NONE, WATCH_REFS};
 
 /// `struct ref`.  Refs are allocated once, never freed and never moved, so they are handed
 /// out as `&'static Ref`; refs for the same commit id are chained through `next`.
-#[derive(Debug)]
+/// 64 bytes: a repository with a thousand tags keeps a thousand of these.
 pub struct Ref {
     pub next: *mut Ref,
+    /// Ref name; tag or head names are shortened.  (C: flexible array member; here the
+    /// bytes live NUL-terminated in a name arena, see [`new_ref`].)
+    name_ptr: *const u8,
     pub type_: ReferenceType,
-    /// Commit SHA1 ID
-    pub id: Rev,
+    /// Length of the name; `NAME_LEN_LONG` for names that do not fit (measured on demand).
+    name_len: u16,
     /// Is the ref still valid?
     pub valid: bool,
-    /// Ref name; tag or head names are shortened.  (C: flexible array member; here the
-    /// bytes live in a name arena, see [`new_ref`].)
-    pub name: &'static [u8],
+    /// Commit SHA1 ID
+    pub id: Rev,
 }
+
+const NAME_LEN_LONG: u16 = u16::MAX;
 
 impl Ref {
     /// `ref->next`.
     #[inline]
     pub fn next(&self) -> Option<&'static Ref> {
         unsafe { self.next.as_ref() }
+    }
+
+    /// `ref->name`.
+    #[inline]
+    pub fn name(&self) -> &'static [u8] {
+        // SAFETY: the name arena is never freed or moved; the name is NUL-terminated.
+        unsafe {
+            let len = if self.name_len == NAME_LEN_LONG { libc::strlen(self.name_ptr as *const libc::c_char) } else { self.name_len as usize };
+
+            std::slice::from_raw_parts(self.name_ptr, len)
+        }
+    }
+}
+
+impl std::fmt::Debug for Ref {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ref")
+            .field("next", &self.next)
+            .field("type_", &self.type_)
+            .field("id", &self.id)
+            .field("valid", &self.valid)
+            .field("name", &bstr::BStr::new(self.name()))
+            .finish()
     }
 }
 
@@ -79,16 +106,6 @@ pub fn ref_list_iter(first: Option<&'static Ref>) -> impl Iterator<Item = &'stat
  * The database.
  */
 
-/// `struct ref *` as stored in the name map (`Default` = C `NULL`, an empty slot value).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RefPtr(*mut Ref);
-
-impl Default for RefPtr {
-    fn default() -> RefPtr {
-        RefPtr(std::ptr::null_mut())
-    }
-}
-
 /// Hasher for commit ids (hex strings): a multiply-rotate over 8 byte words.
 #[derive(Default)]
 pub struct IdHasher(u64);
@@ -121,23 +138,54 @@ impl Hasher for IdHasher {
     }
 }
 
-/// One slot of [`IdTable`]: the head of the ref list of one commit id (`NULL` = free) and
-/// the hash of that id.
-#[derive(Clone, Copy)]
-struct IdSlot {
-    hash: u64,
-    list: *mut Ref,
+/// One slot of [`IdTable`]: the head of the ref list of one commit id in the low 48 bits
+/// (user space addresses fit) and the top 16 bits of the hash of that id above; 0 = free.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IdSlot(u64);
+
+const ID_SLOT_FREE: IdSlot = IdSlot(0);
+const ID_SLOT_PTR_BITS: u32 = 48;
+const ID_SLOT_PTR_MASK: u64 = (1 << ID_SLOT_PTR_BITS) - 1;
+
+impl IdSlot {
+    #[inline]
+    fn new(hash: u64, list: *mut Ref) -> IdSlot {
+        assert!(list as u64 & !ID_SLOT_PTR_MASK == 0, "ref outside the 48 bit address space");
+        IdSlot((hash & !ID_SLOT_PTR_MASK) | list as u64)
+    }
+
+    #[inline]
+    fn is_free(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    fn list(self) -> *mut Ref {
+        (self.0 & ID_SLOT_PTR_MASK) as *mut Ref
+    }
+
+    /// Can this slot hold an id with the given hash?
+    #[inline]
+    fn tag_matches(self, hash: u64) -> bool {
+        (self.0 ^ hash) & !ID_SLOT_PTR_MASK == 0
+    }
+
+    /// The full hash of the id of this (used) slot.
+    #[inline]
+    fn hash(self) -> u64 {
+        id_hash(unsafe { &(*self.list()).id })
+    }
 }
 
 /// `refs_by_id`: commit id -> list of refs.  Like the C string map it stores only the list
 /// head and reads the key (`ref->id`) through it; open addressing with linear probing and
-/// 16 byte slots (the general purpose hash map needs 56 bytes per id for the inline key).
+/// 8 byte slots (C: 8 bytes as well; the general purpose hash map needs 56 bytes per id for
+/// the inline key).  Lookups that miss (nearly all of them: one per commit of the main
+/// view) are decided by the hash bits in the slot without touching the ref.
 struct IdTable {
     slots: Vec<IdSlot>,
     len: usize,
 }
-
-const ID_SLOT_FREE: IdSlot = IdSlot { hash: 0, list: std::ptr::null_mut() };
 
 #[inline]
 fn id_hash(id: &[u8]) -> u64 {
@@ -176,10 +224,10 @@ impl IdTable {
         loop {
             let slot = self.slots[index];
 
-            if slot.list.is_null() {
+            if slot.is_free() {
                 return None;
             }
-            if slot.hash == hash && unsafe { &(*slot.list).id } == id {
+            if slot.tag_matches(hash) && unsafe { &*(*slot.list()).id } == id {
                 return Some(index);
             }
             index = (index + 1) & mask;
@@ -190,7 +238,7 @@ impl IdTable {
     #[inline]
     fn get(&self, id: &[u8]) -> *mut Ref {
         match self.find(id) {
-            Some(index) => self.slots[index].list,
+            Some(index) => self.slots[index].list(),
             None => std::ptr::null_mut(),
         }
     }
@@ -198,9 +246,10 @@ impl IdTable {
     /// Make `list` (not `NULL`; its head carries the id) the ref list of its id.
     fn set(&mut self, list: *mut Ref) {
         let id = unsafe { (*list).id };
+        let hash = id_hash(&id);
 
         if let Some(index) = self.find(&id) {
-            self.slots[index].list = list;
+            self.slots[index] = IdSlot::new(hash, list);
             return;
         }
 
@@ -209,20 +258,20 @@ impl IdTable {
             let old = std::mem::replace(&mut self.slots, vec![ID_SLOT_FREE; size]);
 
             for slot in old {
-                if !slot.list.is_null() {
-                    self.insert_new(slot);
+                if !slot.is_free() {
+                    self.insert_new(slot, slot.hash());
                 }
             }
         }
-        self.insert_new(IdSlot { hash: id_hash(&id), list });
+        self.insert_new(IdSlot::new(hash, list), hash);
         self.len += 1;
     }
 
-    fn insert_new(&mut self, slot: IdSlot) {
+    fn insert_new(&mut self, slot: IdSlot, hash: u64) {
         let mask = self.slots.len() - 1;
-        let mut index = slot.hash as usize & mask;
+        let mut index = hash as usize & mask;
 
-        while !self.slots[index].list.is_null() {
+        while !self.slots[index].is_free() {
             index = (index + 1) & mask;
         }
         self.slots[index] = slot;
@@ -233,7 +282,7 @@ impl IdTable {
         let Some(mut hole) = self.find(id) else {
             return std::ptr::null_mut();
         };
-        let list = self.slots[hole].list;
+        let list = self.slots[hole].list();
         let mask = self.slots.len() - 1;
 
         /* Backward shift deletion: close the gap so that probe sequences stay intact. */
@@ -243,12 +292,12 @@ impl IdTable {
             loop {
                 next = (next + 1) & mask;
                 let slot = self.slots[next];
-                if slot.list.is_null() {
+                if slot.is_free() {
                     self.len -= 1;
                     return list;
                 }
                 /* Leave the entry when its home slot lies cyclically in (hole, next]. */
-                let home = slot.hash as usize & mask;
+                let home = slot.hash() as usize & mask;
                 let stays = if hole <= next { hole < home && home <= next } else { hole < home || home <= next };
                 if !stays {
                     break;
@@ -260,14 +309,136 @@ impl IdTable {
     }
 }
 
+/// `refs_by_name`: ref name -> ref.  The iteration order of this table is what
+/// `foreach_ref()` exposes (the refs view before sorting), so it is libiberty's `hashtab`
+/// as used by C `map.c` -- same hash function, prime sizes, double hashing and expansion
+/// policy as [`crate::map`], which is the general (and against C verified) port.  Unlike
+/// that one it stores, like C, nothing but the pointer and reads the key through it
+/// (`ref->name`): 8 bytes per slot instead of 16 plus a copy of every name.  Refs are
+/// never removed from it.
+struct NameTable {
+    /// `htab->entries`; `NULL` = `HTAB_EMPTY_ENTRY`.  Empty until the first insertion.
+    slots: Vec<*mut Ref>,
+    /// `htab->n_elements`
+    n_elements: usize,
+    size_prime_index: usize,
+}
+
+impl NameTable {
+    const fn new() -> NameTable {
+        NameTable { slots: Vec::new(), n_elements: 0, size_prime_index: 0 }
+    }
+
+    #[inline]
+    fn prime(&self) -> u32 {
+        crate::map::PRIME_TAB[self.size_prime_index]
+    }
+
+    /// `htab_find_with_hash()` / the probe of `htab_find_slot_with_hash()`: the index of the
+    /// slot holding `name`, or of the empty slot that ends its probe sequence.
+    #[inline]
+    fn probe(&self, name: &[u8], hash: u32) -> (usize, bool) {
+        let size = self.slots.len();
+        let mut index = (hash % self.prime()) as usize;
+        let hash2 = 1 + (hash % (self.prime() - 2)) as usize;
+
+        loop {
+            let entry = self.slots[index];
+
+            if entry.is_null() {
+                return (index, false);
+            }
+            if unsafe { (*entry).name() } == name {
+                return (index, true);
+            }
+            index += hash2;
+            if index >= size {
+                index -= size;
+            }
+        }
+    }
+
+    /// C `string_map_get(&refs_by_name, name)`.
+    fn get(&self, name: &[u8]) -> *mut Ref {
+        if self.slots.is_empty() {
+            return std::ptr::null_mut();
+        }
+        match self.probe(name, string_map_hash_helper(name)) {
+            (index, true) => self.slots[index],
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    /// `htab_expand()`.
+    fn expand(&mut self) {
+        let osize = self.slots.len();
+        let elts = self.n_elements;
+
+        /* Resize only when table after removal of unused elements is either
+         * too full or too empty. */
+        if elts * 2 > osize || (elts * 8 < osize && osize > 32) {
+            self.size_prime_index = crate::map::higher_prime_index(elts * 2);
+        }
+
+        let nsize = self.prime() as usize;
+        let oentries = std::mem::replace(&mut self.slots, vec![std::ptr::null_mut(); nsize]);
+
+        for entry in oentries {
+            if !entry.is_null() {
+                /* find_empty_slot_for_expand() */
+                let hash = string_map_hash_helper(unsafe { (*entry).name() });
+                let mut index = (hash % self.prime()) as usize;
+                let hash2 = 1 + (hash % (self.prime() - 2)) as usize;
+
+                while !self.slots[index].is_null() {
+                    index += hash2;
+                    if index >= nsize {
+                        index -= nsize;
+                    }
+                }
+                self.slots[index] = entry;
+            }
+        }
+    }
+
+    /// C `string_map_put_to(&refs_by_name, name)`: the slot of `name`.  A slot that comes
+    /// back `NULL` is new and already counted; the caller stores the ref right away.
+    fn put_to(&mut self, name: &[u8]) -> &mut *mut Ref {
+        if self.slots.is_empty() {
+            /* htab_create_alloc(init_size = 32) */
+            self.size_prime_index = crate::map::higher_prime_index(32);
+            self.slots = vec![std::ptr::null_mut(); self.prime() as usize];
+        }
+        if self.slots.len() * 3 <= self.n_elements * 4 {
+            self.expand();
+        }
+
+        let (index, found) = self.probe(name, string_map_hash_helper(name));
+
+        if !found {
+            self.n_elements += 1;
+        }
+        &mut self.slots[index]
+    }
+
+    /// C `string_map_foreach()`: every ref in hash table order until `visit` returns false.
+    fn foreach(&self, visit: &mut dyn FnMut(*mut Ref) -> bool) {
+        for &entry in &self.slots {
+            if !entry.is_null() && !visit(entry) {
+                break;
+            }
+        }
+    }
+}
+
 /// `static struct ref *refs_head`
 static REFS_HEAD: Global<*mut Ref> = Global::new(std::ptr::null_mut());
 /// `static size_t refs_tags`
 static REFS_TAGS: Global<usize> = Global::new(0);
 
 /// `DEFINE_STRING_MAP(refs_by_name, struct ref *, name, 32)`.  The iteration order of this
-/// map is what `foreach_ref()` exposes, so it has to be the C hash table (`map.rs`).
-static REFS_BY_NAME: Global<StringMap<RefPtr>> = Global::new(StringMap::new(32));
+/// map is what `foreach_ref()` exposes, so it has to be the C hash table ([`NameTable`]).
+static REFS_BY_NAME: Global<NameTable> = Global::new(NameTable::new());
 
 /// `DEFINE_STRING_MAP(refs_by_id, struct ref *, id, 16)`.  Never iterated in C, only looked
 /// up (once per commit while loading and drawing), so this is a plain open addressing table;
@@ -290,7 +461,7 @@ pub fn ref_compare(ref1: &Ref, ref2: &Ref) -> i32 {
     if ref1.type_ != ref2.type_ {
         return ref1.type_ as i32 - ref2.type_ as i32;
     }
-    strcmp_numeric(&ref1.name, &ref2.name)
+    strcmp_numeric(ref1.name(), ref2.name())
 }
 
 fn ref_canonical_compare(ref1: &Ref, ref2: &Ref) -> i32 {
@@ -302,7 +473,7 @@ fn ref_canonical_compare(ref1: &Ref, ref2: &Ref) -> i32 {
     if ref1.type_ != ref2.type_ {
         return ref1.type_ as i32 - ref2.type_ as i32;
     }
-    strcmp_numeric(&ref1.name, &ref2.name)
+    strcmp_numeric(ref1.name(), ref2.name())
 }
 
 /// `ref_visitor_fn` minus the `void *data` (capture it); return false to stop.
@@ -310,8 +481,8 @@ pub type RefVisitorFn<'a> = &'a mut dyn FnMut(&'static Ref) -> bool;
 
 /// C `foreach_ref_visitor(data, value)`.
 #[inline]
-fn foreach_ref_visitor(visitor: &mut dyn FnMut(&'static Ref) -> bool, value: RefPtr) -> bool {
-    let ref_: &'static Ref = unsafe { &*value.0 };
+fn foreach_ref_visitor(visitor: &mut dyn FnMut(&'static Ref) -> bool, value: *mut Ref) -> bool {
+    let ref_: &'static Ref = unsafe { &*value };
 
     if !ref_.valid {
         return true;
@@ -323,7 +494,7 @@ fn foreach_ref_visitor(visitor: &mut dyn FnMut(&'static Ref) -> bool, value: Ref
 /// table (libiberty hashtab with `htab_hash_string`); that order is observable (refs view
 /// before sorting), so the port must reproduce it.
 pub fn foreach_ref(visitor: RefVisitorFn<'_>) {
-    string_map_foreach(REFS_BY_NAME.get(), &mut |value: &mut RefPtr| foreach_ref_visitor(visitor, *value));
+    REFS_BY_NAME.get().foreach(&mut |value| foreach_ref_visitor(visitor, value));
 }
 
 pub fn get_ref_head() -> Option<&'static Ref> {
@@ -459,7 +630,7 @@ fn ref_memcmp(ref1: &Ref, ref2: &Ref) -> bool {
         || ref1.type_ != ref2.type_
         || ref1.id != ref2.id
         || ref1.valid != ref2.valid
-        || ref1.name.first().copied().unwrap_or(0) != ref2.name.first().copied().unwrap_or(0)
+        || ref1.name().first().copied().unwrap_or(0) != ref2.name().first().copied().unwrap_or(0)
 }
 
 /// Storage of the refs and their names.  Refs are never freed or moved (see [`Ref`]), so
@@ -477,22 +648,31 @@ static REF_ARENA: Global<RefArena> = Global::new(RefArena { refs: Vec::new(), na
 fn new_ref(name: &[u8]) -> *mut Ref {
     let arena = REF_ARENA.get();
 
-    if arena.names.capacity() - arena.names.len() < name.len() {
-        let size = name.len().max(if arena.names.capacity() == 0 { 512 } else { 4096 });
+    if arena.names.capacity() - arena.names.len() < name.len() + 1 {
+        let size = (name.len() + 1).max(if arena.names.capacity() == 0 { 512 } else { 4096 });
         std::mem::forget(std::mem::replace(&mut arena.names, Vec::with_capacity(size)));
     }
     let start = arena.names.len();
     arena.names.extend_from_slice(name);
+    arena.names.push(0);
     // SAFETY: the chunk is never reallocated (the capacity was checked) nor freed.
-    let name: &'static [u8] = unsafe { std::slice::from_raw_parts(arena.names.as_ptr().add(start), name.len()) };
+    let name_ptr = unsafe { arena.names.as_ptr().add(start) };
+    let name_len = if name.len() < NAME_LEN_LONG as usize { name.len() as u16 } else { NAME_LEN_LONG };
 
     if arena.refs.len() == arena.refs.capacity() {
-        let size = (arena.refs.capacity() * 2).clamp(16, 512);
+        /* At most 16 kB a chunk: stays below the mmap threshold (see main.rs). */
+        let size = (arena.refs.capacity() * 2).clamp(16, 256);
         std::mem::forget(std::mem::replace(&mut arena.refs, Vec::with_capacity(size)));
     }
-    arena.refs.push(Ref { next: std::ptr::null_mut(), type_: ReferenceType::HEAD, id: Rev::new(), valid: false, name });
+    arena.refs.push(Ref { next: std::ptr::null_mut(), name_ptr, type_: ReferenceType::HEAD, name_len, valid: false, id: Rev::new() });
     // SAFETY: as above, the element stays where it is for the rest of the program.
     unsafe { arena.refs.as_mut_ptr().add(arena.refs.len() - 1) }
+}
+
+/// A ref that is not part of the database (C: a `calloc()`ed `struct ref` of the refs view):
+/// type 0 (`REFERENCE_HEAD`), empty id, not valid.
+pub fn new_detached_ref(name: &[u8]) -> &'static Ref {
+    unsafe { &*new_ref(name) }
 }
 
 fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
@@ -500,7 +680,7 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
     let mut name = name;
     let mut ref_: *mut Ref;
     let mut type_ = ReferenceType::OTHER;
-    let mut ref_slot: Option<&'static mut RefPtr> = None;
+    let mut ref_slot: Option<&'static mut *mut Ref> = None;
 
     if prefixcmp(name, b"refs/tags/") == 0 {
         type_ = ReferenceType::TAG;
@@ -513,7 +693,7 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
         /* Don't remove the prefix if there is already a branch
          * with the same name. */
         let short = &name["refs/tags/".len()..];
-        let existing = string_map_get(REFS_BY_NAME.get(), short).map_or(std::ptr::null_mut(), |value| value.0);
+        let existing = REFS_BY_NAME.get().get(short);
         if existing.is_null() || ref_is_tag(unsafe { &*existing }) {
             name = short;
         }
@@ -563,20 +743,17 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
     } else {
         /* The slot stays borrowed until it is filled in below: asking the map twice
          * would count the new element twice (C fills in the `void **` it got). */
-        match string_map_put_to(REFS_BY_NAME.get(), name) {
-            Some(slot) => {
-                ref_ = slot.0;
-                ref_slot = Some(slot);
-            }
-            None => return ERROR_OUT_OF_MEMORY,
-        }
+        let slot = REFS_BY_NAME.get().put_to(name);
+
+        ref_ = *slot;
+        ref_slot = Some(slot);
     }
 
     if ref_.is_null() {
         /* calloc(): type 0 (REFERENCE_HEAD), empty id, not valid. */
         ref_ = new_ref(name);
         if let Some(slot) = ref_slot {
-            slot.0 = ref_;
+            *slot = ref_;
         }
     }
 
@@ -666,7 +843,7 @@ fn reload_refs(force: bool) -> StatusCode {
     *REFS_HEAD.get() = std::ptr::null_mut();
     *REFS_TAGS.get() = 0;
     REFS_BY_ID.get().clear();
-    string_map_foreach(REFS_BY_NAME.get(), &mut |value: &mut RefPtr| invalidate_refs(value.0));
+    REFS_BY_NAME.get().foreach(&mut invalidate_refs);
 
     /* C: `opt = { repo.upstream, repo.head, WATCH_NONE }` holds pointers into `repo`. */
     let remote: BString = repo().upstream.clone();
@@ -678,7 +855,7 @@ fn reload_refs(force: bool) -> StatusCode {
         return code;
     }
 
-    string_map_foreach(REFS_BY_NAME.get(), &mut |value: &mut RefPtr| cleanup_refs(&mut opt, value.0));
+    REFS_BY_NAME.get().foreach(&mut |value| cleanup_refs(&mut opt, value));
 
     if !opt.changed.is_empty() {
         watch_apply(std::ptr::null_mut(), opt.changed);
@@ -721,19 +898,19 @@ pub fn ref_update_env(env: &mut ArgvEnv, ref_: &Ref, recurse: bool) {
     }
 
     string_copy_rev(&mut env.commit, &ref_.id);
-    string_ncopy(&mut env.refname, SIZEOF_STR, &ref_.name);
+    string_ncopy(&mut env.refname, SIZEOF_STR, ref_.name());
 
     if ref_is_tag(ref_) {
-        string_ncopy(&mut env.tag, SIZEOF_STR, &ref_.name);
+        string_ncopy(&mut env.tag, SIZEOF_STR, ref_.name());
     } else if ref_is_remote(ref_) {
-        let Some(sep) = strchr(&ref_.name, b'/') else {
+        let Some(sep) = strchr(ref_.name(), b'/') else {
             return;
         };
 
-        string_ncopy(&mut env.remote, SIZEOF_STR, &ref_.name[..sep]);
-        string_ncopy(&mut env.branch, SIZEOF_STR, &ref_.name[sep + 1..]);
+        string_ncopy(&mut env.remote, SIZEOF_STR, &ref_.name()[..sep]);
+        string_ncopy(&mut env.branch, SIZEOF_STR, &ref_.name()[sep + 1..]);
     } else if ref_.type_ == ReferenceType::BRANCH || ref_.type_ == ReferenceType::HEAD {
-        string_ncopy(&mut env.branch, SIZEOF_STR, &ref_.name);
+        string_ncopy(&mut env.branch, SIZEOF_STR, ref_.name());
     }
 }
 
@@ -847,7 +1024,63 @@ mod tests {
     use super::*;
 
     fn new_ref(type_: ReferenceType, name: &'static [u8]) -> Ref {
-        Ref { next: std::ptr::null_mut(), type_, id: Rev::new(), valid: true, name }
+        Ref { next: std::ptr::null_mut(), name_ptr: name.as_ptr(), type_, name_len: name.len() as u16, valid: true, id: Rev::new() }
+    }
+
+    #[test]
+    fn ref_size() {
+        assert_eq!(std::mem::size_of::<Ref>(), 64);
+        assert_eq!(std::mem::size_of::<IdSlot>(), 8);
+    }
+
+    /// The name table against the general string map (the port of C `map.c` that is
+    /// verified against C): same contents and, what `foreach_ref()` shows, same order.
+    #[test]
+    fn name_table() {
+        use crate::map::{string_map_foreach, string_map_get, string_map_put_to, StringMap};
+
+        let mut table = NameTable::new();
+        let mut map: StringMap<usize> = StringMap::new(32);
+        let mut state = 99u32;
+        let mut names: Vec<&'static [u8]> = Vec::new();
+
+        assert!(table.get(b"nothing").is_null());
+        for round in 0..5000usize {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            let name: &'static [u8] = Box::leak(format!("refs/x/{}-v{}.{}", (state >> 4) % 7, (state >> 8) % 60, (state >> 16) % 40).into_bytes().into_boxed_slice());
+            let slot = table.put_to(name);
+
+            if slot.is_null() {
+                *slot = Box::leak(Box::new(new_ref(ReferenceType::TAG, name)));
+                names.push(name);
+            }
+            let value = string_map_put_to(&mut map, name).unwrap();
+            if *value == 0 {
+                *value = *slot as usize;
+            }
+            assert_eq!(*value, *slot as usize);
+
+            if round % 97 == 0 || round == 4999 {
+                let mut in_table: Vec<usize> = Vec::new();
+                let mut in_map: Vec<usize> = Vec::new();
+
+                table.foreach(&mut |ref_| {
+                    in_table.push(ref_ as usize);
+                    true
+                });
+                string_map_foreach(&mut map, &mut |value| {
+                    in_map.push(*value);
+                    true
+                });
+                assert_eq!(in_table, in_map);
+                assert_eq!(in_table.len(), names.len());
+                for name in &names {
+                    assert_eq!(table.get(name) as usize, *string_map_get(&mut map, name).unwrap());
+                }
+                assert!(table.get(b"refs/x/none").is_null());
+            }
+        }
+        assert!(names.len() > 2500);
     }
 
     /// The id table against a model (`HashMap`), with enough churn to exercise growth and
@@ -976,13 +1209,13 @@ mod tests {
                 b"LIST" => {
                     out.write_all(&bformat!("LIST %s:", tok[1])).unwrap();
                     for ref_ in foreach_ref_list(tok[1]) {
-                        out.write_all(&bformat!(" [%d %s %s]", ref_.type_ as i32, ref_.name, ref_.id)).unwrap();
+                        out.write_all(&bformat!(" [%d %s %s]", ref_.type_ as i32, ref_.name(), ref_.id)).unwrap();
                     }
                     out.write_all(b"\n").unwrap();
                 }
                 b"CANON" => {
                     let ref_ = get_canonical_ref(tok[1]);
-                    let name: &[u8] = ref_.map_or(b"(none)", |ref_| &ref_.name);
+                    let name: &[u8] = ref_.map_or(b"(none)", |ref_| ref_.name());
                     out.write_all(&bformat!("CANON %s: %s tag=%d\n", tok[1], name, ref_list_contains_tag(tok[1]) as i32)).unwrap();
                 }
                 b"ENV" => match get_ref_list(tok[1]) {
@@ -1000,16 +1233,16 @@ mod tests {
                 b"DUMP" => {
                     out.write_all(b"DUMP-BEGIN\n").unwrap();
                     foreach_ref(&mut |ref_| {
-                        let next: &[u8] = ref_.next().map_or(b"-", |next| &next.name);
+                        let next: &[u8] = ref_.next().map_or(b"-", |next| next.name());
                         out.write_all(&bformat!(
                             "  ref type=%d id=%s valid=%d name=%s next=%s\n",
-                            ref_.type_ as i32, ref_.id, ref_.valid as i32, ref_.name, next
+                            ref_.type_ as i32, ref_.id, ref_.valid as i32, ref_.name(), next
                         ))
                         .unwrap();
                         true
                     });
                     out.write_all(b"DUMP-END\n").unwrap();
-                    let head: &[u8] = get_ref_head().map_or(b"(none)", |head| &head.name);
+                    let head: &[u8] = get_ref_head().map_or(b"(none)", |head| head.name());
                     out.write_all(&bformat!("HEAD %s tags=%d\n", head, refs_contain_tag() as i32)).unwrap();
                 }
                 _ => {}

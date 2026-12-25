@@ -299,13 +299,7 @@ fn refs_open(view: V, flags: OpenFlags) -> StatusCode {
 
     if REFS_ALL.get().is_none() {
         /* calloc(): type 0 (REFERENCE_HEAD), empty id, not valid. */
-        let ref_: &'static Ref = Box::leak(Box::new(Ref {
-            next: std::ptr::null_mut(),
-            type_: ReferenceType::HEAD,
-            id: Rev::new(),
-            valid: false,
-            name: name.as_bytes(),
-        }));
+        let ref_: &'static Ref = crate::refdb::new_detached_ref(name.as_bytes());
 
         *REFS_ALL.get() = Some(ref_);
     }
@@ -346,7 +340,7 @@ fn refs_select(view: V, line: usize) {
     }
     string_copy_rev(&mut view.ref_, &reference.ref_.id);
     string_copy_rev(&mut view.env().head, &reference.ref_.id);
-    string_ncopy(&mut view.env().ref_, SIZEOF_STR, &reference.ref_.name);
+    string_ncopy(&mut view.env().ref_, SIZEOF_STR, reference.ref_.name());
     ref_update_env(view.env(), reference.ref_, false);
     view.env().blob.clear();
 }

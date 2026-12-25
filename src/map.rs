@@ -95,7 +95,7 @@ impl<T> StringMap<T> {
 
 /// `prime_tab[].prime`: primes near powers of two.  (The multiplicative inverses of the C
 /// table only speed up the modulo operation.)
-static PRIME_TAB: [u32; 30] = [
+pub(crate) static PRIME_TAB: [u32; 30] = [
     7, 13, 31, 61, 127, 251, 509, 1021, 2039, 4093, 8191, 16381, 32749, 65521, 131071, 262139, 524287, 1048573,
     2097143, 4194301, 8388593, 16777213, 33554393, 67108859, 134217689, 268435399, 536870909, 1073741789,
     2147483647, 0xfffffffb,
@@ -103,7 +103,7 @@ static PRIME_TAB: [u32; 30] = [
 
 /// The following function returns an index into the above table of the
 /// nearest prime number which is greater than N, and near a power of two.
-fn higher_prime_index(n: usize) -> usize {
+pub(crate) fn higher_prime_index(n: usize) -> usize {
     let mut low = 0;
     let mut high = PRIME_TAB.len();
 

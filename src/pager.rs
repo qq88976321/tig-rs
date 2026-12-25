@@ -50,7 +50,7 @@ fn add_pager_refs(view: V, commit_id: &[u8]) {
             continue;
         }
 
-        if !string_format_from!(*buf, SIZEOF_STR, &mut bufpos, "%s%s%s%s", sep, fmt.start, ref_.name, fmt.end) {
+        if !string_format_from!(*buf, SIZEOF_STR, &mut bufpos, "%s%s%s%s", sep, fmt.start, ref_.name(), fmt.end) {
             return;
         }
         sep = ", ";

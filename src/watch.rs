@@ -152,7 +152,7 @@ fn watch_head_handler(handler: &mut WatchHandler, event: WatchEvent, check: Watc
 
     // FIXME: check branch
     if let Some(head) = get_ref_head() {
-        if check_file_mtime(&mut handler.last_modified, &bformat!("%s/refs/heads/%s", repo().git_dir, head.name)) {
+        if check_file_mtime(&mut handler.last_modified, &bformat!("%s/refs/heads/%s", repo().git_dir, head.name())) {
             return WATCH_HEAD;
         }
     }

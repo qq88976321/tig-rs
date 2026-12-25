@@ -553,7 +553,7 @@ fn draw_ref(view: V, column: &ViewColumn, ref_: Option<&Ref>) -> bool {
         Some(ref_) if ref_.valid => get_line_type_from_ref(ref_),
         _ => LINE_DEFAULT,
     };
-    let name = ref_.map(|ref_| ref_.name);
+    let name = ref_.map(|ref_| ref_.name());
 
     draw_field(view, type_, name, column.width, ALIGN_LEFT, false)
 }
@@ -578,7 +578,7 @@ fn draw_refs(view: V, column: &ViewColumn, refs: Option<&'static Ref>) -> bool {
         let text = REF_TEXT.get();
         text.clear();
         text.extend_from_slice(cstr(&format.start));
-        text.extend_from_slice(cstr(&ref_.name));
+        text.extend_from_slice(cstr(ref_.name()));
         text.extend_from_slice(cstr(&format.end));
         if draw_formatted(view, type_, text) {
             return true;

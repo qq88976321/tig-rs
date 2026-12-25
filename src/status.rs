@@ -496,8 +496,8 @@ fn status_update_onbranch() {
             head = repo().head_id.to_vec();
 
             if let Some(ref_) = ref_ {
-                if strcmp(&ref_.name, b"HEAD") != 0 {
-                    head = cstr(&ref_.name).to_vec();
+                if strcmp(ref_.name(), b"HEAD") != 0 {
+                    head = cstr(ref_.name()).to_vec();
                 }
             }
         } else if head_path.is_none() && !cstr(&repo().upstream).is_empty() {
