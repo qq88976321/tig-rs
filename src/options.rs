@@ -162,6 +162,8 @@ pub struct Options {
     pub send_child_enter: bool,
     /// `opt_show_changes` (`bool`)
     pub show_changes: bool,
+    /// `opt_show_loading` (`bool`, PR #1445)
+    pub show_loading: bool,
     /// `opt_show_notes` (`bool`)
     pub show_notes: bool,
     /// `opt_show_untracked` (`bool`)
@@ -244,6 +246,9 @@ impl Options {
             rev_filter: false,
             send_child_enter: false,
             show_changes: false,
+            /* Unlike the C global of PR #1445 this starts out enabled, so that a system
+             * tigrc without the `set show-loading` line keeps the old behaviour. */
+            show_loading: true,
             show_notes: false,
             show_untracked: false,
             split_view_height: 0.0,
@@ -423,6 +428,7 @@ macro_rules! option_info_table {
         OptionInfo::new("rev_filter", "bool", OptionValue::Bool(&mut $opt.rev_filter), ViewFlag::from_bits(ViewFlag::REV_FILTER.bits())),
         OptionInfo::new("send_child_enter", "bool", OptionValue::Bool(&mut $opt.send_child_enter), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("show_changes", "bool", OptionValue::Bool(&mut $opt.show_changes), ViewFlag::from_bits(ViewFlag::LOG_LIKE.bits())),
+        OptionInfo::new("show_loading", "bool", OptionValue::Bool(&mut $opt.show_loading), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("show_notes", "bool", OptionValue::Bool(&mut $opt.show_notes), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits() | ViewFlag::LOG_LIKE.bits())),
         OptionInfo::new("show_untracked", "bool", OptionValue::Bool(&mut $opt.show_untracked), ViewFlag::from_bits(ViewFlag::LOG_LIKE.bits())),
         OptionInfo::new("split_view_height", "double", OptionValue::Double(&mut $opt.split_view_height), ViewFlag::from_bits(ViewFlag::RESET_DISPLAY.bits())),
@@ -443,7 +449,7 @@ macro_rules! option_info_table {
 }
 
 /// Number of `OPTION_INFO` entries.
-pub const OPTION_INFO_SIZE: usize = 60;
+pub const OPTION_INFO_SIZE: usize = 61;
 
 /// A fresh expansion of `OPTION_INFO` over the global options (what C spells
 /// `struct option_info x[] = { OPTION_INFO(DEFINE_...) }`), e.g. for prompt.c's

@@ -202,6 +202,7 @@ opt rev_args|const char **|2048
 opt rev_filter|bool|2048
 opt send_child_enter|bool|0
 opt show_changes|bool|4096
+opt show_loading|bool|0
 opt show_notes|bool|4224
 opt show_untracked|bool|4096
 opt split_view_height|double|262144

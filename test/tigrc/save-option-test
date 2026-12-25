@@ -1,8 +1,10 @@
 #!/bin/sh
+# Modified from upstream tig for tig-rs by qq88976321, 2026-12-25.
 
 . libtest.sh
 
 steps "
+	:set show-loading = no
 	:save-options saved-tigrc
 "
 

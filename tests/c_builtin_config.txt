@@ -44,6 +44,7 @@ set mouse-scroll	= 3
 set mouse-wheel-cursor	= no
 set pgrp	= no
 set pager-autoscroll	= no
+set show-loading	= yes
 set recurse-tree	= no
 bind main	C	?git cherry-pick %(commit)
 bind status	C	!git commit

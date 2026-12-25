@@ -1,0 +1,45 @@
+#!/bin/sh
+#
+# Test that views are drawn the same once loaded with show-loading disabled (PR #1445).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=16
+
+tigrc <<EOF
+set vertical-split = no
+EOF
+
+git_clone 'repo-one'
+
+steps '
+	:957f2b368e6fa5c0757f36b1441e32729ee5e9c7
+	<Enter>
+	:save-display split-yes.screen
+	<Down>
+	:save-display next-yes.screen
+	q
+	:view-tree
+	:save-display tree-yes.screen
+'
+
+test_tig
+
+steps '
+	:set show-loading = no
+	:957f2b368e6fa5c0757f36b1441e32729ee5e9c7
+	<Enter>
+	:save-display split-no.screen
+	<Down>
+	:save-display next-no.screen
+	q
+	:view-tree
+	:save-display tree-no.screen
+'
+
+test_tig
+
+assert_equals 'split-no.screen' < split-yes.screen
+assert_equals 'next-no.screen' < next-yes.screen
+assert_equals 'tree-no.screen' < tree-yes.screen

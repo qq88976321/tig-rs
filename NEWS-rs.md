@@ -19,6 +19,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1466: tig exits with "Lost connection to the terminal" instead of spinning at 100% CPU when the terminal has gone away without a SIGHUP reaching tig.
 - #1477: after moving focus with view-next (Tab) in a split view, next/previous (Up/Down) move the cursor in the focused view instead of always driving the parent view; opening or maximizing a view restores the old behaviour.
 - #1378: the `?` (confirm) flag of a user-defined command now also applies to internal commands: `bind generic x ?:toggle date` asks "Run `toggle date`?" first instead of silently ignoring the flag.
+- #1445: new option `show-loading` (bool, default yes = old behaviour); when off, a loading view keeps its previous contents until the first output arrives and its title shows no elapsed-time counter.
 
 ## 0.1.0
 

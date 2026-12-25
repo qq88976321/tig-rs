@@ -1713,7 +1713,7 @@ pub fn update_view(mut view: V) -> bool {
     }
 
     if !io_can_read(&mut view.io, false) {
-        if view.lines() == 0 && view_is_displayed(view) {
+        if opt().show_loading && view.lines() == 0 && view_is_displayed(view) {
             let secs = unsafe { libc::time(std::ptr::null_mut()) } - view.start_time;
 
             if secs > 1 && secs > view.update_secs {
@@ -1765,6 +1765,9 @@ pub fn update_view(mut view: V) -> bool {
         return true;
     }
 
+    if redraw && !opt().show_loading {
+        curses::werase(view.win);
+    }
     if redraw || view.force_redraw {
         redraw_view_from(view, 0);
     } else {
@@ -1963,7 +1966,9 @@ pub fn load_view(mut view: V, prev: Option<V>, flags: OpenFlags) {
     if view.pipe && view.lines() == 0 {
         /* Clear the old view and let the incremental updating refill
          * the screen. */
-        curses::werase(view.win);
+        if opt().show_loading {
+            curses::werase(view.win);
+        }
         /* Do not clear the position if it is the first view. */
         if view.prev.is_some() && !flags.has(OPEN_RELOAD | OPEN_REFRESH) {
             clear_position(&mut view.prev_pos);
