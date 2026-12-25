@@ -1,0 +1,59 @@
+#!/bin/sh
+#
+# The lines of a word diff are wrapped like all others.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=40
+export LINES=30
+
+tigrc <<EOF
+set word-diff = yes
+set wrap-lines = yes
+set line-graphics = ascii
+set diff-view = line-number:no,interval=1 text
+EOF
+
+steps '
+	:save-display wrapped.screen
+	:toggle line-number
+	:save-display numbers.screen
+	:toggle wrap-lines
+	:toggle line-number
+	:save-display unwrapped.screen
+'
+
+git_init
+
+test_setup_work_dir()
+{
+	echo 'The quick brown fox jumps over the sleepyhead dog and runs away' > fox
+	git add fox
+	git_commit -m 'Initial commit'
+	echo 'The slow brown fox jumps over the enthusiastic dog and runs away' > fox
+	git_commit -a -m 'Change'
+}
+
+test_tig show
+
+for screen in wrapped numbers unwrapped; do
+	sed -n '/@@ .* @@/,/^ *$/p' < "$screen.screen" | sed '/^ *$/d; /^\[diff\]/d' > "$screen.chunk"
+done
+
+assert_equals 'wrapped.chunk' <<EOF
+@@ -1 +1 @@
+The [-quick-]{+slow+} brown fox jumps ov
++er the [-sleepyhead-]{+enthusiastic+} d
++og and runs away
+EOF
+assert_equals 'numbers.chunk' <<EOF
+ 23| @@ -1 +1 @@
+ 24| The [-quick-]{+slow+} brown fox jum
+ 25| +ps over the [-sleepyhead-]{+enthus
+ 26| +iastic+} dog and runs away
+EOF
+assert_equals 'unwrapped.chunk' <<EOF
+@@ -1 +1 @@
+The [-quick-]{+slow+} brown fox jumps ov
+EOF

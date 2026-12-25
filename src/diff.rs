@@ -366,6 +366,9 @@ fn diff_common_read_diff_wdiff(view: V, text: &[u8]) -> bool {
     let mut context = DiffStatContext::new(text, LINE_DEFAULT, false);
 
     diff_common_read_diff_wdiff_cells(&mut context);
+    if opt().wrap_lines {
+        return add_wrapped_line(view, text, LINE_DEFAULT, Some(&context.cell[..])).is_some();
+    }
     diff_common_add_line(view, text, LINE_DEFAULT, &mut context).is_some()
 }
 
