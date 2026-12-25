@@ -776,7 +776,13 @@ pub fn init_display() {
     /* Disable extended keys so that esc-codes will be received
      * instead of extended key values (> KEY_MAX).
      * Then these keys can be mapped in .tigrc etc. */
-    for code in KEY_MAX..MAX_KEYS {
+    /* keyok() searches the whole key trie for every code (~7000 instructions each, 60 % of
+     * a start-up for the full range).  Codes above KEY_MAX only exist for the extended
+     * string capabilities of the terminal description, numbered consecutively from
+     * KEY_MAX, and tig never calls define_key() with a code: for the rest of the range the
+     * call cannot find anything, so it is skipped.  The full loop remains the fallback. */
+    let end = extended_key_code_end().map_or(MAX_KEYS, |end| end.min(MAX_KEYS));
+    for code in KEY_MAX..end {
         keyok(code, false);
     }
 

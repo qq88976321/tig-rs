@@ -226,6 +226,50 @@ pub const fn PAIR_NUMBER(a: attr_t) -> i32 {
     ((a & A_COLOR) >> NCURSES_ATTR_SHIFT) as i32
 }
 
+/// `TERMTYPE` of `<term.h>` (ncurses 6, `NCURSES_XNAMES`): the first member of `TERMINAL`,
+/// which is how the header's own `CUR` macro reads capabilities (`((TERMTYPE *)(cur_term))->`).
+#[repr(C)]
+pub struct TERMTYPE {
+    pub term_names: *mut c_char,
+    pub str_table: *mut c_char,
+    pub Booleans: *mut c_char,
+    pub Numbers: *mut c_short,
+    pub Strings: *mut *mut c_char,
+    pub ext_str_table: *mut c_char,
+    pub ext_Names: *mut *mut c_char,
+    pub num_Booleans: u16,
+    pub num_Numbers: u16,
+    pub num_Strings: u16,
+    pub ext_Booleans: u16,
+    pub ext_Numbers: u16,
+    pub ext_Strings: u16,
+}
+
+/// `STRCOUNT` of `<term.h>`: the number of predefined string capabilities.
+pub const STRCOUNT: i32 = 414;
+
+/// One past the highest key code the terminal description can have put into the key
+/// tries beyond `KEY_MAX`, or `None` when that cannot be told.
+///
+/// ncurses (`_nc_init_keytry`) gives the extended string capability with index `n`
+/// (`STRCOUNT <= n < num_Strings`) the key code `n - STRCOUNT + KEY_MAX`; nothing else
+/// creates codes above `KEY_MAX` unless the program calls `define_key()`.
+pub fn extended_key_code_end() -> Option<i32> {
+    // SAFETY: `cur_term` is null or points to the live TERMINAL set up by newterm()/initscr().
+    unsafe {
+        let term = ffi::cur_term;
+        if term.is_null() {
+            return None;
+        }
+        let total = (*term).num_Strings as i32;
+        let extended = (*term).ext_Strings as i32;
+        if total - extended != STRCOUNT || (*term).Strings.is_null() {
+            return None;
+        }
+        Some(KEY_MAX + extended)
+    }
+}
+
 mod ffi {
     use super::*;
 
@@ -257,6 +301,7 @@ mod ffi {
         pub static mut LINES: c_int;
         pub static mut TABSIZE: c_int;
         pub static mut acs_map: [chtype; 128];
+        pub static mut cur_term: *mut TERMTYPE;
 
         pub fn tigetstr(capname: *const c_char) -> *mut c_char;
         pub fn define_key(definition: *const c_char, keycode: c_int) -> c_int;
