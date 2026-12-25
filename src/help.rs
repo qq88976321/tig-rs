@@ -13,17 +13,15 @@
 
 //! help.c / help.h — the help view.
 
-use crate::argv::argv_to_string;
 use crate::draw::{draw_field, draw_text, ALIGN_LEFT, ALIGN_RIGHT};
 use crate::keys::{
-    foreach_key, format_run_request_flags, get_keys, get_run_request, update_keymap_visibility, Keymap, KeymapRef, RunRequest,
+    foreach_key, get_run_request, update_keymap_visibility, Keymap, KeymapRef, RunRequest,
 };
 use crate::line::{LineType, LINE_DEFAULT, LINE_HEADER, LINE_HELP_ACTION, LINE_HELP_GROUP, LINE_HELP_TOGGLE, LINE_SECTION};
 use crate::prompt::MenuItem;
 use crate::request::{Request, RequestInfo, REQ_ENTER, REQ_NONE, REQ_REFRESH, REQ_RUN_REQUESTS};
 use crate::search::grep_text;
-use crate::string::BString;
-use crate::tig::{SIZEOF_STR, TOGGLE_MENU_ITEMS};
+use crate::tig::TOGGLE_MENU_ITEMS;
 use crate::types::{enum_name, ViewColumnType};
 use crate::util::{Global, StatusCode, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::view::*;
@@ -82,6 +80,9 @@ enum HelpData {
 #[derive(Clone, Copy)]
 struct Help {
     request: Request,
+    /// `const char *key`: the key string, cached in the row store's text arena when the
+    /// line is added.
+    key: TextRef,
     item: HelpItem,
     data: HelpData,
 }
@@ -178,37 +179,45 @@ fn help_draw(view: V, line: usize, lineno: u32) -> bool {
             let Some(req) = get_run_request(help.request) else {
                 return true;
             };
-            let key = get_keys(keymap, help.request, true);
-            let flags = format_run_request_flags(req);
-            let mut sep: &[u8] = &flags;
+            let key = help_key(view, &help);
+            let name = req.name();
 
-            if draw_field(view, LINE_DEFAULT, Some(&key), state.keys_width + 2, ALIGN_RIGHT, false) {
+            if draw_field(view, LINE_DEFAULT, Some(key), state.keys_width + 2, ALIGN_RIGHT, false) {
                 return true;
             }
 
-            for arg in req.argv.iter() {
-                if draw_formatted!(view, LINE_HELP_ACTION, "%s%s", sep, arg) {
+            if let Some(text) = req.help() {
+                /* If there is req->help text to draw, then first draw req->name as a fixed-width field */
+                if draw_field(view, LINE_HELP_ACTION, Some(&name), state.name_width, ALIGN_LEFT, false) {
                     return true;
                 }
-                sep = b" ";
+                draw_text(view, LINE_DEFAULT, text);
+            } else {
+                /* Else just draw req->name as free-form text */
+                draw_text(view, LINE_HELP_ACTION, &name);
             }
         }
 
-        HelpItem::Keymap(keymap) => {
+        HelpItem::Keymap(_) => {
             let HelpData::ReqInfo(req_info) = help.data else {
                 return true;
             };
-            let key = get_keys(keymap, req_info.request, true);
+            let key = help_key(view, &help);
 
-            if draw_field(view, LINE_DEFAULT, Some(&key), state.keys_width + 2, ALIGN_RIGHT, false) {
+            if draw_field(view, LINE_DEFAULT, Some(key), state.keys_width + 2, ALIGN_RIGHT, false) {
                 return true;
             }
 
-            if draw_field(view, LINE_HELP_ACTION, Some(&enum_name(req_info.name)), state.name_width, ALIGN_LEFT, false) {
-                return true;
+            if !req_info.help.is_empty() {
+                /* If there is req_info->help text to draw, then first draw req_info->name as a fixed-width field */
+                if draw_field(view, LINE_HELP_ACTION, Some(&enum_name(req_info.name)), state.name_width, ALIGN_LEFT, false) {
+                    return true;
+                }
+                draw_text(view, LINE_DEFAULT, req_info.help.as_bytes());
+            } else {
+                /* Else just draw req_info->name as free-form text */
+                draw_text(view, LINE_HELP_ACTION, &enum_name(req_info.name));
             }
-
-            draw_text(view, LINE_DEFAULT, req_info.help.as_bytes());
         }
     }
 
@@ -251,25 +260,20 @@ fn help_grep(view: V, line: usize) -> bool {
             let Some(req) = get_run_request(help.request) else {
                 return false;
             };
-            let key = get_keys(keymap, help.request, true);
-            let mut buf = BString::new();
-
-            if !argv_to_string(&req.argv, &mut buf, SIZEOF_STR, b" ") {
-                return false;
-            }
-
-            let text: [&[u8]; 2] = [&key, &buf];
+            let key = help_key(view, &help);
+            let name = req.name();
+            let text: [&[u8]; 3] = [key, &name, req.help().unwrap_or(b"")];
 
             grep_text(view, &text)
         }
 
-        HelpItem::Keymap(keymap) => {
+        HelpItem::Keymap(_) => {
             let HelpData::ReqInfo(req_info) = help.data else {
                 return false;
             };
-            let key = get_keys(keymap, req_info.request, true);
+            let key = help_key(view, &help);
             let name = enum_name(req_info.name);
-            let text: [&[u8]; 3] = [&key, &name, req_info.help.as_bytes()];
+            let text: [&[u8]; 3] = [key, &name, req_info.help.as_bytes()];
 
             grep_text(view, &text)
         }
@@ -284,7 +288,13 @@ struct HelpRequestIterator {
 
 /// C `add_help_line(view, &help, keymap, type)`; returns the line index.
 fn add_help_line(view: V, item: HelpItem, type_: LineType) -> Option<usize> {
-    add_line_alloc(view, Help { request: Request(0), item, data: HelpData::None }, type_, false)
+    add_line_alloc(view, Help { request: Request(0), key: TextRef::default(), item, data: HelpData::None }, type_, false)
+}
+
+/// `help->key`: the key string cached by [`help_keys_visitor`].
+#[inline]
+fn help_key(view: V, help: &Help) -> &'static [u8] {
+    crate::util::detach(view.rows::<Help>().text(help.key))
 }
 
 fn help_keys_visitor(
@@ -320,14 +330,27 @@ fn help_keys_visitor(
     let Some(line) = add_help_line(view, HelpItem::Keymap(keymap), LINE_DEFAULT) else {
         return false;
     };
+    state.keys_width = state.keys_width.max(key.len() as i32);
+    /* Since the key string is available, cache it for when help lines need to be drawn */
+    let key = view.rows::<Help>().add_text(key);
     let help = view.row::<Help>(line);
 
-    state.keys_width = state.keys_width.max(key.len() as i32);
+    help.key = key;
     help.request = request;
 
     if let Some(req_info) = req_info {
-        state.name_width = state.name_width.max(enum_name(req_info.name).len() as i32);
         help.data = HelpData::ReqInfo(req_info);
+        /* Include req_info->name in the MAX calculation but only if there is help text */
+        if !req_info.help.is_empty() {
+            state.name_width = state.name_width.max(enum_name(req_info.name).len() as i32);
+        }
+    }
+
+    if let Some(run_req) = run_req {
+        /* Include run_req->name in the MAX calculation but only if there is help text */
+        if run_req.help().is_some() {
+            state.name_width = state.name_width.max(run_req.name().len() as i32);
+        }
     }
 
     true

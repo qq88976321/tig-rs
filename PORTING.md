@@ -336,7 +336,7 @@ on purpose, these references contain the tig-rs values.
   `get_view_attr(view, type)`/`get_view_color` in view.rs.
 * `keys.rs`: `KeymapRef` is a `Copy` handle to a `Keymap` (`view.keymap: Option<KeymapRef>`);
   `Key { value, bytes, modifiers }` with `Key::from_value`/`from_bytes`; key sequences are
-  `&[Key]`; `get_keys(..) -> BString`; `RunRequest { keymap, flags, argv }`.
+  `&[Key]`; `get_keys(..) -> BString`; `RunRequest { keymap, flags, argv, help }`.
 * `types.rs`: C enums with their C variant names (`Author::FULL` and `AUTHOR_FULL`),
   `from_i32`, `*_MAP` tables, `enum_name()`, `map_enum()`, `find_enum_map()`.
 

@@ -684,10 +684,43 @@ pub struct RunRequest {
     pub keymap: KeymapRef,
     pub flags: RunRequestFlags,
     pub argv: Argv,
+    /// `char *help`: the trailing `# comment` of the tigrc `bind` line as a range of
+    /// [`RUN_REQUEST_HELP`]; empty when there is none.  Read it with [`RunRequest::help`].
+    pub help: (u32, u32),
+}
+
+impl RunRequest {
+    /// `req->help`: the help text shown in the help view (`None` = C `NULL`; an empty
+    /// comment counts as none).
+    #[inline]
+    pub fn help(&self) -> Option<&'static [u8]> {
+        let (start, len) = self.help;
+
+        if len == 0 {
+            return None;
+        }
+        Some(&RUN_REQUEST_HELP.get()[start as usize..(start + len) as usize])
+    }
+
+    /// `req->name`: the displayable command, i.e. the flags followed by the arguments.
+    pub fn name(&self) -> BString {
+        let mut name = format_run_request_flags(self);
+
+        for (i, arg) in self.argv.iter().enumerate() {
+            if i > 0 {
+                name.push(b' ');
+            }
+            name.extend_from_slice(cstr(arg));
+        }
+        name
+    }
 }
 
 /// `static struct run_request *run_request` + `run_requests`.
 static RUN_REQUEST: Global<Vec<RunRequest>> = Global::new(Vec::new());
+
+/// The help texts of all run requests (C: one `strdup()` per request).
+static RUN_REQUEST_HELP: Global<Vec<u8>> = Global::new(Vec::new());
 
 const COMMAND_FLAGS: &str = ":!?@<+>";
 
@@ -732,7 +765,7 @@ pub fn parse_run_request_flags<S: AsRef<[u8]>>(flags: &mut RunRequestFlags, argv
     SUCCESS
 }
 
-pub fn add_run_request<S: AsRef<[u8]>>(keymap: KeymapRef, key: &[Key], argv: &[S]) -> StatusCode {
+pub fn add_run_request<S: AsRef<[u8]>>(keymap: KeymapRef, key: &[Key], argv: &[S], help: Option<&[u8]>) -> StatusCode {
     let mut flags = RunRequestFlags::default();
     let mut skip = 0;
     let code = parse_run_request_flags(&mut flags, argv, &mut skip);
@@ -752,8 +785,23 @@ pub fn add_run_request<S: AsRef<[u8]>>(keymap: KeymapRef, key: &[Key], argv: &[S
         }
     }
 
+    /* If there is help text, then dupe it into the run_request struct */
+    let help = match help {
+        Some(help) if !help.is_empty() => {
+            let texts = RUN_REQUEST_HELP.get();
+            let start = texts.len();
+
+            if start + help.len() > u32::MAX as usize {
+                return ERROR_OUT_OF_MEMORY;
+            }
+            texts.extend_from_slice(help);
+            (start as u32, help.len() as u32)
+        }
+        _ => (0, 0),
+    };
+
     let run_request = RUN_REQUEST.get();
-    run_request.push(RunRequest { keymap, flags, argv: req_argv });
+    run_request.push(RunRequest { keymap, flags, argv: req_argv, help });
     let run_requests = run_request.len() as i32;
 
     add_keybinding(keymap, Request(REQ_RUN_REQUESTS.0 + run_requests), key)

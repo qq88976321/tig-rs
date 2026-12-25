@@ -736,7 +736,7 @@ fn run_prompt_command_do(view: Option<V>, argv: &[&[u8]]) -> Request {
                 first.drain(..skip.min(first.len()));
             }
 
-            let mut req = RunRequest { keymap: view.keymap.expect("view keymap"), flags, argv: req_argv };
+            let mut req = RunRequest { keymap: view.keymap.expect("view keymap"), flags, argv: req_argv, help: (0, 0) };
 
             return exec_run_request(view, &mut req);
         }

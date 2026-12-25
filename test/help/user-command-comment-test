@@ -1,0 +1,54 @@
+#!/bin/sh
+
+. libtest.sh
+
+export TIGRC_SYSTEM=does-not-exist
+
+test_case user-command-comment \
+	--args='status' \
+	--tigrc="
+		bind generic : prompt # User comment for a builtin command is not exposed
+		bind generic , parent
+		bind generic , none # User comment does not interfere with a null binding
+		bind generic u1 !user
+		bind generic u2 !user # This is a user commentary for a simple user command
+		bind generic u3 !user 1 2 3 # This is a user commentary for a user command with parameters
+		bind generic u4 !user command with a long parameter list but no user commentary
+		" \
+	--script="
+		:bind generic p1 !true
+		:view-help
+		" \
+	<<EXPECTED_HELP_VIEW
+Quick reference for tig keybindings:
+[-] Collapse all sections
+ 
+[-] generic bindings
+Misc
+   : prompt                     Open the prompt
+External commands:
+  u1 !user
+  u2 !user                      This is a user commentary for a simple user comm
+  u3 !user 1 2 3                This is a user commentary for a user command wit
+  u4 !user command with a long parameter list but no user commentary
+  p1 !true
+[-] toggle bindings
+Toggle keys (enter: o <key>):
+   . line-number                Toggle line numbers
+   D date                       Toggle dates
+   A author                     Toggle author
+   T committer                  Toggle committer
+   ~ line-graphics              Toggle graphics
+   g commit-title-graph         Toggle revision graph
+   # file-name                  Toggle file names
+   * file-size                  Toggle file sizes
+   W ignore-space               Toggle space changes
+   l commit-order               Toggle commit order
+   F commit-title-refs          Toggle reference display
+   C show-changes               Toggle local change display
+   X id                         Toggle commit ID display
+   % file-filter                Toggle file filtering
+[help] - line 1 of 32                                                        87%
+EXPECTED_HELP_VIEW
+
+run_test_cases

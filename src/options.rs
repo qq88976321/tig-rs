@@ -1638,7 +1638,7 @@ fn option_set_command(argv: &[&[u8]]) -> StatusCode {
 }
 
 /* Wants: mode request key */
-fn option_bind_command(argv: &[&[u8]]) -> StatusCode {
+fn option_bind_command(argv: &[&[u8]], help: Option<&[u8]>) -> StatusCode {
     let argc = argv.len();
     let mut key = [Key::default(); 16];
     let mut keys = 0;
@@ -1732,7 +1732,7 @@ fn option_bind_command(argv: &[&[u8]]) -> StatusCode {
                 }
             }
 
-            let mut code = add_run_request(keymap, &key[..keys], &prompt);
+            let mut code = add_run_request(keymap, &key[..keys], &prompt, None);
 
             if code == SUCCESS {
                 code = error!(
@@ -1749,7 +1749,7 @@ fn option_bind_command(argv: &[&[u8]]) -> StatusCode {
     }
 
     if request == REQ_UNKNOWN {
-        return add_run_request(keymap, &key[..keys], &argv[2..]);
+        return add_run_request(keymap, &key[..keys], &argv[2..], help);
     }
 
     add_keybinding(keymap, request, &key[..keys])
@@ -1791,10 +1791,12 @@ fn option_source_command(argv: &[&[u8]]) -> StatusCode {
 pub fn set_option<S: AsRef<[u8]>>(opt: &[u8], argv: &[S]) -> StatusCode {
     let argv: Vec<&[u8]> = argv.iter().map(|arg| cstr(arg.as_ref())).collect();
 
-    set_option_argv(opt, &argv)
+    set_option_argv(opt, &argv, None)
 }
 
-fn set_option_argv(opt: &[u8], argv: &[&[u8]]) -> StatusCode {
+/// `help` is the trailing `# comment` of a tigrc line (C `set_option()`'s `help`); only
+/// `bind` of a user-defined command keeps it.
+fn set_option_argv(opt: &[u8], argv: &[&[u8]], help: Option<&[u8]>) -> StatusCode {
     if strcmp(opt, b"color") == 0 {
         return option_color_command(argv);
     }
@@ -1804,7 +1806,7 @@ fn set_option_argv(opt: &[u8], argv: &[&[u8]]) -> StatusCode {
     }
 
     if strcmp(opt, b"bind") == 0 {
-        return option_bind_command(argv);
+        return option_bind_command(argv, help);
     }
 
     if strcmp(opt, b"source") == 0 {
@@ -1842,7 +1844,10 @@ fn read_option(opt: &[u8], value: &[u8], config: &mut ConfigState) -> StatusCode
 
     if optlen == opt.len() {
         /* Look for comment endings in the value. */
-        let value = &value[..comment_start(value)];
+        let len = comment_start(value);
+        /* have_comments ? string_trim(value + len + 1) : NULL */
+        let help = if len < value.len() { Some(string_trim(cstr(&value[len + 1..]))) } else { None };
+        let value = &value[..len];
 
         /* argv_from_string() + set_option(), splitting a reused copy of the value in place
          * (as C does with the line itself) instead of allocating every argument.  The
@@ -1862,7 +1867,7 @@ fn read_option(opt: &[u8], value: &[u8], config: &mut ConfigState) -> StatusCode
             for (arg, &(start, end)) in argv.iter_mut().zip(&args[..argc]) {
                 *arg = &buf[start as usize..end as usize];
             }
-            status = set_option_argv(opt, &argv[..argc]);
+            status = set_option_argv(opt, &argv[..argc], help);
         }
         *READ_OPTION_BUF.get() = buf;
     }
@@ -2388,7 +2393,7 @@ fn set_repo_config_option(name: &[u8], value: &[u8], cmd: RepoConfigCommand) {
 
         match cmd {
             RepoConfigCommand::Color => option_color_command(&argv),
-            RepoConfigCommand::Bind => option_bind_command(&argv),
+            RepoConfigCommand::Bind => option_bind_command(&argv, None),
             RepoConfigCommand::Set => option_set_command(&argv),
         }
     };
