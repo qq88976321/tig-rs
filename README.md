@@ -1,0 +1,105 @@
+# tig-rs
+
+[![CI](https://github.com/qq88976321/tig-rs/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/qq88976321/tig-rs/actions/workflows/ci.yml)
+
+A Rust port of [tig](https://github.com/jonas/tig), the text-mode interface for Git.
+
+It is based on upstream commit `fb7835f` (2.6.1-27) and keeps tig's command line, key
+bindings and `~/.tigrc`. It behaves the same, with less time and memory. This is an independent
+project, not an official tig release.
+
+## Install
+
+Linux x86_64 with glibc 2.28 or newer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh | sh
+```
+
+The script picks the build for your glibc, verifies its checksum and installs `tig-rs` to
+`~/.local/bin`. No root access or Rust toolchain is needed.
+
+| Build | For glibc | Examples |
+|---|---|---|
+| `glibc2.36` | 2.36 and newer | Debian 12+, Ubuntu 24.04+, Fedora, Arch Linux |
+| `glibc2.28` | 2.28 to 2.35 | Ubuntu 20.04 and 22.04, RHEL 8 and 9 and their rebuilds |
+
+At run time tig-rs needs `git` and the ncurses 6 wide character library (`libncursesw6` on
+Debian and Ubuntu, `ncurses-libs` on Fedora and RHEL), which most systems already have.
+
+Options are passed as environment variables to `sh`:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `TIG_RS_VERSION` | Release to install, such as `v0.1.0` | latest release |
+| `TIG_RS_INSTALL_DIR` | Target directory | `~/.local/bin` |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh |
+  TIG_RS_VERSION=v0.1.0 TIG_RS_INSTALL_DIR="$HOME/bin" sh
+```
+
+The program is called `tig-rs`, so it does not get in the way of an installed `tig`. Both read
+`~/.tigrc`, and tig-rs also has [a file of its own](#configuration). To run it as `tig`, add
+`alias tig=tig-rs` to your shell's configuration. To uninstall, delete the installed `tig-rs`
+file.
+
+macOS, other CPU architectures and musl-based systems such as Alpine are not supported.
+
+## Build from source
+
+You need Rust 1.90 or newer, a C compiler and the ncurses headers
+(`apt install build-essential libncurses-dev git` on Debian and Ubuntu):
+
+```sh
+SYSCONFDIR=/etc cargo install --git https://github.com/qq88976321/tig-rs --locked --bin tig-rs tig-rs
+```
+
+These environment variables matter at build time:
+
+| Variable | Effect |
+|---|---|
+| `SYSCONFDIR` | Directory of the system-wide `tigrc`. Defaults to `$HOME/etc` of the building user, as in upstream's Makefile. |
+| `TIG_NO_RELR=1` | Required if the binary is to run on glibc older than 2.36. |
+
+## Differences from upstream
+
+Only the name of the program and an additional configuration file, see
+[NEWS-rs.md](NEWS-rs.md).
+
+The usage is that of tig: see the [manual](doc/manual.adoc) and
+[tigrc(5)](doc/tigrc.5.adoc).
+
+## Configuration
+
+tig-rs reads your tig configuration, `~/.tigrc` or `~/.config/tig/config`, and then
+`~/.config/tig-rs/config`, which has the same syntax and takes precedence. The original tig does
+not read the second file, so it is the place for everything that should differ between the two.
+
+If `XDG_CONFIG_HOME` is set, it replaces `~/.config`. `TIGRC_EXTRA` names another file to read
+instead of `~/.config/tig-rs/config`; an empty value turns it off. To leave out your tig
+configuration, run tig-rs with an empty `TIGRC_USER`.
+
+## Development
+
+```sh
+cargo build --release
+./run-tests.sh          # upstream's test suite plus tests for the additions
+cargo test --release
+```
+
+The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`). [PORTING.md](PORTING.md) describes how the port is
+organised, and `bench/` compares its speed and memory use with those of the C version.
+
+To release, set the version in `Cargo.toml` and `Cargo.lock`, wait for CI to pass on
+`master`, then push a matching `vX.Y.Z` tag. The tag builds and publishes the archives.
+
+## License and credits
+
+tig-rs is free software under the [GNU General Public License](COPYING), version 2 or
+later, like tig itself. [NOTICE](NOTICE) lists the copyright holders and third-party code.
+
+tig is written by Jonas Fonseca and its
+[contributors](https://github.com/jonas/tig/graphs/contributors). `TIGRC_EXTRA` comes from
+[@psprint](https://github.com/psprint)'s pull request
+[#970](https://github.com/jonas/tig/pull/970).
