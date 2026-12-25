@@ -16,15 +16,37 @@ use crate::types::{ViewColumnType, FILENAME_ALWAYS, FILENAME_NO};
 use crate::util::{detach, Global, StatusCode};
 use crate::view::*;
 
-/// `struct grep_line`: the row type of the grep view (matched lines only; the text lives in
-/// the row store's arena).
+/// `struct grep_line`: the row type of the grep view (matched lines only; 16 bytes).  The
+/// text lives in the row store's arena, the file name (C: pointer into the `get_path()`
+/// cache) in [`GREP_FILES`].
 #[derive(Clone, Copy)]
 struct GrepLine {
-    /// C: pointer into the `get_path()` cache.
-    file: &'static [u8],
-    lineno: u64,
+    /// Index into [`GREP_FILES`].
+    file: u32,
+    /// The `atoi()` of the line number as printed by git (see [`GrepLine::lineno`]).
+    lineno: i32,
     text: TextRef,
 }
+
+impl GrepLine {
+    /// C `grep->lineno` (`unsigned long`): `atoi(lineno)`, minus one when positive.
+    #[inline]
+    fn lineno(&self) -> u64 {
+        let lineno = self.lineno as i64 as u64;
+
+        if lineno > 0 {
+            lineno - 1
+        } else {
+            lineno
+        }
+    }
+}
+
+/// The file names (interned by `get_path()`) of the rows of the grep view, one entry per
+/// run of lines of the same file.  Kept outside the private state because the rows of the
+/// previous load outlive it (the state is zeroed before `grep_open()` runs, the lines are
+/// only dropped when `begin_update()` resets the view).
+static GREP_FILES: Global<Vec<&'static [u8]>> = Global::new(Vec::new());
 
 /// A `struct grep_line` as C code sees it: `file`, `lineno` and `text` of any line.
 #[derive(Clone, Copy)]
@@ -54,7 +76,11 @@ fn grep_get_line(view: V, line: usize) -> Grep {
     if type_ == LINE_DEFAULT {
         let grep_line: &'static GrepLine = view.row::<GrepLine>(line);
 
-        return Grep { file: grep_line.file, lineno: grep_line.lineno, text: detach(view.rows::<GrepLine>().text(grep_line.text)) };
+        return Grep {
+            file: GREP_FILES.get().get(grep_line.file as usize).copied().unwrap_or(b""),
+            lineno: grep_line.lineno(),
+            text: detach(view.rows::<GrepLine>().text(grep_line.text)),
+        };
     }
 
     /* C: a static, otherwise zeroed, `struct grep_line`. */
@@ -188,7 +214,13 @@ fn grep_open(view: V, flags: OpenFlags) -> StatusCode {
         };
     }
 
-    begin_update(view, None, Some(&argv), flags)
+    let code = begin_update(view, None, Some(&argv), flags);
+
+    /* The file names can go once the rows that refer to them are gone. */
+    if view.lines() == 0 {
+        GREP_FILES.get().clear();
+    }
+    code
 }
 
 /// `grep_ops.request`: Handle a request for the selected line.
@@ -298,11 +330,14 @@ fn grep_read(view: V, buf: Option<&mut [u8]>, _force_stop: bool) -> bool {
         return false;
     }
 
-    let mut grep = GrepLine { file, lineno: atoi(&buf[lineno..]) as i64 as u64, text: view.rows::<GrepLine>().add_text(text) };
+    /* The matches of a file come in one run: one table entry per run is enough. */
+    let files = GREP_FILES.get();
 
-    if grep.lineno > 0 {
-        grep.lineno -= 1;
+    if files.is_empty() || !same_file(state.last_file, file) {
+        files.push(file);
     }
+
+    let grep = GrepLine { file: (files.len() - 1) as u32, lineno: atoi(&buf[lineno..]), text: view.rows::<GrepLine>().add_text(text) };
 
     let Some(line) = add_line_alloc(view, grep, LINE_DEFAULT, false) else {
         return false;
