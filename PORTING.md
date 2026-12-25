@@ -391,7 +391,9 @@ What a run costs before it has loaded anything (peak RSS and start-up instructio
   (`TIG_NO_SYMBOL_ORDER=1` to turn it off).  The kernel maps file pages in 64 kB windows
   around each fault, so what a run costs is the windows around the code it executes, and
   every separate cluster of executed code costs up to 64 kB more.  The generator models
-  exactly that (windows at a random offset, cut off at the ends of the mapping) and
+  exactly that (windows at a random offset, cut off at the ends of the mapping; and, for
+  a page cache that holds the file in large folios, which Linux 6.18 maps whole: every
+  touched 64 kB block of the file) and
   searches (simulated annealing over groups of functions used by the same scenarios) for
   the order with the smallest weighted cost: executed code sits at both ends of the text,
   the part every run needs last (next to `.plt`), the never executed functions in between.
@@ -443,5 +445,7 @@ alignment of the fault-around windows) and `valgrind --tool=callgrind` for instr
 RSS of file-backed pages also depends on the page cache: a binary that was just written
 (linked, copied) is completely cached and every fault maps a full window; after
 `echo 1 > /proc/sys/vm/drop_caches` only what was read is, and the same binary measures
-up to 100 kB less.  Compare binaries in the same state.  `/proc/<pid>/smaps` (per mapping)
+up to 100 kB less, and where the cache holds large folios (`cp` creates 64 kB ones, a
+link or readahead others; visible in `/proc/kpageflags`) whole folios are mapped.  Compare
+binaries in the same state.  `/proc/<pid>/smaps` (per mapping)
 and `/proc/<pid>/pagemap` (per page) at exit show where the pages are.

@@ -158,7 +158,7 @@ WEIGHTS = {"help": 1.0, "tree": 1.0, "status": 1.0, "startup-tiny": 0.6, "blame"
 OTHER_WEIGHT = 0.15
 
 
-def optimize(order, masks, symbols, touched, weights, names, text_offset, restarts=4, steps=8000):
+def optimize(order, masks, symbols, touched, weights, names, text_offset, file_page, restarts=4, steps=8000):
     """Lay out the text: returns (head, tail), the executed functions to place before and
     after the block of functions that no scenario executes (`order`: the executed functions,
     lowest address first).
@@ -174,7 +174,15 @@ def optimize(order, masks, symbols, touched, weights, names, text_offset, restar
     next to it or at the very start, the unused functions in between.  The weighted sum over
     the scenarios is minimised by simulated annealing over the order of the *groups* of
     functions used by the same set of scenarios (the unused functions are one more group),
-    starting from the given order.  Deterministic (fixed seed)."""
+    starting from the given order.  Deterministic (fixed seed).
+
+    That is the kernel's behaviour while the page cache holds the file in single pages.
+    Where it holds it in large folios, a fault maps whole folios (Linux 6.18), and which
+    folios there are depends on how the file got into the cache: `cp` leaves 64 kB folios
+    aligned in the file, a link or a read after memory pressure something else.  For a
+    layout that is good either way the cost is the mean of the window model and of "every
+    touched 64 kB block of the file is mapped".  `file_page`: index of the text's first
+    page in the file."""
     import math
     import random
     import numpy as np
@@ -218,6 +226,11 @@ def optimize(order, masks, symbols, touched, weights, names, text_offset, restar
             pages = np.unique((start[func] + offs) // PAGE)
             mapped = (1 + int(np.minimum(np.diff(pages), WINDOW).sum())
                       + overhang[min(WINDOW, int(pages[0]))] + overhang[min(WINDOW, last_page - int(pages[-1]))])
+            blocks, counts = np.unique((pages + file_page) // WINDOW, return_counts=False), None
+            folio = WINDOW * len(blocks)
+            folio -= max(0, file_page - int(blocks[0]) * WINDOW)
+            folio -= max(0, (int(blocks[-1]) + 1) * WINDOW - (file_page + last_page + 1))
+            mapped = (mapped + folio) / 2
             costs.append(mapped)
             total += weight * mapped
         return (total, costs) if detail else total
@@ -259,13 +272,13 @@ def optimize(order, masks, symbols, touched, weights, names, text_offset, restar
     return head, tail
 
 
-def text_page_offset(binary):
-    """Offset of .text within its first page."""
+def text_page_offset(binary, column=3):
+    """Offset of .text within its first page (`column=4`: index of that page in the file)."""
     out = subprocess.run(["readelf", "-SW", binary], capture_output=True, text=True, check=True).stdout
     for line in out.splitlines():
         parts = line.replace("[", " ").replace("]", " ").split()
         if len(parts) > 3 and parts[1] == ".text":
-            return int(parts[3], 16) % PAGE
+            return int(parts[column], 16) % PAGE if column == 3 else int(parts[column], 16) // PAGE
     return 0
 
 
@@ -325,7 +338,8 @@ def main():
 
         order = sorted(masks, key=key)[::-1]
         weights = [WEIGHTS.get(name, OTHER_WEIGHT) for name, *_ in todo]
-        head, tail = optimize(order, masks, symbols, touched, weights, [name for name, *_ in todo], text_page_offset(binary))
+        head, tail = optimize(order, masks, symbols, touched, weights, [name for name, *_ in todo], text_page_offset(binary),
+                              text_page_offset(binary, 4))
         used = set(order)
         cold = [i for i in range(len(symbols)) if i not in used]
         with open(options.output, "w") as f:
