@@ -1,0 +1,88 @@
+# Entry points for tig-rs development.
+
+# Read the system-wide tigrc from /etc like the released binaries do.
+export SYSCONFDIR := env("SYSCONFDIR", "/etc")
+
+install_dir := env("TIG_RS_INSTALL_DIR", home_directory() / ".local/bin")
+installed_tig_rs := install_dir / "tig-rs"
+tig_alias := install_dir / "tig"
+
+# List available recipes.
+default:
+    @just --list
+
+# Release build of all binaries.
+build:
+    cargo build --release --locked
+
+# Run the working tree's tig-rs, e.g. `just run status`; starts in the calling directory.
+[no-cd]
+[positional-arguments]
+run *args:
+    @cargo build --release --locked --quiet --bin tig-rs --manifest-path '{{ justfile_directory() }}/Cargo.toml'
+    @'{{ justfile_directory() }}/target/release/tig-rs' "$@"
+
+# All tests.
+test: test-unit test-screen
+
+# Unit tests and comparisons with recorded C output.
+test-unit:
+    cargo test --release --locked
+
+# Screen tests; optionally only some, e.g. `just test-screen test/diff`.
+[positional-arguments]
+test-screen *tests: build
+    ./run-tests.sh "$@"
+
+# Check the shell scripts (needs shellcheck).
+lint:
+    shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh
+
+# What CI checks on every push, except for the release archives.
+check: lint test
+
+# Build and install tig-rs to ~/.local/bin (or $TIG_RS_INSTALL_DIR).
+install:
+    #!/bin/sh
+    set -eu
+    cargo build --release --locked --bin tig-rs
+    mkdir -p '{{ install_dir }}'
+    # Renamed into place, so that a running tig-rs is not overwritten.
+    install -m 755 target/release/tig-rs '{{ installed_tig_rs }}.new'
+    mv -f '{{ installed_tig_rs }}.new' '{{ installed_tig_rs }}'
+    printf 'Installed %s\n' '{{ installed_tig_rs }}'
+    '{{ installed_tig_rs }}' --version
+    found=$(command -v tig-rs || true)
+    if [ "$found" != '{{ installed_tig_rs }}' ]; then
+        printf 'Note: "tig-rs" currently runs %s; put %s first in PATH.\n' "${found:-nothing}" '{{ install_dir }}'
+    fi
+
+# Also make `tig` run tig-rs, with a link next to it; refuses to replace a program.
+install-alias: install
+    #!/bin/sh
+    set -eu
+    if [ -e '{{ tig_alias }}' ] && [ ! -L '{{ tig_alias }}' ]; then
+        printf '%s exists and is not a link; delete it first if you do not need it\n' '{{ tig_alias }}' >&2
+        exit 1
+    fi
+    ln -sfn tig-rs '{{ tig_alias }}'
+    printf 'Linked %s\n' '{{ tig_alias }}'
+
+# Remove what `just install` and `just install-alias` installed.
+uninstall:
+    rm -f '{{ installed_tig_rs }}'
+    if [ "$(readlink '{{ tig_alias }}')" = tig-rs ]; then rm '{{ tig_alias }}'; fi
+
+# Build a release archive in dist/ (needs docker); variant: glibc2.36 or glibc2.28.
+dist variant="glibc2.36":
+    docker run --rm -v "$PWD:/src" -w /src almalinux:8 tools/build-release.sh {{ variant }}
+    docker run --rm -v "$PWD/dist:/dist" -w /dist almalinux:8 sh -c 'sha256sum -- *.tar.gz > SHA256SUMS'
+
+# Install the archives in dist/ on a pristine distribution and try them (needs docker).
+smoke-test image="debian:12":
+    docker run --rm -v "$PWD:/src:ro" {{ image }} /src/tools/smoke-test-install.sh
+
+# Remove build and test output.
+clean:
+    cargo clean
+    rm -rf test/tmp
