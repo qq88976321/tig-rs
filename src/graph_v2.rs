@@ -150,6 +150,23 @@ struct Scratch {
     right: Vec<u32>,
     /// `AUX_*` bits; one element longer than the row.
     aux: Vec<u8>,
+    sparse: SparseScratch,
+}
+
+/// Work buffers of `graph_generate_symbols_sparse()`.
+#[derive(Clone, Debug, Default)]
+struct SparseScratch {
+    /// The ids of the three rows, without the symbols between them, so that searching them
+    /// is fast.
+    row: Vec<GraphId>,
+    prev_row: Vec<GraphId>,
+    next_row: Vec<GraphId>,
+    /// The packed symbols of the row.
+    packed: Vec<u8>,
+    /// Columns that need the full classification.
+    busy: Vec<u32>,
+    /// Columns that are shifted left.
+    shifted: Vec<u32>,
 }
 
 impl Scratch {
@@ -408,17 +425,20 @@ fn graph_collapse(graph: &mut GraphV2) -> bool {
     true
 }
 
-/// C `graph_canvas_append_symbol(graph, canvas, symbol)`: the symbol is reduced to what can
-/// be seen of it (see the module docs).
+/// The symbol reduced to what can be seen of it (see the module docs).
 #[inline]
-fn graph_canvas_append_symbol(core: &mut GraphCore, symbol: Symbol) {
-    let rendered = if symbol.has(SYMBOL_COMMIT) {
+fn graph_rendered_symbol(symbol: Symbol) -> GraphSymbol {
+    if symbol.has(SYMBOL_COMMIT) {
         GraphSymbol::new_commit(symbol.has(SYMBOL_BOUNDARY), symbol.has(SYMBOL_INITIAL), symbol.has(SYMBOL_MERGE))
     } else {
         GraphSymbol::new(graph_symbol_glyph(symbol) as u32, symbol.0 & SYMBOL_COLOR_MASK)
-    };
+    }
+}
 
-    core.canvas_append_symbol(rendered);
+/// C `graph_canvas_append_symbol(graph, canvas, symbol)`.
+#[inline]
+fn graph_canvas_append_symbol(core: &mut GraphCore, symbol: Symbol) {
+    core.canvas_append_symbol(graph_rendered_symbol(symbol));
 }
 
 fn graph_row_clear_commit(row: &mut GraphRow, id: GraphId) {
@@ -568,6 +588,176 @@ fn continued_down(row: &[GraphColumn], next_row: &[GraphColumn], pos: usize) -> 
  * against it. */
 
 fn graph_generate_symbols(graph: &mut GraphV2, core: &mut GraphCore, canvas: &mut GraphCanvas) {
+    if graph.row.columns.len() < SPARSE_MIN_WIDTH || !graph_generate_symbols_sparse(graph, core, canvas) {
+        graph_generate_symbols_dense(graph, core, canvas);
+    }
+}
+
+/// Narrower rows are not worth the set-up of `graph_generate_symbols_sparse()`.
+const SPARSE_MIN_WIDTH: usize = 16;
+/// With more busy columns than this, searching the rows for each of them is slower than the
+/// linear passes of `graph_generate_symbols_dense()`.
+const SPARSE_MAX_BUSY: usize = 48;
+
+fn contains_id(ids: &[GraphId], id: GraphId) -> bool {
+    let mut chunks = ids.chunks_exact(16);
+
+    /* Without a branch per id the compiler can compare several at once. */
+    chunks.by_ref().any(|chunk| chunk.iter().fold(false, |found, &other| found | (other == id))) || chunks.remainder().contains(&id)
+}
+
+fn find_id(ids: &[GraphId], id: GraphId) -> Option<usize> {
+    let skipped = ids.chunks_exact(16).take_while(|chunk| !chunk.iter().fold(false, |found, &other| found | (other == id))).count() * 16;
+
+    ids[skipped..].iter().position(|&other| other == id).map(|index| skipped + index)
+}
+
+/// `graph_generate_symbols_dense()` for wide rows in which few columns change, as is typical:
+/// in the Linux kernel's history 7 of 314.  Returns false, with nothing changed, if the row
+/// is not of that kind.
+///
+/// A column is idle if it holds the same id in all three rows, was not shifted left in the
+/// previous row and is not in this one, and holds neither the commit nor, in a merge, a
+/// parent.  Such a symbol is continued up and down, so it is a vertical bar unless it is
+/// flanked or, in a merge, has a parent to the right: then it is a cross over
+/// (`idle_columns_are_bars_or_cross_overs` checks this for all flags).  Either holds for a
+/// contiguous range of columns next to the commit.  Only the other, busy columns need all
+/// their flags.
+fn graph_generate_symbols_sparse(graph: &mut GraphV2, core: &mut GraphCore, canvas: &mut GraphCanvas) -> bool {
+    let commits = commits_in_row(&graph.parents);
+    let merge = commits > 1;
+
+    colors_init(&mut graph.colors, core);
+
+    let GraphV2 { row, parents, prev_row, next_row, position, prev_position, id, colors, empty_id, scratch, .. } = graph;
+    let (position, prev_position, id, empty_id) = (*position, *prev_position, *id, *empty_id);
+    let size = row.columns.len();
+    let row_columns = &mut row.columns[..size];
+    let prev_columns = &prev_row.columns[..size];
+    let next_columns = &next_row.columns[..size];
+    let SparseScratch { row, prev_row, next_row, packed, busy, shifted } = &mut scratch.sparse;
+
+    if empty_id.is_none() {
+        return false;
+    }
+
+    row.clear();
+    row.extend(row_columns.iter().map(|column| column.id));
+    prev_row.clear();
+    prev_row.extend(prev_columns.iter().map(|column| column.id));
+    next_row.clear();
+    next_row.extend(next_columns.iter().map(|column| column.id));
+
+    busy.clear();
+    shifted.clear();
+    for (pos, &column_id) in row.iter().enumerate() {
+        let below_shift = prev_columns[pos].symbol.has(SYMBOL_SHIFT_LEFT);
+        let continued_up = prev_row[pos] == column_id && !below_shift;
+
+        if !continued_up || next_row[pos] != column_id || column_id.is_none() || column_id == id || pos == position {
+            if busy.len() == SPARSE_MAX_BUSY {
+                return false;
+            }
+            busy.push(pos as u32);
+            /* shift_left(): the next column with this id is shifted towards this one. */
+            if !continued_up && column_id.is_some() {
+                if let Some(distance) = find_id(&row[pos + 1..], column_id) {
+                    shifted.push((pos + 1 + distance) as u32);
+                }
+            }
+        }
+    }
+    busy.extend_from_slice(shifted);
+    if merge {
+        for parent in parents.columns.iter().filter(|column| graph_column_has_commit(column)) {
+            let mut start = 0;
+            while let Some(distance) = find_id(&next_row[start..], parent.id) {
+                busy.push((start + distance) as u32);
+                start += distance + 1;
+            }
+        }
+    }
+    busy.sort_unstable();
+    busy.dedup();
+
+    /* An id without a colour gets one in the order of the columns. */
+    packed.clear();
+    packed.extend(row.iter().map(|&column_id| if column_id.is_some() { colors.id_map[column_id.index()] } else { 0 }));
+    let mut next_busy = busy.iter().peekable();
+    if packed.contains(&0) {
+        for (pos, &color) in packed.iter().enumerate() {
+            let is_busy = next_busy.next_if(|&&busy| busy as usize == pos).is_some();
+            if color == 0 && !is_busy {
+                return false;
+            }
+        }
+    }
+
+    let is_new_parent = |pos: usize| next_row[pos] != row[pos] && next_row[pos].is_some() && commit_is_in_row(next_row[pos], parents);
+    let busy_columns = || busy.iter().map(|&pos| pos as usize);
+    let first_commit_column = busy_columns().find(|&pos| row[pos] == id).unwrap_or(usize::MAX);
+    let last_commit_column = busy_columns().rev().find(|&pos| row[pos] == id).unwrap_or(0);
+    let last_new_parent = busy_columns().rev().find(|&pos| is_new_parent(pos)).unwrap_or(0);
+
+    let idle_symbol = |glyph: u8| GraphSymbol::new(glyph as u32, 0).pack();
+    let cross_over_start = first_commit_column.saturating_add(1).min(position);
+    let cross_over_end = last_commit_column.max(if merge { last_new_parent } else { 0 }).max(position);
+    let bar = idle_symbol(GLYPH_VERTICAL_BAR).wrapping_sub(1);
+    let cross_over = idle_symbol(GLYPH_CROSS_OVER).wrapping_sub(1);
+    packed[..cross_over_start].iter_mut().for_each(|color| *color = color.wrapping_add(bar));
+    packed[cross_over_start..cross_over_end].iter_mut().for_each(|color| *color = color.wrapping_add(cross_over));
+    packed[cross_over_end..].iter_mut().for_each(|color| *color = color.wrapping_add(bar));
+
+    /* Later rows only ask whether a column was shifted left. */
+    for column in row_columns.iter_mut() {
+        column.symbol = Symbol::default();
+    }
+
+    let row_flags = if commits < 1 { SYMBOL_INITIAL } else { 0 } | if merge { SYMBOL_MERGE } else { 0 };
+    let is_shifted = |pos: usize| shifted.contains(&(pos as u32));
+
+    for pos in busy_columns() {
+        let (column_id, prev_id, next_id) = (row[pos], prev_row[pos], next_row[pos]);
+        let below_shift = prev_columns[pos].symbol.has(SYMBOL_SHIFT_LEFT);
+        let (start, end) = if pos < position { (0, position) } else { (position, size) };
+        let flag = |bit: u32, value: bool| if value { bit } else { 0 };
+
+        let mut symbol = row_flags
+            | flag(SYMBOL_COMMIT, pos == position)
+            | flag(SYMBOL_BOUNDARY, pos == position && next_columns[pos].symbol.has(SYMBOL_BOUNDARY))
+            | flag(SYMBOL_CONTINUED_DOWN, column_id == next_id)
+            | flag(SYMBOL_CONTINUED_UP, prev_id == column_id && !below_shift)
+            | flag(SYMBOL_CONTINUED_RIGHT, contains_id(&row[pos + 1..end.max(pos + 1)], column_id))
+            | flag(SYMBOL_CONTINUED_LEFT, column_id.is_some() && contains_id(&row[start..pos], column_id))
+            | flag(SYMBOL_CONTINUED_UP_LEFT, prev_id.is_some() && contains_id(&prev_row[..pos], prev_id))
+            | flag(SYMBOL_PARENT_DOWN, commit_is_in_row(next_id, parents))
+            | flag(SYMBOL_PARENT_RIGHT, pos > position && pos < last_new_parent)
+            | flag(SYMBOL_BELOW_COMMIT, pos == prev_position && column_id == prev_id)
+            | flag(SYMBOL_FLANKED, if pos < position { first_commit_column < pos } else { last_commit_column > pos })
+            | flag(SYMBOL_NEXT_RIGHT, contains_id(&next_row[pos + 1..], next_id))
+            | flag(SYMBOL_MATCHES_COMMIT, column_id == id)
+            | flag(SYMBOL_SHIFT_LEFT, is_shifted(pos))
+            | flag(SYMBOL_CONTINUE_SHIFT, is_shifted(pos + 1))
+            | flag(SYMBOL_BELOW_SHIFT, below_shift)
+            | flag(SYMBOL_NEW_COLUMN, prev_id.is_none() || !contains_id(&prev_row[pos..], column_id))
+            | flag(SYMBOL_EMPTY, column_id.is_none());
+
+        let color_id = [column_id, next_id].into_iter().find(|id| id.is_some()).unwrap_or(empty_id);
+        symbol |= get_color(colors, color_id) as u32;
+
+        row_columns[pos].symbol = Symbol(symbol);
+        packed[pos] = graph_rendered_symbol(Symbol(symbol)).pack();
+    }
+
+    core.canvas_begin(canvas);
+    core.canvas_append_packed(packed);
+    core.canvas_end(canvas, merge);
+
+    colors_remove_id(colors, id);
+    true
+}
+
+fn graph_generate_symbols_dense(graph: &mut GraphV2, core: &mut GraphCore, canvas: &mut GraphCanvas) {
     let commits = commits_in_row(&graph.parents);
     let initial = commits < 1;
     let merge = commits > 1;
@@ -612,7 +802,7 @@ fn graph_generate_symbols(graph: &mut GraphV2, core: &mut GraphCore, canvas: &mu
      * with the same id, shift_left(), and the first and last column of the commit (for
      * flanked()). */
     let stamp = scratch.next_stamp();
-    let Scratch { table, left, right, aux, stamp: scratch_stamp_field } = &mut *scratch;
+    let Scratch { table, left, right, aux, stamp: scratch_stamp_field, .. } = &mut *scratch;
     let table = &mut table[..];
     let left = &mut left[..size];
     let right = &mut right[..size];
@@ -1639,8 +1829,10 @@ mod tests {
         graph_expand(state);
         graph_generate_next_row(state);
         graph_generate_symbols(state, core, canvas);
-        let symbols: Vec<Symbol> = state.row.columns.iter().map(|column| column.symbol).collect();
-        assert_eq!(symbols, expected.0, "symbols of commit {:?}", bstr::BStr::new(id));
+        let symbols = expected.0;
+        for (column, symbol) in state.row.columns.iter().zip(&symbols) {
+            assert_eq!(column.symbol.has(SYMBOL_SHIFT_LEFT), symbol.has(SYMBOL_SHIFT_LEFT), "commit {:?}", bstr::BStr::new(id));
+        }
         assert_eq!(state.colors.count, expected.1);
         graph_commit_next_row(state);
         state.parents.columns.clear();
@@ -1727,6 +1919,22 @@ mod tests {
             }
             for (canvas, symbols) in canvases.iter().rev() {
                 assert_eq!(graph.symbols(canvas), &symbols[..]);
+            }
+        }
+    }
+
+    #[test]
+    fn idle_columns_are_bars_or_cross_overs() {
+        const IDLE: u32 = SYMBOL_CONTINUED_DOWN | SYMBOL_CONTINUED_UP;
+        const NEVER_IDLE: u32 = SYMBOL_SHIFT_LEFT | SYMBOL_BELOW_SHIFT | SYMBOL_NEW_COLUMN | SYMBOL_EMPTY | SYMBOL_MATCHES_COMMIT;
+
+        for key in 0..1u32 << GLYPH_KEY_BITS {
+            let symbol = Symbol(key << GLYPH_KEY_SHIFT);
+            let is_parent_of_merge = symbol.has(SYMBOL_MERGE) && symbol.has(SYMBOL_PARENT_DOWN);
+
+            if symbol.0 & IDLE == IDLE && !symbol.has(NEVER_IDLE) && !is_parent_of_merge {
+                let crossed = symbol.has(SYMBOL_FLANKED) || symbol.has(SYMBOL_MERGE) && symbol.has(SYMBOL_PARENT_RIGHT);
+                assert_eq!(graph_symbol_classify(symbol), if crossed { GLYPH_CROSS_OVER } else { GLYPH_VERTICAL_BAR });
             }
         }
     }

@@ -482,6 +482,12 @@ impl GraphCore {
         self.row.push(symbol.pack());
     }
 
+    /// `canvas_append_symbol()` for symbols that are already packed.
+    #[inline]
+    pub fn canvas_append_packed(&mut self, symbols: &[u8]) {
+        self.row.extend_from_slice(symbols);
+    }
+
     /// Number of symbols of the row being rendered.
     #[inline]
     pub fn canvas_width(&self) -> usize {
