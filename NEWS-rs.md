@@ -16,6 +16,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #353: jumping to a chunk with `@` (the `:/^@@` search) scrolls so that the whole chunk is shown, or puts the chunk header on the first line when the chunk is higher than the view; other searches scroll as before.
 - #1149: with `wrap-lines` and `diff-highlight` both on, diff lines marked up by diff-highlight are wrapped like all other lines (the highlight is carried over to the continuation lines).
 - #1479 (fixes #1283): `tig --follow <file>` no longer fails after the file filter is toggled off with `%`; --follow is left out of the git command while the filter is disabled.
+- #1466: tig exits with "Lost connection to the terminal" instead of spinning at 100% CPU when the terminal has gone away without a SIGHUP reaching tig.
 
 ## 0.1.0
 

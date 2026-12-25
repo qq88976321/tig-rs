@@ -906,6 +906,20 @@ pub fn get_input_char() -> i32 {
     unsafe { libc::fgetc(OPT_TTY.get().file) }
 }
 
+/// C `is_tty_gone()` (PR #1466): check whether the terminal has gone away, e.g. because the
+/// terminal emulator was closed.  A revoked tty rejects terminal ioctls, which makes
+/// `tcgetattr()` a cheap and portable way to detect this state.
+#[cold]
+fn is_tty_gone() -> bool {
+    let mut attr = std::mem::MaybeUninit::<libc::termios>::uninit();
+
+    if unsafe { libc::tcgetattr(OPT_TTY.get().fd, attr.as_mut_ptr()) } == 0 {
+        return false;
+    }
+
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+}
+
 fn update_views() -> bool {
     let mut is_loading = false;
 
@@ -987,6 +1001,13 @@ pub fn get_input(prompt_position: i32, key: &mut Key) -> i32 {
         /* wgetch() with nodelay() enabled returns ERR when
          * there's no input. */
         if key_value == ERR {
+            /* PR #1466: wgetch() also returns ERR without waiting when the tty has been
+             * hung up, which would turn this loop into a busy loop, so exit if no terminal
+             * is left to read from.  (Not checked while polling with a zero delay: views
+             * are loading then and the loop comes back here once they are done.) */
+            if delay != 0 && is_tty_gone() {
+                die!("Lost connection to the terminal");
+            }
         } else if key_value == KEY_RESIZE {
             let (height, width) = getmaxyx(stdscr());
 
