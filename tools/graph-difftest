@@ -1,0 +1,31 @@
+#!/bin/sh
+# Differential test of the graph renderers against the C implementation.
+#   tools/graph-difftest <log-file>...        (files with `git log --pretty=raw --parents` output)
+# Builds tools/tgx.c against the upstream object files (UPSTREAM, default /home/user/upstream/tig,
+# must be built) and compares its output with the Rust driver (examples/tgx.rs) for both
+# graph versions in all four output forms (ascii, utf8, chtype, colour ids + is_merge).
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+up="${UPSTREAM:-/home/user/upstream/tig}"
+tmp="${TMPDIR:-/tmp}/graph-difftest.$$"
+mkdir -p "$tmp"
+trap 'rm -rf "$tmp"' EXIT
+cc -O2 -I"$up" -I"$up/include" -o "$tmp/tgx" "$root/tools/tgx.c" \
+	"$up/src/string.o" "$up/src/util.o" "$up/src/io.o" "$up/src/graph.o" "$up/src/graph-v1.o" "$up/src/graph-v2.o" \
+	"$up/compat/hashtab.o" "$up/compat/utf8proc.o" -lncursesw -ltinfo
+(cd "$root" && cargo build --release --example tgx >/dev/null 2>&1)
+fail=0
+for input in "$@"; do
+	for v in v1 v2; do
+		for mode in ascii utf8 chtype colors; do
+			"$tmp/tgx" "$v" "$mode" < "$input" > "$tmp/c.out" || true
+			"$root/target/release/examples/tgx" "$v" "$mode" < "$input" > "$tmp/rs.out" || true
+			if ! cmp -s "$tmp/c.out" "$tmp/rs.out"; then
+				echo "DIFF $input $v $mode: $(cmp "$tmp/c.out" "$tmp/rs.out" | head -1)"
+				fail=1
+			fi
+		done
+	done
+	echo "done $input"
+done
+exit $fail

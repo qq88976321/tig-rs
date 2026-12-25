@@ -310,12 +310,18 @@ C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep 
   `foreach_symbol(&canvas, &mut |graph, symbol, color_id, first| -> bool)`,
   `symbol_to_ascii/utf8(symbol) -> &[u8]`, `symbol_to_chtype(symbol) -> [chtype; 2]`,
   `graph.done()` (consumes the box). v1 and v2 are interchangeable behind `GraphImpl`.
-* `GraphCanvas { start, size }` (8 bytes, `Copy`, lives in the commit row) is a span in the
-  graph's symbol arena (`GraphCore::canvas_begin` / `canvas_append_symbol` / `canvas_symbols`);
-  no per-commit allocation. `GraphSymbol(u32)`: colour in the low 8 bits, generic flag bits
-  (`commit`, `boundary`, `initial`, `merge`) next, implementation bits from `IMPL_SHIFT` up
-  (constants in `graph_v1.rs`/`graph_v2.rs`). Commit ids are interned to `GraphId(u32)` by
-  `GraphIds` (`core.ids.intern(id)`); compare/hash the integers.
+* `GraphCanvas { start, size }` (8 bytes, `Copy`, lives in the commit row) refers to a row
+  record in the graph's canvas arena (`GraphCore::canvas_begin` / `canvas_append_symbol` /
+  `canvas_end`, read back with `Graph::symbols(&canvas)`); no per-commit allocation. Rows are
+  stored as one byte per symbol, delta-coded against the previous row. `GraphSymbol(u32)`:
+  colour in the low 8 bits, the generic flag bits (`commit`, `boundary`, `initial`, `merge`)
+  next, and from `IMPL_SHIFT` up the *glyph class*: which case of the C
+  `graph_symbol_to_*()` functions the symbol hits (the full C bit field only exists while a
+  row is rendered: `Symbol` in `graph_v1.rs`/`graph_v2.rs`). Commit ids are interned to
+  `GraphId(u32)` by `GraphIds` (`core.ids.intern(id)`); compare/hash the integers.
+* Differential test against the C renderers: `tools/graph-difftest <git log --pretty=raw
+  --parents output>...` (`tools/tgx.c` / `examples/tgx.rs`: both graph versions, ascii, utf8,
+  chtype and colour-id output must be byte-identical).
 * The implementation fns in `graph_vN.rs` take `(&mut GraphVN, &mut GraphCore, ..)`.
 
 ### Options, lines, keys
