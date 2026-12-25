@@ -1,0 +1,47 @@
+#!/bin/sh
+#
+# Test that the options menu understands j, k and q (issue #271).
+
+. libtest.sh
+. libgit.sh
+
+export LINES=4
+
+steps '
+	ojj<Enter>
+	:save-display third-item.screen
+	oq
+	:save-display quit.screen
+	ojjkk<Enter>
+	:save-display first-item.screen
+	okkjA
+	:save-display hotkey.screen
+'
+
+git_clone 'repo-one'
+
+test_tig
+
+assert_equals 'third-item.screen' <<EOF
+2010-04-07 05:37 +0000 MPower    o [master] {origin/master} {origin/HEAD} Commit
+2010-03-29 17:15 +0000 JTBrahe   o Commit 10 D
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
+EOF
+
+assert_equals 'quit.screen' <<EOF
+2010-04-07 05:37 +0000 MPower    o [master] {origin/master} {origin/HEAD} Commit
+2010-03-29 17:15 +0000 JTBrahe   o Commit 10 D
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
+EOF
+
+assert_equals 'first-item.screen' <<EOF
+  1x 2010-04-07 05:37 +0000 MPower    o [master] {origin/master} {origin/HEAD} C
+   x 2010-03-29 17:15 +0000 JTBrahe   o Commit 10 D
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
+EOF
+
+assert_equals 'hotkey.screen' <<EOF
+  1x 2010-04-07 05:37 +0000 power123@example.org        o [master] {origin/maste
+   x 2010-03-29 17:15 +0000 brache@example.dk           o Commit 10 D
+[main] 5cb3412a5e06e506840495b91acc885037a48b72 - commit 1 of 50              4%
+EOF

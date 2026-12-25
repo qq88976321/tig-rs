@@ -21,6 +21,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1378: the `?` (confirm) flag of a user-defined command now also applies to internal commands: `bind generic x ?:toggle date` asks "Run `toggle date`?" first instead of silently ignoring the flag.
 - #1445: new option `show-loading` (bool, default yes = old behaviour); when off, a loading view keeps its previous contents until the first output arrives and its title shows no elapsed-time counter.
 - #1431 (issue #1430): new option `terminal-title` (bool, default no); when on, the terminal window title is set to `tig (<repo>): <view>` with OSC 0 and the previous title is saved/restored with the xterm title stack.
+- #271: the options menu (`o`) also accepts `j`/`k` to move and `q` to leave, next to the arrow keys and Escape; item hotkeys keep precedence.
 
 ## 0.1.0
 

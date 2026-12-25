@@ -348,6 +348,17 @@ pub fn prompt_menu(prompt: &[u8], items: &[MenuItem], selected: &mut i32) -> boo
                     break;
                 }
             }
+
+            /* Issue #271: j/k move and q leaves the menu like in the views, unless the
+             * key is the hotkey of an item. */
+            if status == INPUT_OK && key.modifiers.multibytes && !key.modifiers.control && key.bytes().len() == 1 {
+                match byte0 {
+                    b'k' => *selected = if *selected == 0 { size - 1 } else { *selected - 1 },
+                    b'j' => *selected = (*selected + 1) % size,
+                    b'q' => status = INPUT_CANCEL,
+                    _ => {}
+                }
+            }
         }
     }
     curs_set(0);
