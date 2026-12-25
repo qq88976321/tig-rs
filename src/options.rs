@@ -2451,12 +2451,21 @@ fn parse_git_color_option(value: &[u8]) -> Option<GitColor> {
 }
 
 fn set_git_color_option(name: &[u8], value: &[u8]) {
+    /* Upstream issue #862: the tig colours that `color.branch.local` was mapped to.  The
+     * default `git-colors` maps both `branch.local` and `branch.plain` to `main-ref`, so
+     * whichever git happened to list last won.  `color.branch.plain` is only git's colour
+     * for "other refs": it never overrides what `color.branch.local` has set. */
+    static BRANCH_LOCAL_TARGETS: Global<Vec<BString>> = Global::new(Vec::new());
     let mut color: Option<GitColor> = None;
     let namelen = name.len();
 
     if opt().git_colors.is_null() {
         return;
     }
+
+    let is_branch = namelen == "branch.local".len() && string_enum_compare(name, b"branch.", 7) == 0;
+    let is_branch_local = is_branch && string_enum_compare(name, b"branch.local", namelen) == 0;
+    let is_branch_plain = is_branch && string_enum_compare(name, b"branch.plain", namelen) == 0;
 
     let mut i = 0;
     while i < opt().git_colors.len() {
@@ -2484,6 +2493,13 @@ fn set_git_color_option(name: &[u8], value: &[u8]) {
                 parsed
             }
         };
+
+        if is_branch_plain && BRANCH_LOCAL_TARGETS.get().iter().any(|target| target[..] == alias[sep + 1..]) {
+            continue;
+        }
+        if is_branch_local && !BRANCH_LOCAL_TARGETS.get().iter().any(|target| target[..] == alias[sep + 1..]) {
+            BRANCH_LOCAL_TARGETS.get().push(alias[sep + 1..].to_vec());
+        }
 
         if parse_color_name(&alias[sep + 1..], &mut rule, Some(&mut prefix)) == SUCCESS {
             if let Some(info) = add_line_rule(prefix, rule) {
@@ -2587,4 +2603,32 @@ pub fn load_git_config() -> StatusCode {
     }
 
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::line::get_line_info;
+
+    /// Upstream issue #862: `color.branch.plain` must not override `color.branch.local`,
+    /// whatever the order git lists them in.
+    #[test]
+    fn git_color_branch_local_beats_plain() {
+        *opt().git_colors.vec() = vec![
+            b"branch.local=main-ref".to_vec(),
+            b"branch.plain=main-ref".to_vec(),
+            b"branch.remote=main-remote".to_vec(),
+        ];
+
+        /* plain first: it applies until local is seen. */
+        set_git_color_option(b"branch.plain", b"red");
+        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_RED as i32);
+        set_git_color_option(b"branch.local", b"green");
+        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_GREEN as i32);
+        /* plain after local: ignored for the colours local was mapped to. */
+        set_git_color_option(b"branch.plain", b"blue");
+        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_GREEN as i32);
+        set_git_color_option(b"branch.remote", b"yellow");
+        assert_eq!(get_line_info(None, LineType::MAIN_REMOTE).fg, crate::curses::COLOR_YELLOW as i32);
+    }
 }

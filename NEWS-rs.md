@@ -30,6 +30,7 @@ Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas
 - #1302: SHA-256 repositories (`git init --object-format=sha256`) are supported: the id length follows `extensions.objectformat` (64 hex digits instead of 40) in all views; new `%(repo:object-format)` variable (`sha1` or `sha256`); `id-width` and `core.abbrev` accept up to 64 and are limited to the id length of the repository; `core.abbrev=no` (full ids) and `core.abbrev=auto` are understood.
 - #408: refs view keeps the sort field chosen with `:toggle sort-field` across reloads (it used to fall back to the ref name while keeping the sort order).
 - #984: graph v1 (`commit-title-graph = v1`) no longer draws branch points with the initial-commit symbol; only commits without parents get it, as in graph v2.
+- #862: `color.branch.plain` from the git configuration no longer overrides the colour set by `color.branch.local` (both map to `main-ref` in the default `git-colors`); it still applies when `color.branch.local` is not set.
 
 ## 0.1.0
 
