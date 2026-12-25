@@ -160,11 +160,20 @@ fn refs_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
     let mut title_ref: Option<TextRef> = None;
 
     let rows = view.rows::<Reference>();
+    let id_prefix: Option<[u8; 8]> = id.get(..8).and_then(|prefix| prefix.try_into().ok());
 
     for i in 0..view.lines() {
         let row = view.line[i].data;
 
-        if rows[row].ref_.id.as_bytes() != id {
+        /* Every output line is matched against every reference: reject on the first
+         * eight bytes before comparing the ids in full. */
+        let ref_id = rows[row].ref_.id.as_bytes();
+        if let Some(prefix) = id_prefix {
+            if ref_id.len() < 8 || ref_id[..8] != prefix {
+                continue;
+            }
+        }
+        if ref_id != id {
             continue;
         }
 

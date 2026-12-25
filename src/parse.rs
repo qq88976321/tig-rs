@@ -96,6 +96,25 @@ fn parse_timezone(time: &mut Time, zone: &[u8]) {
     time.sec = time.sec.wrapping_sub(tz as libc::time_t);
 }
 
+/// C `string_trim()` of a string without NULs: no leading blanks, no trailing blanks.
+#[inline]
+fn trim_ident(mut text: &[u8]) -> &[u8] {
+    while let [first, rest @ ..] = text {
+        if !isspace(*first) {
+            break;
+        }
+        text = rest;
+    }
+    /* string_trim_end() never shortens below one byte; the first byte is not a blank. */
+    while let [rest @ .., last] = text {
+        if !isspace(*last) {
+            break;
+        }
+        text = rest;
+    }
+    text
+}
+
 /// Scratch copy of the ident line for [`parse_author_line`] (C edits the line in place).
 static IDENT_BUF: Global<BString> = Global::new(Vec::new());
 
@@ -126,6 +145,48 @@ fn trim_in_place(buf: &mut [u8], mut start: usize) -> usize {
 ///
 /// C modifies `ident` in place; here it is only read.  `author`/`time` `None` are C `NULL`.
 pub fn parse_author_line(ident: &[u8], author: Option<&mut Option<&'static Ident>>, time: Option<&mut Time>) {
+    /* The common, well-formed line (`name <email> time zone`) needs no copy: the two NULs C
+     * writes at `<` and `>` just delimit the name and the email. */
+    let line = cstr(ident);
+    if let Some(nameend) = line.iter().position(|&c| c == b'<' || c == b'>') {
+        if line[nameend] == b'<' {
+            if let Some(emaillen) = line[nameend + 1..].iter().position(|&c| c == b'>') {
+                let emailend = nameend + 1 + emaillen;
+
+                if let Some(author) = author {
+                    let mut name = trim_ident(&line[..nameend]);
+                    let mut email = trim_ident(&line[nameend + 1..emailend]);
+
+                    if name.is_empty() {
+                        name = if !email.is_empty() { email } else { unknown_ident().name };
+                    }
+                    if email.is_empty() {
+                        email = if !name.is_empty() { name } else { unknown_ident().email };
+                    }
+
+                    *author = Some(get_author(name, email));
+                }
+
+                /* Parse epoch and timezone */
+                if let Some(time) = time {
+                    if line.get(emailend + 1) == Some(&b' ') {
+                        let secs = &line[emailend + 2..];
+                        let zone = secs.iter().position(|&c| c == b' ');
+
+                        parse_timesec(time, secs);
+
+                        if let Some(zone) = zone {
+                            if secs.len() - zone == " +0700".len() {
+                                parse_timezone(time, &secs[zone + 1..]);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     /* Work on a NUL-terminated copy so that the C code can be followed literally. */
     let buf = IDENT_BUF.get();
     buf.clear();
@@ -525,9 +586,11 @@ struct AuthorCache {
     cache: Cache<&'static Ident>,
     /// C `char key[SIZEOF_STR + SIZEOF_STR]`.
     key: BString,
+    /// The two most recently returned idents.
+    last: [Option<&'static Ident>; 2],
 }
 
-static AUTHOR_CACHE: Global<AuthorCache> = Global::new(AuthorCache { cache: Cache::new(|ident| ident.key), key: Vec::new() });
+static AUTHOR_CACHE: Global<AuthorCache> = Global::new(AuthorCache { cache: Cache::new(|ident| ident.key), key: Vec::new(), last: [None, None] });
 
 /// C `get_author(name, email)`: the interned ident.
 ///
@@ -536,6 +599,22 @@ pub fn get_author(name: &[u8], email: &[u8]) -> &'static Ident {
     let name = cstr(name);
     let email = cstr(email);
     let state = AUTHOR_CACHE.get();
+
+    /* The idents of a commit and of its neighbours are very often the same: the two
+     * most recent results are checked before the key is built and hashed.  (An ident found
+     * by a lookup is the one its key maps to, and equal parts make an equal key.) */
+    if email.len() + name.len() < SIZEOF_STR + SIZEOF_STR {
+        for (pos, last) in state.last.iter().enumerate() {
+            if let Some(last) = *last {
+                if last.email == email && last.name == name && last.key.len() == email.len() + name.len() {
+                    if pos == 1 {
+                        state.last.swap(0, 1);
+                    }
+                    return last;
+                }
+            }
+        }
+    }
 
     /* string_format(key, "%s%s", email, name) into char[2 * SIZEOF_STR]: the lookup key is
      * the concatenation, truncated to the buffer size. */
@@ -547,6 +626,7 @@ pub fn get_author(name: &[u8], email: &[u8]) -> &'static Ident {
 
     let hash = cache_hash(key);
     if let Some(ident) = state.cache.get(hash, key) {
+        state.last = [Some(ident), state.last[0]];
         return ident;
     }
 
@@ -562,7 +642,91 @@ pub fn get_author(name: &[u8], email: &[u8]) -> &'static Ident {
     };
 
     state.cache.put(hash, ident);
+    state.last = [Some(ident), state.last[0]];
     ident
+}
+
+/// A 4-byte handle of an `Option<&'static Ident>` for compact rows ([`ident_ref`],
+/// [`ident_deref`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct IdentRef(u32);
+
+struct IdentTable {
+    /// Handle - 1 -> ident.
+    idents: Vec<&'static Ident>,
+    /// Open addressing table of handles, keyed by the address of the ident; 0 = free.
+    slots: Vec<u32>,
+    /// The two most recently used handles.
+    last: [(usize, u32); 2],
+}
+
+static IDENT_TABLE: Global<IdentTable> = Global::new(IdentTable { idents: Vec::new(), slots: Vec::new(), last: [(0, 0); 2] });
+
+#[inline]
+fn ident_slot(address: usize, mask: usize) -> usize {
+    (address.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) & mask
+}
+
+/// The handle of `ident` (which may be any ident that lives forever, interned or not).
+pub fn ident_ref(ident: Option<&'static Ident>) -> IdentRef {
+    let Some(ident) = ident else {
+        return IdentRef(0);
+    };
+    let address = ident as *const Ident as usize;
+    let table = IDENT_TABLE.get();
+
+    if table.last[0].0 == address {
+        return IdentRef(table.last[0].1);
+    }
+    if table.last[1].0 == address {
+        table.last.swap(0, 1);
+        return IdentRef(table.last[0].1);
+    }
+
+    if (table.idents.len() + 1) * 2 > table.slots.len() {
+        let size = (table.slots.len() * 2).max(64);
+        let mut slots = vec![0u32; size];
+
+        for (index, ident) in table.idents.iter().enumerate() {
+            let mut slot = ident_slot(*ident as *const Ident as usize, size - 1);
+
+            while slots[slot] != 0 {
+                slot = (slot + 1) & (size - 1);
+            }
+            slots[slot] = index as u32 + 1;
+        }
+        table.slots = slots;
+    }
+
+    let mask = table.slots.len() - 1;
+    let mut slot = ident_slot(address, mask);
+    let handle = loop {
+        let handle = table.slots[slot];
+
+        if handle == 0 {
+            table.idents.push(ident);
+            let handle = table.idents.len() as u32;
+            table.slots[slot] = handle;
+            break handle;
+        }
+        if std::ptr::eq(table.idents[handle as usize - 1], ident) {
+            break handle;
+        }
+        slot = (slot + 1) & mask;
+    };
+
+    table.last = [(address, handle), table.last[0]];
+    IdentRef(handle)
+}
+
+/// The ident of a handle made by [`ident_ref`].
+#[inline]
+pub fn ident_deref(ident: IdentRef) -> Option<&'static Ident> {
+    if ident.0 == 0 {
+        None
+    } else {
+        Some(IDENT_TABLE.get().idents[ident.0 as usize - 1])
+    }
 }
 
 /// Number of leading `@` characters.

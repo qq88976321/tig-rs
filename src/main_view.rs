@@ -12,7 +12,7 @@ use crate::line::{
     LINE_PP_REFLOGMSG, LINE_STAT_STAGED, LINE_STAT_UNSTAGED, LINE_STAT_UNTRACKED,
 };
 use crate::options::{commit_order_arg_with_graph, log_custom_pretty_arg, opt, opt_log_follow, show_notes_arg};
-use crate::parse::parse_author_line;
+use crate::parse::{ident_deref, ident_ref, parse_author_line, IdentRef};
 use crate::refdb::{get_ref_list, is_head_commit, load_refs, ref_update_env, Ref};
 use crate::repo::{index_diff, repo, IndexDiff};
 use crate::request::{
@@ -32,8 +32,8 @@ use crate::watch::{
     WATCH_INDEX_UNSTAGED_YES, WATCH_INDEX_UNTRACKED_NO, WATCH_INDEX_UNTRACKED_YES, WATCH_NONE, WATCH_REFS,
 };
 
-/// `struct commit`: the row type of the main, reflog and stash views
-/// (`view.rows::<Commit>()`, `view.row::<Commit>(line)`).
+/// `struct commit`: a commit of the main, reflog and stash views in its working form.  The
+/// rows of the view hold the compact [`CommitRow`]; [`main_commit`] reads one back.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Commit {
     /// SHA1 ID.
@@ -49,8 +49,149 @@ pub struct Commit {
     /// Ancestry chain graphics.
     pub graph: GraphCanvas,
     /// First line of the commit message (C: `char title[1]` flexible member): text in the
-    /// row store arena, `view.rows::<Commit>().text(commit.title)`.
+    /// row store arena, `view.rows::<CommitRow>().text(commit.title)`.
     pub title: TextRef,
+}
+
+/// A commit id in 21 bytes: the full 40 digit lower case hex id (what git prints) as 20
+/// binary bytes, anything else -- abbreviated or otherwise unusual ids of data that does not
+/// come straight from `git log` -- verbatim, inline up to 20 bytes or in the row text arena.
+/// Every id reads back exactly as it was stored.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct PackedRev {
+    /// `0..=20`: that many verbatim bytes; [`PACKED_REV_HEX`]; [`PACKED_REV_TEXT`].
+    kind: u8,
+    bytes: [u8; 20],
+}
+
+/// 40 lower case hex digits, stored as 20 bytes.
+const PACKED_REV_HEX: u8 = 21;
+/// Verbatim in the text arena: offset (`u32`, native endian) in `bytes[..4]`, length in `bytes[4]`.
+const PACKED_REV_TEXT: u8 = 22;
+
+#[inline]
+fn hex_value(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        _ => 0xff,
+    }
+}
+
+impl PackedRev {
+    fn pack(id: &[u8], store: &mut RowStore<CommitRow>) -> PackedRev {
+        let mut packed = PackedRev { kind: 0, bytes: [0; 20] };
+
+        if id.len() == SIZEOF_REV - 1 {
+            let mut bad = 0u8;
+
+            for (byte, pair) in packed.bytes.iter_mut().zip(id.chunks_exact(2)) {
+                let (high, low) = (hex_value(pair[0]), hex_value(pair[1]));
+
+                bad |= high | low;
+                *byte = (high << 4) | (low & 0xf);
+            }
+            if bad & 0xf0 == 0 {
+                packed.kind = PACKED_REV_HEX;
+                return packed;
+            }
+            packed.bytes = [0; 20];
+        }
+
+        if id.len() <= 20 {
+            packed.kind = id.len() as u8;
+            packed.bytes[..id.len()].copy_from_slice(id);
+        } else {
+            let text = store.add_text(id);
+
+            packed.kind = PACKED_REV_TEXT;
+            packed.bytes[..4].copy_from_slice(&text.offset.to_ne_bytes());
+            packed.bytes[4] = text.len as u8;
+        }
+        packed
+    }
+
+    fn unpack(&self, store: &RowStore<CommitRow>) -> Rev {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+
+        match self.kind {
+            PACKED_REV_HEX => {
+                let mut id = [0u8; SIZEOF_REV - 1];
+
+                for (pair, byte) in id.chunks_exact_mut(2).zip(self.bytes.iter()) {
+                    pair[0] = HEX[(byte >> 4) as usize];
+                    pair[1] = HEX[(byte & 0xf) as usize];
+                }
+                Rev::from_bytes(&id)
+            }
+            PACKED_REV_TEXT => {
+                let offset = u32::from_ne_bytes([self.bytes[0], self.bytes[1], self.bytes[2], self.bytes[3]]);
+
+                Rev::from_bytes(store.text(TextRef { offset, len: self.bytes[4] as u32 }))
+            }
+            len => Rev::from_bytes(&self.bytes[..(len as usize).min(20)]),
+        }
+    }
+}
+
+/// The stored form of a [`Commit`]: the row type of the main, reflog and stash views
+/// (`view.rows::<CommitRow>()`).  68 bytes instead of the 112 of the working form; read a
+/// row back with [`main_commit`].
+#[derive(Clone, Copy)]
+#[repr(C, packed(4))]
+pub struct CommitRow {
+    author_sec: i64,
+    commit_sec: i64,
+    author_tz: i32,
+    commit_tz: i32,
+    author: IdentRef,
+    committer: IdentRef,
+    graph: GraphCanvas,
+    title_offset: u32,
+    title_len: u16,
+    id: PackedRev,
+}
+
+const _: () = assert!(std::mem::size_of::<CommitRow>() == 68);
+
+impl CommitRow {
+    /// `commit.title` must already be in the text arena of `store`.
+    fn pack(commit: &Commit, store: &mut RowStore<CommitRow>) -> CommitRow {
+        debug_assert!(commit.title.len <= u16::MAX as u32);
+        CommitRow {
+            author_sec: commit.author_time.sec as i64,
+            commit_sec: commit.commit_time.sec as i64,
+            author_tz: commit.author_time.tz,
+            commit_tz: commit.commit_time.tz,
+            author: ident_ref(commit.author),
+            committer: ident_ref(commit.committer),
+            graph: commit.graph,
+            title_offset: commit.title.offset,
+            title_len: commit.title.len as u16,
+            id: PackedRev::pack(&commit.id, store),
+        }
+    }
+
+    fn unpack(&self, store: &RowStore<CommitRow>) -> Commit {
+        Commit {
+            id: self.id.unpack(store),
+            author: ident_deref(self.author),
+            author_time: Time { sec: self.author_sec as libc::time_t, tz: self.author_tz },
+            committer: ident_deref(self.committer),
+            commit_time: Time { sec: self.commit_sec as libc::time_t, tz: self.commit_tz },
+            graph: self.graph,
+            title: TextRef { offset: self.title_offset, len: self.title_len as u32 },
+        }
+    }
+}
+
+/// The commit of line `line` of a main, reflog or stash view (C: `line->data`), by value.
+#[inline]
+pub fn main_commit(view: V, line: usize) -> Commit {
+    let store = view.rows::<CommitRow>();
+
+    store.rows[view.line[line].data as usize].unpack(store)
 }
 
 /// `struct main_state`: private state of the main, reflog and stash views.
@@ -150,8 +291,11 @@ fn main_add_commit(view: V, type_: LineType, template: &mut Commit, title: &[u8]
     }
 
     let mut commit = *template;
-    commit.title = view.rows::<Commit>().add_text(title);
-    let line = add_line_alloc(view, commit, type_, custom)?;
+    let rows = view.rows::<CommitRow>();
+    /* A title is shorter than SIZEOF_STR / 2. */
+    commit.title = rows.add_text(&title[..title.len().min(u16::MAX as usize)]);
+    let row = CommitRow::pack(&commit, rows);
+    let line = add_line_alloc(view, row, type_, custom)?;
 
     *template = Commit::default();
     view.private::<MainState>().reflogmsg.clear();
@@ -488,15 +632,23 @@ fn main_get_commit_refs(mut view: V, line: usize, id: &[u8]) -> Option<&'static 
 /// `main_ops.get_column_data`: Extract the column data of a line.
 pub fn main_get_column_data(view: V, line: usize, column_data: &mut ViewColumnData) -> bool {
     let state = view.private::<MainState>();
-    let commit: &'static Commit = view.row::<Commit>(line);
+    /* The id of a row has no storage a slice could point to: it is unpacked into one of
+     * a few slots used in turn, so that the column data of two lines (sorting) can be
+     * alive at the same time. */
+    static ID_SLOTS: Global<([Rev; 4], usize)> = Global::new(([Rev::EMPTY; 4], 0));
+    let commit = main_commit(view, line);
+    let slots = ID_SLOTS.get();
+    slots.1 = (slots.1 + 1) % slots.0.len();
+    slots.0[slots.1] = commit.id;
+    let id: &'static Rev = detach(&slots.0[slots.1]);
     let use_author_date = get_view_column(view, ViewColumnType::DATE).is_some_and(|column| column.opt.date.use_author);
 
     column_data.author = commit.author;
     column_data.committer = commit.committer;
     column_data.date = Some(if use_author_date { commit.author_time } else { commit.commit_time });
-    column_data.id = Some(commit.id.as_bytes());
+    column_data.id = Some(id.as_bytes());
 
-    column_data.commit_title = Some(detach(view.rows::<Commit>().text(commit.title)));
+    column_data.commit_title = Some(detach(view.rows::<CommitRow>().text(commit.title)));
     if state.with_graph {
         column_data.graph = state.graph.as_deref().map(|graph| detach(graph));
         column_data.graph_canvas = Some(commit.graph);
@@ -558,7 +710,7 @@ pub fn main_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool 
             let last = view.lines() - 1;
 
             view.line[last].set_dirty(true);
-            if view.row::<Commit>(last).author.is_none() {
+            if main_commit(view, last).author.is_none() {
                 view.line.pop();
             }
         }
@@ -757,7 +909,7 @@ pub fn main_request(mut view: V, request: Request, line: usize) -> Request {
         }
 
         REQ_VIEW_BLAME => {
-            let id = view.row::<Commit>(line).id;
+            let id = main_commit(view, line).id;
 
             if string_rev_is_null(&id) {
                 view.env().ref_.clear();
@@ -805,11 +957,11 @@ pub fn main_request(mut view: V, request: Request, line: usize) -> Request {
 
 /// `main_ops.select`: Select a line.
 pub fn main_select(mut view: V, line: usize) {
-    let commit = *view.row::<Commit>(line);
+    let commit = main_commit(view, line);
     let line_type = view.line[line].type_;
 
     if line_type == LINE_STAT_STAGED || line_type == LINE_STAT_UNSTAGED || line_type == LINE_STAT_UNTRACKED {
-        let title = detach(view.rows::<Commit>().text(commit.title));
+        let title = detach(view.rows::<CommitRow>().text(commit.title));
 
         string_ncopy(&mut view.ref_, SIZEOF_REF, title);
         status_stage_info(&mut view.env().status, SIZEOF_STR, line_type, None);

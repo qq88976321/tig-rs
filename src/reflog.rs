@@ -3,7 +3,7 @@
 use crate::argv::argv_format;
 use crate::display::view_is_displayed;
 use crate::io::encoding_arg;
-use crate::main_view::{main_request, main_view, open_main_view, Commit, MainState};
+use crate::main_view::{main_commit, main_request, main_view, open_main_view, MainState};
 use crate::options::{commit_order_arg, log_custom_pretty_arg, opt, show_notes_arg};
 use crate::request::{Request, REQ_ENTER, REQ_NONE};
 use crate::types::ViewColumnType;
@@ -62,7 +62,7 @@ fn reflog_open(view: V, flags: OpenFlags) -> StatusCode {
 fn reflog_request(view: V, request: Request, line: usize) -> Request {
     match request {
         REQ_ENTER => {
-            let commit_id = view.row::<Commit>(line).id;
+            let commit_id = main_commit(view, line).id;
             let main_argv = GIT_MAIN_LOG!(
                 encoding_arg(),
                 commit_order_arg(),
