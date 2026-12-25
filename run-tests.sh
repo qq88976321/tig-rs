@@ -5,7 +5,7 @@
 #   ./run-tests.sh test/main/default-test ...
 #   TIG_BIN_DIR=/path/to/dir ./run-tests.sh   # test another build (e.g. upstream C tig's src/)
 # Needs a controlling tty; when none is available it re-executes itself under script(1).
-# Each run uses its own test/tmp tree when TEST_TMP_TAG is set (lets several runs go in parallel).
+# Each test has its own directory below test/tmp; a run without arguments clears all of them first.
 set -u
 root="$(cd "$(dirname "$0")" && pwd -P)"
 if ! (: </dev/tty) 2>/dev/null; then

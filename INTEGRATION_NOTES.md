@@ -1,13 +1,15 @@
 # Integration notes
 
-Running log of the integration/debugging pass (first end-to-end runs of the merged port).
-Newest findings at the bottom. See PORTING.md for the design rules.
+Log of the integration, debugging and optimisation passes, newest findings at the bottom.
+**This is a historical record:** numbers and "this branch" describe the tree at the time of
+each entry, before the behaviour changes listed in NEWS-rs.md. PORTING.md describes the current
+code.
 
 ## How things are tested
 
 * Upstream suite: `./run-tests.sh test/<dir>` (needs `cargo build --release`).
-  `test/tigrc/tigrc-manpage-examples-test` reads `doc/tigrc.5.adoc`, so that one file is
-  vendored from upstream (`doc/`); without it the test produces no result for *any* binary.
+  `test/tigrc/tigrc-manpage-examples-test` reads `doc/tigrc.5.adoc`, which is vendored from
+  upstream like the manual next to it; without it the test produces no result for *any* binary.
 * Differential testing against the C binary (not part of the repo, easy to recreate):
   1. *script mode*: an upstream-style `x-test` script run twice (PATH pointing at the Rust
      or the C binary) and `diff -r` of every `:save-display` screen, stderr and `TIG_TRACE`.
@@ -30,7 +32,7 @@ Verified combinations (suite = all 18 upstream test dirs, 602 assertions with th
 | tree | result |
 |------|--------|
 | this branch alone (main view, graph-v1, blame, tree, grep, test-graph still stubs) | every assertion that does not reach a `todo!()` passes; the failures are exactly the tests that open one of the stubbed views |
-| this branch + `port/maingraph` (d1f1802; also 01c0a93) + `port/misc` (8e3d598; also 3eef260), their files copied over a scratch copy; a trial octopus merge of the three branches is conflict-free | **602/602 assertions pass, 0 failures** (3 tests skip themselves, as with C) |
+| this branch + `port/maingraph` + `port/misc`, their files copied over a scratch copy; a trial octopus merge of the three branches is conflict-free | **602/602 assertions pass, 0 failures** (3 tests skip themselves, as with C) |
 
 What the differential runs covered without finding a difference (C vs Rust, byte-identical
 screens incl. colour attributes unless noted): status/stage (update, revert, split chunk,
@@ -185,6 +187,8 @@ PORTING.md, "Fixed footprint":
   C.  The timerfd is now only used while data flows, and a loop that only waits sleeps up
   to 10 ms at a time on all its descriptors: tree 19 ms -> 5 ms CPU (C 17 ms), blame
   43 -> 15 ms (C 70 ms), log 86 -> 57 ms (C 140 ms).
+  *Later removed:* the 10 ms sleep was reverted to keep C's wake-up cadence, so these CPU
+  times no longer apply; see `bench/results/comparison-rerun-git-bound.txt`.
 * **RSS of the executable depends on the layout at the granularity of 64 kB windows**, and
   on the page cache state of the binary (see PORTING.md).  The previous order file (hot
   code at the end, most widely used last) left several clusters per scenario; the

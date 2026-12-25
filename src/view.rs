@@ -13,7 +13,7 @@
 
 //! view.c / view.h — the generic view: lines, columns, navigation, loading.
 //!
-//! See `PORTING.md` ("Skeleton API notes") for the conventions.  Summary:
+//! See `PORTING.md` ("API notes") for the conventions.  Summary:
 //!
 //! * `struct view *` is [`V`] (Copy handle), `struct line *` is a line index (`usize`).
 //! * `view->lines` is [`View::lines()`] (`view.line.len()`).

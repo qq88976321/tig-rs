@@ -93,7 +93,7 @@ def main():
     print("//! with upstream tig (`compat/utf8proc.c`, `compat/utf8proc_data.c`); do not edit.  The")
     print("//! values equal `utf8proc_charwidth(c)` and `utf8proc_get_property(c)->category ==")
     print("//! UTF8PROC_CATEGORY_LU` for all of U+0000..U+10FFFF (verified exhaustively against the C")
-    print("//! library, see `tests/utf8data.rs`).  These are the only utf8proc properties tig uses;")
+    print("//! library, see `tests/base_c_diff.rs`).  These are the only utf8proc properties tig uses;")
     print("//! `string.c` never calls the grapheme break or normalisation code.")
     print("//!")
     print("//! Layout: two-stage tables, %d code points per block.  Stage 1 maps `c >> %d` to a" % (BLOCK, SHIFT))

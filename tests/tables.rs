@@ -1,4 +1,4 @@
-//! Compares the generated/hand-written data tables of the skeleton with a dump of the same
+//! Compares the generated/hand-written data tables with a dump of the same
 //! tables produced by a C program compiled against the upstream headers and objects
 //! (`tests/c_tables.txt`, `tests/c_builtin_config.txt`).
 

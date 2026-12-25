@@ -14,7 +14,7 @@
 //! tig — text-mode interface for git, Rust port.
 //!
 //! Function-by-function port of upstream tig (C); see `PORTING.md` for the conventions and
-//! its "Skeleton API notes" section for the cross-module API cheat sheet.  One module per C
+//! its "API notes" section for the cross-module API cheat sheet.  One module per C
 //! source file.
 
 #![allow(

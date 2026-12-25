@@ -1,15 +1,16 @@
 # tig-rs porting guide
 
 Rust rewrite of [tig](https://github.com/jonas/tig) (upstream commit `fb7835f`, 2.6.1-27).
-Upstream C sources live (read-only, for reference) in `/home/user/upstream/tig`.
+The rules the port follows, and an overview of its internal API.
 
 ## Goals (in priority order)
 
-1. **Externally identical behaviour.** Same command line, same tigrc language, same key
-   bindings, same git command lines (they show up in `TIG_TRACE`), same screen contents byte
-   for byte, same messages, same exit codes, same environment variables and files. The
-   upstream test suite (`test/`, 602 assertions, all passing with the C binary) is the
-   acceptance test: `./run-tests.sh [test/dir | test/dir/x-test ...]`.
+1. **Behaviour identical to upstream, except where [NEWS-rs.md](NEWS-rs.md) says otherwise.**
+   Same command line, same tigrc language, same key bindings, same git command lines (they show
+   up in `TIG_TRACE`), same screen contents byte for byte, same messages, same exit codes, same
+   environment variables and files. The deliberate differences are bug fixes and ported pull
+   requests. The acceptance test is the upstream test suite extended with tests for those
+   changes (`test/`): `./run-tests.sh [test/dir | test/dir/x-test ...]`.
 2. **Less CPU, less memory, faster wall-clock** than the C binary on the same workload.
 3. Reasonably clean Rust. Fidelity beats elegance: this is a function-by-function port.
 
@@ -17,8 +18,8 @@ Upstream C sources live (read-only, for reference) in `/home/user/upstream/tig`.
 
 * One C file -> one Rust module of the same name (`src/view.c` -> `src/view.rs`).
   Keep the C function names (they are already snake_case) and the C control flow so the two
-  can be read side by side. Port **every** function, including static ones; do not leave
-  `todo!()`/`unimplemented!()` behind. Do not "improve" behaviour, messages or edge cases.
+  can be read side by side. Do not "improve" behaviour, messages or edge cases in passing: a
+  deliberate change gets a test and an entry in NEWS-rs.md.
 * Read the C first. When C behaviour depends on a subtle thing (truncation to a buffer size,
   `atoi` semantics, `strncmp` prefix matching, signedness, integer overflow, evaluation order,
   uninitialised-but-zero statics) reproduce the observable result.
@@ -28,7 +29,7 @@ Upstream C sources live (read-only, for reference) in `/home/user/upstream/tig`.
   constants are in `src/tig.rs`.
 * Default build configuration only: ncursesw, POSIX `regex.h` from libc, no readline, no PCRE,
   mouse support on (`NCURSES_MOUSE_VERSION`), `NDEBUG`. Code under `#ifdef HAVE_READLINE` /
-  `HAVE_PCRE*` / `DEBUG` / `HAVE_EXECINFO_H` is **not** ported in this pass.
+  `HAVE_PCRE*` / `DEBUG` / `HAVE_EXECINFO_H` is **not** ported.
 
 ## Conventions
 
@@ -39,9 +40,8 @@ Everything read from git, files, the terminal or the user is `&[u8]` / `Vec<u8>`
 be lossily converted. `&str` is fine for compile-time constants (names, messages, formats).
 Use the `bstr` crate (`ByteSlice`) for searching/trimming. NUL-terminated C strings exist
 only at FFI boundaries. `printf`-style formatting: `bformat!(...)`/`bwrite!(buf, ...)` in
-`src/string.rs` (byte-exact, arguments may be `&[u8]`, `&str`, integers, `char`).
-*(Corrected by the skeleton: the macros take the **C format string verbatim**, including
-`%-*s`/`%*d`/`%.3s`/`%06o`, so no separate helpers exist — see "Skeleton API notes".)*
+`src/string.rs` (byte-exact, arguments may be `&[u8]`, `&str`, integers, `char`). The macros
+take the **C format string verbatim**, including `%-*s`/`%*d`/`%.3s`/`%06o`; see "API notes".
 
 ### Global state
 
@@ -70,12 +70,11 @@ tig is single-threaded and built on global state; the port keeps that.
     `append_line_format`, i.e. pager/diff/stage/log/blob/help-ish views — live in the view's
     built-in `BoxStore` (`view.boxes`): one contiguous text buffer plus compact cell records.
   * views with their own row type (main `Commit`, blame, tree, refs, status, grep, ...)
-    keep a typed `Vec<Row>` (+ a byte arena for variable-length text) and store the row
-    index in `Line.data`. *(Corrected by the skeleton: the rows live in the view's
-    `RowStore<Row>` — `view.rows::<Row>()` — next to, not inside, the private state.)*
+    keep typed rows (+ a byte arena for variable-length text) in the view's `RowStore<Row>`
+    (`view.rows::<Row>()`), next to, not inside, the private state, and store the row index
+    in `Line.data`.
   * `reset_view()` must drop all line data: it calls `View::reset_line_data()`, which clears
-    `view.line`, `view.boxes` and the row store. *(Corrected by the skeleton: there is no
-    per-view reset hook.)*
+    `view.line`, `view.boxes` and the row store. There is no per-view reset hook.
 * `view->private` -> typed private state owned by the view, accessed with
   `view.private::<T>()`.
 * `struct view_ops` -> `ViewOps`, a `static` struct of `fn` pointers, same members as C.
@@ -89,14 +88,15 @@ tig is single-threaded and built on global state; the port keeps that.
 
 ### System interfaces (FFI)
 
-* `libc` crate for POSIX: `fork`/`execvp`/`waitpid`/pipes/`select`/signals (io.rs keeps the C
-  process model), `regcomp`/`regexec` (search and line rules must behave exactly like libc
+* `libc` crate for POSIX: `clone`/`execvpe`/`waitpid`/pipes/`ppoll`/`select`/signals (for how
+  io.rs starts children and waits see "Fixed footprint"), `regcomp`/`regexec` (search and line rules must behave exactly like libc
   regex), `iconv`, `strftime`/`localtime_r`/`mktime`, `wordexp`, `setlocale`, `nl_langinfo`.
 * ncursesw: hand-written bindings in `src/curses.rs` (only what tig uses; C macros such as
   `getmaxyx`, `COLOR_PAIR`, `ACS_*` are small Rust fns). All drawing goes through ncurses so
   terminal behaviour and `:save-display` (`mvwinnstr`) stay identical.
-* Unicode width/category/grapheme data must match the bundled utf8proc 2.12 exactly: tables
-  are generated from `compat/utf8proc*.c` into `src/utf8data.rs`.
+* Unicode width and uppercase data must match the bundled utf8proc 2.12 exactly: tables
+  are generated from upstream's `compat/utf8proc*.c` into `src/utf8data.rs` by
+  `tools/gen-utf8data/gen.py`.
 
 ### Performance rules
 
@@ -114,15 +114,11 @@ without changing output:
 
 Benchmarks: `bench/` (`bench/measure` reports wall/CPU/peak-RSS of the tig process alone).
 
-## Module ownership (parallel work)
-
-Each module group has one owner at a time. Edit only files you own. If you need a change in
-someone else's module (wrong/missing signature), make the smallest possible change, and list
-it in your final report under "cross-module changes".
+## Module overview
 
 | group | Rust modules (C sources) |
 |-------|--------------------------|
-| base | string (string.c + utf8 tables), util, types, map (if still needed), parse, request |
+| base | string (string.c + utf8 tables), util, types, map, parse, request |
 | io | io, argv, repo, watch, apps |
 | config | options (+ builtin_config from tigrc), line, keys |
 | ui | curses, display, prompt, ui, search |
@@ -132,13 +128,13 @@ it in your final report under "cross-module changes".
 | difflike | diff, stage, status |
 | misc | blame, tree, grep |
 
-## Skeleton API notes
+## API notes
 
-Cheat sheet for the crate skeleton. Every signature in `src/` is final unless your port
-proves it wrong (then: smallest change + "cross-module changes" in your report). Bodies are
-`todo!("c_function_name")` except the foundation listed at the end. `cargo test` runs the unit
-tests plus `tests/tables.rs`, which compares the generated tables with a dump made from the
-C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep it green.
+`cargo test` runs the unit tests plus `tests/tables.rs`, which compares the generated tables
+with a dump made from the C headers/objects (`tests/c_tables.txt`,
+`tests/c_builtin_config.txt`), and `tests/base_c_diff.rs`, which compares the base modules with
+the output of the C implementation (`tests/c_base_diff.txt`). Where tig-rs differs from upstream
+on purpose, these references contain the tig-rs values.
 
 ### Deviations from the sections above (and why)
 
@@ -194,11 +190,10 @@ C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep 
   `isspace`/`isdigit`/... (C locale, on `u8`), `ascii_toupper/tolower`, `string_trim*` (NB
   `string_trim_end` never shortens below one byte, like C), `string_expand`, `strcmp_numeric`,
   `iscommit`, `string_isnumber`, `getenv(name) -> Option<&'static [u8]>`, `to_cstring()` for FFI.
-* Still `todo!()` in string.rs (base owner; need the utf8proc tables in `utf8data.rs`):
-  `unicode_width`, `utf8_char_length`, `utf8_to_unicode`, `utf8_length`, `utf8_width_of`,
-  `utf8_string_contains_uppercase`. `utf8_length(string, &mut start, skip, &mut width,
-  max_width, &mut trimmed, reserve, tab_size)` takes the text slice (slice it for C's
-  `max_chars`) and keeps C's `*start` as a byte offset into it.
+* UTF-8 and width helpers: `unicode_width`, `utf8_char_length`, `utf8_to_unicode`, `utf8_length`,
+  `utf8_width_of`, `utf8_string_contains_uppercase`. `utf8_length(string, &mut start, skip,
+  &mut width, max_width, &mut trimmed, reserve, tab_size)` takes the text slice (slice it for
+  C's `max_chars`) and keeps C's `*start` as a byte offset into it.
 
 ### Globals, errors (`util.rs`)
 
@@ -230,7 +225,7 @@ C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep 
   `selected`, `cleareol`, `wrapped`, `commit_title`, `no_commit_refs`, `graph_indent`,
   `search_result`). A C `struct line *` is a `usize` index everywhere (`ViewOps` fns included).
 * **Private state**: declare `#[derive(Default)] struct FooState {..}`, put
-  `private_new: Some(new_private::<FooState>)` in the `ViewOps` (already wired), access with
+  `private_new: Some(new_private::<FooState>)` in the `ViewOps`, access with
   `view.private::<FooState>()` (panics on a type mismatch; `try_private` for views that may be
   of another kind). `load_view` must do what C does: call `ops.done`, then
   `view.reset_private()` (fresh `Default` state = C's `memset(0)`). Shared states are embedded
@@ -266,14 +261,14 @@ C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep 
   Option<&Graph>` + `graph_canvas: Option<GraphCanvas>`, `box_: Option<BoxRef>`, `section:
   *mut ViewColumn`. `None` = C `NULL`. Filling it must not allocate.
 * History: `ViewHistory<T>` (`T` = C `state_size` payload) with `push_view_history_state`,
-  `pop_view_history_state`, `reset_view_history` (real).
+  `pop_view_history_state`, `reset_view_history`.
 * `open_view(prev: Option<V>, view, flags)`, `open_argv(prev, view, &argv, dir, flags)`,
   `load_view(view, prev, flags)`, every `open_*_view(prev: Option<V>, ...)`: `prev` is `None`
   at start-up. `begin_update(view, dir, Option<&argv>, flags)`.
 * C facts that are easy to miss: `update_view` calls `ops.read` even when the encoding
   conversion failed; `end_update` calls `ops.read(view, None, force)`; `find_line_by_type`
   uses wrapping index arithmetic; `foreach_ref` order is the libiberty hashtab iteration order
-  and is visible in the refs view (`map.rs` must reproduce it).
+  and is visible in the refs view (`map.rs` reproduces it).
 
 ### Arguments (`argv.rs`, `git.rs`)
 
@@ -334,8 +329,8 @@ C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep 
   `column_option_info(type, &mut ViewColumnOptions)` gives the per-column tables.
   `BUILTIN_CONFIG` is generated by `build.rs` from `tigrc` (byte-identical to C, tested).
   `TIG_VERSION` and `SYSCONFDIR` come from `build.rs`, overridable by build-time env vars of
-  the same name; defaults: `2.6.1-27-gfb7835f`, and `$HOME/etc` (what an unconfigured upstream
-  `make` yields — the reference C binary here has `/root/etc/tigrc`), `/etc` without `HOME`.
+  the same name; defaults: the package version, and `$HOME/etc` (what an unconfigured upstream
+  `make` yields), `/etc` without `HOME`. Release builds set `SYSCONFDIR=/etc`.
 * `line.rs`: `LineType` consts under both spellings, `LINE_INFO` (name, default prefix) table,
   `get_line_type(line)`, `get_line_attr(prefix, type) -> attr_t`, `add_line_rule`,
   `get_view_attr(view, type)`/`get_view_color` in view.rs.
@@ -367,15 +362,6 @@ C headers/objects (`tests/c_tables.txt`, `tests/c_builtin_config.txt`) — keep 
   global intrusive list exactly like C, and views are statics so it is stable).
 * `Ref` is handed out as `&'static Ref` (`ref_.next()`, `foreach_ref_list(id)`,
   `foreach_ref(&mut |ref_| -> bool)`), ids are `Rev`.
-
-### Implemented for real in the skeleton
-
-`util.rs` (except the `mk*`/time/ident formatters), `string.rs` (except the utf8/width
-functions above), `macros.rs`, `tig.rs` constants, `curses.rs`, `types.rs`, `request.rs`,
-`line.rs` tables and types, `options.rs` tables/struct/defaults data, `keys.rs` types,
-`argv.rs` container + append/copy/contains, `io.rs` types + trivial accessors, `view.rs` types
-+ `BoxStore`/`RowStore`/history/small helpers, `graph.rs` (dispatch, arena, id interner),
-`display.rs` globals. Everything else is a `todo!()` for its owner.
 
 ## Fixed footprint
 
@@ -426,21 +412,15 @@ What a run costs before it has loaded anything (peak RSS and start-up instructio
   - A bounded wait (`io_can_read(io, false)`) is a `ppoll()` with the 500 us timeout of C
     as long as the pipe is silent; the shared timerfd and the coalescing of
     INTEGRATION_NOTES.md only start after 8 consecutive waits that found data.
-  - While `get_input()` has nothing to do but wait for loading views
-    (`io_idle_begin()`/`io_idle_end()` around `update_views()`), a wait that found nothing
-    in its 500 us continues for up to 10 ms on *all* the descriptors the loop serves (every
-    loading view's pipe and, unless a script supplies the keys, the terminal).  Output, the
-    end of a command or a key end the wait at once; only the clock-driven updates (seconds
-    in the title of a loading view, periodic refresh) and a resize that arrives between the
-    key check and the wait can be up to 10 ms late.  C wakes up 2000 times a second while
-    `git blame` or `git log --topo-order` compute.
+    Like C, tig therefore wakes up 2000 times a second while `git blame` or
+    `git log --topo-order` compute without printing.
 - **Refs** (`src/refdb.rs`): `Ref` is 64 bytes (name as pointer + length into the name
   arena), `refs_by_name` is the C hash table with the key read through the ref (8 byte
   slots, same layout and iteration order as `map.rs`, tested against it), `refs_by_id`
   keeps 16 hash bits in the unused top of its 8 byte slot.  A repository with 1000 tags
   costs ~60 kB less than with the general string map.
 
-Measure with `bench/run-bench.sh` (at least 7 runs: RSS varies by ±60 kB with the ASLR
+Measure with `bench/run-bench.sh` (needs `BENCH_REPO`, a large git checkout; at least 7 runs: RSS varies by ±60 kB with the ASLR
 alignment of the fault-around windows) and `valgrind --tool=callgrind` for instructions.
 RSS of file-backed pages also depends on the page cache: a binary that was just written
 (linked, copied) is completely cached and every fault maps a full window; after
@@ -449,3 +429,8 @@ up to 100 kB less, and where the cache holds large folios (`cp` creates 64 kB on
 link or readahead others; visible in `/proc/kpageflags`) whole folios are mapped.  Compare
 binaries in the same state.  `/proc/<pid>/smaps` (per mapping)
 and `/proc/<pid>/pagemap` (per page) at exit show where the pages are.
+
+The results in `bench/results/comparison.txt` were measured while a loop that only waits still
+slept up to 10 ms at a time, which has since been removed. For the scenarios that mostly wait
+for git (log, blame, tree, refs) `bench/results/comparison-rerun-git-bound.txt`, measured
+without that wait, is closer to the current code.
