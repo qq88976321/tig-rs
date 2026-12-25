@@ -665,8 +665,18 @@ fn diff_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
 
         if !state.adding_describe_ref && !ref_list_contains_tag(&view.vid) {
             let vid = view.vid.clone();
-            let describe_argv = argv!["git", "describe", "--tags", &vid];
-            let code = begin_update(view, None, Some(&describe_argv[..]), OPEN_EXTRA);
+            let describe = &view.env().describe;
+            let code = if describe.is_empty() {
+                let describe_argv = argv!["git", "describe", "--tags", &vid];
+
+                begin_update(view, None, Some(&describe_argv[..]), OPEN_EXTRA)
+            } else {
+                let mut describe_argv: Vec<&[u8]> = vec![b"git", b"describe", b"--tags"];
+
+                describe_argv.extend(describe.iter().map(|arg| &arg[..]));
+                describe_argv.push(&vid);
+                begin_update(view, None, Some(&describe_argv[..]), OPEN_EXTRA)
+            };
 
             if code != SUCCESS {
                 report!("Failed to load describe data: %s", get_status_message(code));

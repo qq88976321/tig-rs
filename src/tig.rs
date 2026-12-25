@@ -394,10 +394,30 @@ const USAGE_STRING: &str = concat!(
     "\n",
     "Options:\n",
     "  +<number>       Select line <number> in the first view\n",
+    "  --describe      git-describe arguments e.g: --describe=\"--exclude 'next-*' --contains\"\n",
     "  -v, --version   Show version and exit\n",
     "  -h, --help      Show help message and exit\n",
     "  -C <path>       Start in <path>"
 );
+
+/// The words of a `--describe=<args>` value: split at spaces, one pair of matching quotes
+/// around a word is dropped (so a quoted word cannot contain a space) and empty words are
+/// skipped.  (C splits `argv_env.describe` in place each time the diff view loads, which
+/// leaves only the first word for every load after the first; splitting once here fixes
+/// that.)
+#[cold]
+#[inline(never)]
+fn parse_describe_args(args: &[u8]) -> Vec<BString> {
+    args.split(|&c| c == b' ')
+        .map(|word| match word {
+            [b'\'', inner @ .., b'\''] | [b'"', inner @ .., b'"'] => inner,
+            [b'\''] | [b'"'] => &word[1..],
+            _ => word,
+        })
+        .filter(|word| !word.is_empty())
+        .map(|word| word.to_vec())
+        .collect()
+}
 
 /// C `usage(message)`: die with the message followed by the usage text.
 pub fn usage(message: &[u8]) -> ! {
@@ -571,6 +591,9 @@ fn parse_options(argv: &[Vec<u8>], pager_mode: bool) -> Request {
         if !seen_dashdash {
             if strcmp(opt, b"--") == 0 {
                 seen_dashdash = true;
+            } else if let Some(args) = opt.strip_prefix(b"--describe=") {
+                argv_env().describe = parse_describe_args(crate::string::cstr(args));
+                continue;
             } else if strcmp(opt, b"-v") == 0 || strcmp(opt, b"--version") == 0 {
                 oputs(&bformat!("tig-rs version %s\n", TIG_VERSION));
                 oputs(&bformat!("%s version %s\n", "ncursesw", ncurses_version()));

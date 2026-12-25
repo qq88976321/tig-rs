@@ -487,6 +487,9 @@ pub struct ArgvEnv {
     pub search: BString,
     /// `char none[1]`: always empty.
     pub none: BString,
+    /// `--describe=<args>`: extra `git describe` arguments for the diff view's `Refs:`
+    /// line, already split into words (empty: none given).
+    pub describe: Vec<BString>,
 }
 
 /// `ARGV_ENV_INFO`: `(name, value if empty, initial value)` of the string/number variables,
