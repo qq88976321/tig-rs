@@ -446,12 +446,34 @@ pub struct Io {
     /// Not in C: number of bytes read so far (decides when the read buffer gets its full
     /// size, see [`IO_BUFSIZE`]).
     nread: usize,
+    /// Not in C: how [`io_can_read`] waits for this reader (see [`io_wait_readable`]).
+    wait: IoWait,
+}
+
+/// Wait strategy state of one [`Io`] (see [`io_wait_readable`]).
+#[derive(Clone, Copy, Debug)]
+struct IoWait {
+    /// Capacity of the pipe: 0 not asked yet, -1 not a pipe.
+    pipe_cap: i32,
+    /// Consecutive reads that found only a little data, i.e. tig is keeping up with a
+    /// writer that trickles its output.
+    small_reads: u32,
+    /// Coalescing: sleep to the end of the 500 us period instead of to the next write.
+    coalesce: bool,
+    /// `CLOCK_MONOTONIC` ns before which coalescing must not be (re)entered.
+    hold_until: i64,
+}
+
+impl IoWait {
+    const fn new() -> IoWait {
+        IoWait { pipe_cap: 0, small_reads: 0, coalesce: false, hold_until: 0 }
+    }
 }
 
 impl Io {
     /// The state after C `io_init()`: everything zero, `pipe == -1`.
     pub const fn new() -> Io {
-        Io { pipe: -1, pid: 0, error: 0, buf: Vec::new(), bufsize: 0, bufpos: 0, eof: false, status: 0, scan_sep: 0, scanned: 0, nread: 0 }
+        Io { pipe: -1, pid: 0, error: 0, buf: Vec::new(), bufsize: 0, bufpos: 0, eof: false, status: 0, scan_sep: 0, scanned: 0, nread: 0, wait: IoWait::new() }
     }
 }
 
@@ -818,7 +840,184 @@ pub fn io_strerror(io: &Io) -> BString {
     unsafe { crate::string::from_cstr(libc::strerror(io.error)).unwrap_or(b"").to_vec() }
 }
 
-pub fn io_can_read(io: &Io, can_block: bool) -> bool {
+/// Timer shared by all bounded waits of [`io_can_read`] (see there).
+struct WaitTimer {
+    /// 0: not created yet, -1: unavailable (plain timeouts are used), else the timerfd.
+    fd: i32,
+    /// `CLOCK_MONOTONIC` time in ns at which the timer fires; 0 when it is not armed.
+    deadline: i64,
+}
+
+static WAIT_TIMER: Global<WaitTimer> = Global::new(WaitTimer { fd: 0, deadline: 0 });
+
+/// The bounded wait of `io_can_read()` (C: `select()` with a 500 us timeout).
+const IO_WAIT_NSEC: i64 = 500 * 1000;
+
+fn wait_timer_fd(timer: &mut WaitTimer) -> i32 {
+    if timer.fd == 0 {
+        timer.fd = -1;
+        unsafe {
+            let fd = libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK);
+
+            if fd >= 0 {
+                /* Keep the low descriptor numbers exactly as they are without the timer. */
+                let high = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 1000);
+
+                if high >= 0 {
+                    libc::close(fd);
+                    timer.fd = high;
+                } else {
+                    libc::close(fd);
+                }
+            }
+        }
+    }
+    timer.fd
+}
+
+/// Reads below `capacity / IO_SMALL_READ_DIV` count as "the writer trickles".
+const IO_SMALL_READ_DIV: i32 = 16;
+/// Number of consecutive small reads after which the waits are coalesced.
+const IO_COALESCE_AFTER: u32 = 32;
+/// After the writer nearly filled the pipe during a coalesced wait: no coalescing for 100 ms.
+const IO_COALESCE_HOLD_NSEC: i64 = 100 * 1000 * 1000;
+
+#[inline]
+fn pollin_ready(revents: libc::c_short) -> bool {
+    /* What select() reports in the read set: data, end of file or an error. */
+    revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+}
+
+/// Wait for the pipe of `io` to become readable, at most until the shared timer fires
+/// (C: `select()` on the pipe with a 500 us timeout).  `None`: no timerfd.
+///
+/// A loading view asks "is there data within 500 us?" once per chunk of git output.  `git
+/// log` flushes after every commit, so that is tens of thousands of times per second, and
+/// nearly every time the reader has to sleep for a few microseconds.  Two things make these
+/// sleeps expensive:
+///
+/// * a timeout passed to `select()`/`poll()` arms and cancels a high-resolution kernel
+///   timer on every sleep.  Instead one timerfd is armed for the 500 us and polled together
+///   with the pipe (without a timeout) until it has fired: the wait has the same bound, but
+///   the timer is programmed once per 500 us instead of once per sleep;
+/// * every write of the child has to wake the sleeping reader, which costs the *child* more
+///   than producing the output (git needs ~1.7x as long with a reader that sleeps between
+///   its writes).  Once the output has turned out to be a trickle (many consecutive small
+///   reads), the wait is *coalesced*: it sleeps until the 500 us period is over -- or the
+///   writer closes the pipe -- and then takes whatever has accumulated.  The first data of a
+///   load, a writer that pauses and the end of the output are handled without that delay,
+///   and a writer fast enough to fill the pipe within the period switches coalescing off.
+fn io_wait_readable(io: &mut Io) -> Option<bool> {
+    let timer = WAIT_TIMER.get();
+    let tfd = wait_timer_fd(timer);
+
+    if tfd < 0 {
+        return None;
+    }
+    let pipe = io.pipe;
+    let wait = &mut io.wait;
+
+    unsafe {
+        let mut now: libc::timespec = std::mem::zeroed();
+
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
+        let now = now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64;
+
+        if wait.pipe_cap == 0 {
+            let cap = libc::fcntl(pipe, libc::F_GETPIPE_SZ);
+
+            wait.pipe_cap = if cap > 0 { cap } else { -1 };
+        }
+        if !wait.coalesce && wait.small_reads >= IO_COALESCE_AFTER && wait.pipe_cap >= 16 * 4096 && now >= wait.hold_until {
+            wait.coalesce = true;
+        }
+
+        let mut fds = [libc::pollfd { fd: pipe, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: tfd, events: libc::POLLIN, revents: 0 }];
+
+        if wait.coalesce {
+            /* Anything there already?  Then there is nothing to wait for. */
+            if libc::poll(fds.as_mut_ptr(), 1, 0) > 0 && pollin_ready(fds[0].revents) {
+                return Some(true);
+            }
+        }
+
+        if timer.deadline == 0 || now >= timer.deadline {
+            let spec = libc::itimerspec {
+                it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
+                it_value: libc::timespec { tv_sec: 0, tv_nsec: IO_WAIT_NSEC },
+            };
+
+            if libc::timerfd_settime(tfd, 0, &spec, std::ptr::null_mut()) != 0 {
+                timer.deadline = 0;
+                wait.coalesce = false;
+                return None;
+            }
+            timer.deadline = now + IO_WAIT_NSEC;
+        }
+
+        if wait.coalesce {
+            /* Sleep until the period is over or the writer hangs up; writes do not wake. */
+            fds[0].events = 0;
+            fds[0].revents = 0;
+            let ready = libc::poll(fds.as_mut_ptr(), 2, -1);
+
+            if ready > 0 && fds[1].revents != 0 {
+                timer.deadline = 0;
+            }
+            fds[0].events = libc::POLLIN;
+            fds[0].revents = 0;
+            let readable = libc::poll(fds.as_mut_ptr(), 1, 0) > 0 && pollin_ready(fds[0].revents);
+
+            if !readable && ready > 0 {
+                /* The writer paused: wait for its next write itself. */
+                wait.coalesce = false;
+                wait.small_reads = 0;
+            }
+            return Some(readable);
+        }
+
+        if libc::poll(fds.as_mut_ptr(), 2, -1) <= 0 {
+            return Some(false);
+        }
+        if fds[1].revents != 0 {
+            timer.deadline = 0;
+        }
+        Some(pollin_ready(fds[0].revents))
+    }
+}
+
+/// Bookkeeping for [`io_wait_readable`]: a `read()` of the pipe returned `size` bytes.
+#[inline]
+fn io_wait_note_read(io: &mut Io, size: usize) {
+    let wait = &mut io.wait;
+
+    if wait.pipe_cap <= 0 {
+        return;
+    }
+    if wait.coalesce {
+        if size >= wait.pipe_cap as usize / 2 {
+            /* The writer is too fast for a pipe-ful per period: do not make it block. */
+            let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+            wait.coalesce = false;
+            wait.small_reads = 0;
+            wait.hold_until = now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64 + IO_COALESCE_HOLD_NSEC;
+        }
+    } else if size < (wait.pipe_cap / IO_SMALL_READ_DIV) as usize {
+        wait.small_reads += 1;
+    } else {
+        wait.small_reads = 0;
+    }
+}
+
+pub fn io_can_read(io: &mut Io, can_block: bool) -> bool {
+    if !can_block && io.pipe >= 0 {
+        if let Some(readable) = io_wait_readable(io) {
+            return readable;
+        }
+    }
+
     if io.pipe < 0 || io.pipe as usize >= libc::FD_SETSIZE {
         /* Outside of what an fd_set can hold (undefined behaviour in C): same question,
          * asked with ppoll(). */
@@ -851,6 +1050,8 @@ unsafe fn io_read_raw(io: &mut Io, buf: *mut u8, bufsize: usize) -> isize {
             io.error = errno();
         } else if readsize == 0 {
             io.eof = true;
+        } else {
+            io_wait_note_read(io, readsize as usize);
         }
         return readsize;
     }

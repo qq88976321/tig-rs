@@ -1693,7 +1693,7 @@ pub fn update_view(mut view: V) -> bool {
         return true;
     }
 
-    if !io_can_read(&view.io, false) {
+    if !io_can_read(&mut view.io, false) {
         if view.lines() == 0 && view_is_displayed(view) {
             let secs = unsafe { libc::time(std::ptr::null_mut()) } - view.start_time;
 
