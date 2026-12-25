@@ -242,6 +242,7 @@ mod ffi {
         pub fn newterm(type_: *const c_char, outfd: *mut FILE, infd: *mut FILE) -> *mut SCREEN;
         pub fn wchgat(win: *mut WINDOW, n: c_int, attr: attr_t, pair: c_short, opts: *const c_void) -> c_int;
         pub fn mvwchgat(win: *mut WINDOW, y: c_int, x: c_int, n: c_int, attr: attr_t, pair: c_short, opts: *const c_void) -> c_int;
+        pub fn wtouchln(win: *mut WINDOW, y: c_int, n: c_int, changed: c_int) -> c_int;
         pub fn mousemask(newmask: mmask_t, oldmask: *mut mmask_t) -> mmask_t;
         pub fn getmouse(event: *mut MEVENT) -> c_int;
         pub fn keyname(c: c_int) -> *const c_char;
@@ -533,6 +534,12 @@ pub fn mvwinnstr(win: *mut WINDOW, y: i32, x: i32, buf: &mut Vec<u8>, n: i32) ->
 #[inline]
 pub fn wchgat(win: *mut WINDOW, n: i32, attr: attr_t, pair: i32) -> i32 {
     unsafe { ffi::wchgat(win, n, attr, pair as c_short, std::ptr::null()) }
+}
+
+/// `touchline(win, start, count)`: mark whole lines as changed.
+#[inline]
+pub fn touchline(win: *mut WINDOW, start: i32, count: i32) -> i32 {
+    unsafe { ffi::wtouchln(win, start, count, 1) }
 }
 
 /// `mvwchgat(win, y, x, n, attr, pair, NULL)`.

@@ -52,15 +52,80 @@ static PALETTE_COLORS: [LineType; 14] = [
  * View drawing.
  */
 
+/// The `wchgat()` of [`set_view_attr`] while a line is drawn by [`draw_view_line`].
+///
+/// C recolours the rest of the window line (`wchgat(win, -1, 0, color, NULL)`) on every
+/// attribute change, i.e. several times per line, each time walking all cells up to the right
+/// edge.  A line is written strictly left to right, so everything such a call recolours is
+/// either overwritten by the text that follows or recoloured again by the next call: only
+/// the last call matters, and only for the cells the text did not reach.  The calls are
+/// therefore held back and one `wchgat()` from the final cursor position is done at the end
+/// of the line ([`flush_view_attr`]); the first held back call marks the whole line as
+/// changed, like the C call at column 0 does.  The window cells, attributes and change
+/// marks end up exactly as in C.  Whenever that reasoning does not apply -- the cursor left
+/// the line (text wrapped at the right edge), or the line is the last of the window, where
+/// the cursor stays on the last cell instead of wrapping -- the calls are made as in C.
+struct ChgatState {
+    /// The window line being drawn with held back calls; -1: make the calls as C does.
+    row: i32,
+    /// The colour pair of the held back call; -1: none.
+    color: i32,
+}
+
+static CHGAT: Global<ChgatState> = Global::new(ChgatState { row: -1, color: -1 });
+
+/// Start holding back the `wchgat()` calls for window line `row` of `view`.
+#[inline]
+fn defer_view_attr(view: V, row: i32) {
+    let state = CHGAT.get();
+
+    state.color = -1;
+    state.row = if row >= 0 && row < curses::getmaxyx(view.win).0 - 1 { row } else { -1 };
+}
+
+/// Make the held back `wchgat()` call, if any, and return to making the calls as C does.
+#[inline]
+fn flush_view_attr(view: V) {
+    let state = CHGAT.get();
+
+    if state.row >= 0 && state.color >= 0 && curses::getyx(view.win).0 == state.row {
+        curses::wchgat(view.win, -1, 0, state.color);
+    }
+    state.row = -1;
+    state.color = -1;
+}
+
+/// To be called before `text` is written: a control character can move the cursor backwards
+/// (`\r`, `\b`), which breaks the left-to-right assumption of [`ChgatState`].  Make the held
+/// back call now -- at this point that is what C has done -- and go on like C.
+#[inline]
+fn write_guard_view_attr(view: V, text: &[u8]) {
+    if CHGAT.get().row >= 0 && text.iter().any(|&c| c < 0x20) {
+        flush_view_attr(view);
+    }
+}
+
 #[inline]
 fn set_view_attr(mut view: V, type_: LineType) {
     if !view.line[view.curline].selected() && view.curtype != type_ {
         /* get_view_attr() and get_view_color() from a single line info lookup. */
         let info = get_line_info(Some(view.keymap.expect("view keymap").name), type_);
         let color = color_id(info.color_pair);
+        let state = CHGAT.get();
 
         curses::wattrset(view.win, curses::COLOR_PAIR(color) | info.attr as curses::attr_t);
-        curses::wchgat(view.win, -1, 0, color);
+        if state.row >= 0 && curses::getyx(view.win).0 == state.row {
+            if state.color < 0 {
+                curses::touchline(view.win, state.row, 1);
+            }
+            state.color = color;
+        } else {
+            /* Not (or no longer) on the line: whatever was held back for it has been
+             * overwritten up to the right edge. */
+            state.row = -1;
+            state.color = -1;
+            curses::wchgat(view.win, -1, 0, color);
+        }
         view.curtype = type_;
     }
 }
@@ -99,12 +164,18 @@ fn draw_chars(mut view: V, type_: LineType, string: &[u8], max_width: i32, use_t
 
     set_view_attr(view, type_);
     if len > 0 {
-        curses::waddnstr(view.win, &string[start..], len as i32);
+        let text = &string[start..];
+
+        write_guard_view_attr(view, &text[..(len as usize).min(text.len())]);
+        curses::waddnstr(view.win, text, len as i32);
     }
 
     if trimmed != 0 && use_tilde {
+        let delimiter = opt().truncation_delimiter.unwrap_or(b"~");
+
         set_view_attr(view, LINE_DELIMITER);
-        curses::waddstr(view.win, opt().truncation_delimiter.unwrap_or(b"~"));
+        write_guard_view_attr(view, delimiter);
+        curses::waddstr(view.win, delimiter);
         col += 1;
     }
 
@@ -864,13 +935,18 @@ pub fn draw_view_line(mut view: V, lineno: u32) -> bool {
         line.set_cleareol(false);
     }
 
+    defer_view_attr(view, lineno as i32);
     if selected {
         set_view_attr(view, if display()[current_view()] == Some(view) { LINE_CURSOR } else { LINE_CURSOR_BLUR });
         view.line[index].set_selected(true);
+        /* Selecting may do anything (it does not draw): no call is held back across it. */
+        flush_view_attr(view);
         (view.ops.select)(view, index);
+        defer_view_attr(view, lineno as i32);
     }
 
     let ok = (view.ops.draw)(view, index, lineno);
+    flush_view_attr(view);
 
     if ok && index < view.lines() && view.line[index].search_result() && !cstr(&view.grep).is_empty() {
         draw_view_line_search_result(view, lineno);

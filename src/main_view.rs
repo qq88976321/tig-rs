@@ -992,3 +992,30 @@ pub fn main_select(mut view: V, line: usize) {
     string_copy_rev(&mut view.env().commit, &commit.id);
     view.env().blob.clear();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_rev_round_trip() {
+        let mut store = RowStore::<CommitRow>::new();
+        let ids: [&[u8]; 9] = [
+            b"",
+            b"a",
+            b"0123456789abcdef0123456789abcdef01234567",
+            b"0123456789ABCDEF0123456789abcdef01234567",
+            b"0123456789abcdef0123456789abcdef0123456g",
+            b"0123456789abcdef0123",
+            b"0123456789abcdef01234",
+            b"0123456789abcdef0123456789abcdef0123456",
+            b"\xff\x00zz--------------------------------xx",
+        ];
+
+        for id in ids {
+            let packed = PackedRev::pack(id, &mut store);
+
+            assert_eq!(packed.unpack(&store).as_bytes(), id);
+        }
+    }
+}
