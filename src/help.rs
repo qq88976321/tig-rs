@@ -1,16 +1,87 @@
 //! help.c / help.h — the help view.
 
-use crate::request::Request;
-use crate::types::ViewColumnType;
-use crate::util::{Global, StatusCode};
+use crate::argv::argv_to_string;
+use crate::draw::{draw_field, draw_text, ALIGN_LEFT, ALIGN_RIGHT};
+use crate::keys::{
+    foreach_key, format_run_request_flags, get_keys, get_run_request, update_keymap_visibility, Keymap, KeymapRef, RunRequest,
+};
+use crate::line::{LineType, LINE_DEFAULT, LINE_HEADER, LINE_HELP_ACTION, LINE_HELP_GROUP, LINE_HELP_TOGGLE, LINE_SECTION};
+use crate::prompt::MenuItem;
+use crate::request::{Request, RequestInfo, REQ_ENTER, REQ_NONE, REQ_REFRESH, REQ_RUN_REQUESTS};
+use crate::search::grep_text;
+use crate::string::BString;
+use crate::tig::{SIZEOF_STR, TOGGLE_MENU_ITEMS};
+use crate::types::{enum_name, ViewColumnType};
+use crate::util::{Global, StatusCode, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::view::*;
-use crate::keys::update_keymap_visibility;
+
+/// `collapse_expand_names`
+static COLLAPSE_EXPAND_NAMES: [&str; 2] = ["Collapse all", "Expand all"];
+
+/// `static struct keymap collapse_expand_keymap`
+static COLLAPSE_EXPAND_KEYMAP: Global<Keymap> = Global::new(Keymap::new(COLLAPSE_EXPAND_NAMES[0]));
+
+/// `static struct keymap toggle_menu_keymap`
+static TOGGLE_MENU_KEYMAP: Global<Keymap> = Global::new(Keymap::new("toggle"));
+
+/// `&collapse_expand_keymap`
+#[inline]
+fn collapse_expand_keymap() -> KeymapRef {
+    KeymapRef(COLLAPSE_EXPAND_KEYMAP.as_ptr())
+}
+
+/// `&toggle_menu_keymap`
+#[inline]
+fn toggle_menu_keymap() -> KeymapRef {
+    KeymapRef(TOGGLE_MENU_KEYMAP.as_ptr())
+}
+
+/*
+ * Help backend
+ */
 
 /// `struct help_state`: the help view's private state.
 #[derive(Debug, Default)]
 pub struct HelpState {
     pub keys_width: i32,
     pub name_width: i32,
+}
+
+/// `help.item`: C `union { struct keymap *keymap; struct menu_item *menu; }`.
+#[derive(Clone, Copy)]
+enum HelpItem {
+    /// `NULL`
+    None,
+    Keymap(KeymapRef),
+    Menu(&'static MenuItem),
+}
+
+/// `help.data`: C `union { const char *text; const struct request_info *req_info; }`.
+#[derive(Clone, Copy)]
+enum HelpData {
+    /// `NULL`
+    None,
+    Text(&'static str),
+    ReqInfo(&'static RequestInfo),
+}
+
+/// `struct help`: the row type of the help view.
+#[derive(Clone, Copy)]
+struct Help {
+    request: Request,
+    item: HelpItem,
+    data: HelpData,
+}
+
+impl Help {
+    /// `help->data.text`
+    #[inline]
+    fn text(&self) -> &'static str {
+        match self.data {
+            HelpData::Text(text) => text,
+            _ => "",
+        }
+    }
 }
 
 /// `help_ops`
@@ -48,27 +119,299 @@ pub fn open_help_view(prev: Option<V>, mut flags: OpenFlags) {
     open_view(prev, help_view(), flags);
 }
 
-/// `help_ops.open`: Open and read in all view content.
-fn help_open(view: V, flags: OpenFlags) -> StatusCode {
-    todo!("help_open")
-}
-
 /// `help_ops.draw`: Draw one line.
 fn help_draw(view: V, line: usize, lineno: u32) -> bool {
-    todo!("help_draw")
-}
+    let help = *view.row::<Help>(line);
+    let type_ = view.line[line].type_;
+    let state = view.private::<HelpState>();
 
-/// `help_ops.request`: Handle a request for the selected line.
-fn help_request(view: V, request: Request, line: usize) -> Request {
-    todo!("help_request")
+    match help.item {
+        HelpItem::Keymap(keymap) if type_ == LINE_SECTION => {
+            draw_formatted!(
+                view,
+                type_,
+                "[%c] %s %s",
+                if keymap.hidden { '+' } else { '-' },
+                keymap.name,
+                if keymap == collapse_expand_keymap() { "sections" } else { "bindings" }
+            );
+        }
+
+        _ if type_ == LINE_HELP_GROUP => {
+            draw_text(view, type_, help.text().as_bytes());
+        }
+
+        HelpItem::None => {
+            draw_text(view, type_, help.text().as_bytes());
+        }
+
+        HelpItem::Menu(item) => {
+            /* C: `line->type == LINE_HELP_TOGGLE` */
+            let key = bformat!("%c", item.hotkey);
+
+            if draw_field(view, LINE_DEFAULT, Some(&key), state.keys_width + 2, ALIGN_RIGHT, false) {
+                return true;
+            }
+
+            if draw_field(view, LINE_HELP_ACTION, Some(item.data.as_bytes()), state.name_width, ALIGN_LEFT, false) {
+                return true;
+            }
+
+            draw_formatted!(view, LINE_DEFAULT, "Toggle %s", item.text);
+        }
+
+        HelpItem::Keymap(keymap) if help.request > REQ_RUN_REQUESTS => {
+            let Some(req) = get_run_request(help.request) else {
+                return true;
+            };
+            let key = get_keys(keymap, help.request, true);
+            let flags = format_run_request_flags(req);
+            let mut sep: &[u8] = &flags;
+
+            if draw_field(view, LINE_DEFAULT, Some(&key), state.keys_width + 2, ALIGN_RIGHT, false) {
+                return true;
+            }
+
+            for arg in req.argv.iter() {
+                if draw_formatted!(view, LINE_HELP_ACTION, "%s%s", sep, arg) {
+                    return true;
+                }
+                sep = b" ";
+            }
+        }
+
+        HelpItem::Keymap(keymap) => {
+            let HelpData::ReqInfo(req_info) = help.data else {
+                return true;
+            };
+            let key = get_keys(keymap, req_info.request, true);
+
+            if draw_field(view, LINE_DEFAULT, Some(&key), state.keys_width + 2, ALIGN_RIGHT, false) {
+                return true;
+            }
+
+            if draw_field(view, LINE_HELP_ACTION, Some(&enum_name(req_info.name)), state.name_width, ALIGN_LEFT, false) {
+                return true;
+            }
+
+            draw_text(view, LINE_DEFAULT, req_info.help.as_bytes());
+        }
+    }
+
+    true
 }
 
 /// `help_ops.grep`: Search for the view regex in a line.
 fn help_grep(view: V, line: usize) -> bool {
-    todo!("help_grep")
+    let help = *view.row::<Help>(line);
+    let type_ = view.line[line].type_;
+
+    match help.item {
+        HelpItem::Keymap(keymap) if type_ == LINE_SECTION => {
+            let text: [&[u8]; 1] = [keymap.name.as_bytes()];
+
+            grep_text(view, &text)
+        }
+
+        _ if type_ == LINE_HELP_GROUP => {
+            let text: [&[u8]; 1] = [help.text().as_bytes()];
+
+            grep_text(view, &text)
+        }
+
+        HelpItem::None => {
+            let text: [&[u8]; 1] = [help.text().as_bytes()];
+
+            grep_text(view, &text)
+        }
+
+        HelpItem::Menu(item) => {
+            /* C: `line->type == LINE_HELP_TOGGLE` */
+            let key = bformat!("%c", item.hotkey);
+            let text: [&[u8]; 4] = [&key, item.data.as_bytes(), b"Toggle", item.text.as_bytes()];
+
+            grep_text(view, &text)
+        }
+
+        HelpItem::Keymap(keymap) if help.request > REQ_RUN_REQUESTS => {
+            let Some(req) = get_run_request(help.request) else {
+                return false;
+            };
+            let key = get_keys(keymap, help.request, true);
+            let mut buf = BString::new();
+
+            if !argv_to_string(&req.argv, &mut buf, SIZEOF_STR, b" ") {
+                return false;
+            }
+
+            let text: [&[u8]; 2] = [&key, &buf];
+
+            grep_text(view, &text)
+        }
+
+        HelpItem::Keymap(keymap) => {
+            let HelpData::ReqInfo(req_info) = help.data else {
+                return false;
+            };
+            let key = get_keys(keymap, req_info.request, true);
+            let name = enum_name(req_info.name);
+            let text: [&[u8]; 3] = [&key, &name, req_info.help.as_bytes()];
+
+            grep_text(view, &text)
+        }
+    }
+}
+
+/// `struct help_request_iterator`
+struct HelpRequestIterator {
+    view: V,
+    keymap: Option<KeymapRef>,
+}
+
+/// C `add_help_line(view, &help, keymap, type)`; returns the line index.
+fn add_help_line(view: V, item: HelpItem, type_: LineType) -> Option<usize> {
+    add_line_alloc(view, Help { request: Request(0), item, data: HelpData::None }, type_, false)
+}
+
+fn help_keys_visitor(
+    iterator: &mut HelpRequestIterator,
+    group: Option<&'static str>,
+    keymap: KeymapRef,
+    request: Request,
+    key: &[u8],
+    req_info: Option<&'static RequestInfo>,
+    run_req: Option<&RunRequest>,
+) -> bool {
+    let view = iterator.view;
+    let state = view.private::<HelpState>();
+
+    if iterator.keymap != Some(keymap) {
+        iterator.keymap = Some(keymap);
+        if add_help_line(view, HelpItem::Keymap(keymap), LINE_SECTION).is_none() {
+            return false;
+        }
+    }
+
+    if keymap.hidden {
+        return true;
+    }
+
+    if let Some(group) = group {
+        let Some(line) = add_help_line(view, HelpItem::Keymap(keymap), LINE_HELP_GROUP) else {
+            return false;
+        };
+        view.row::<Help>(line).data = HelpData::Text(group);
+    }
+
+    let Some(line) = add_help_line(view, HelpItem::Keymap(keymap), LINE_DEFAULT) else {
+        return false;
+    };
+    let help = view.row::<Help>(line);
+
+    state.keys_width = state.keys_width.max(key.len() as i32);
+    help.request = request;
+
+    if let Some(req_info) = req_info {
+        state.name_width = state.name_width.max(enum_name(req_info.name).len() as i32);
+        help.data = HelpData::ReqInfo(req_info);
+    }
+
+    true
+}
+
+fn help_collapse_expand_keys_visitor(iterator: &mut HelpRequestIterator, mut keymap: KeymapRef) -> bool {
+    if iterator.keymap != Some(keymap) {
+        iterator.keymap = Some(keymap);
+        keymap.hidden = collapse_expand_keymap().hidden;
+    }
+
+    true
+}
+
+/// `help_ops.open`: Open and read in all view content.
+fn help_open(view: V, flags: OpenFlags) -> StatusCode {
+    let mut iterator = HelpRequestIterator { view, keymap: None };
+
+    reset_view(view);
+
+    let Some(line) = add_help_line(view, HelpItem::None, LINE_HEADER) else {
+        return ERROR_OUT_OF_MEMORY;
+    };
+    view.row::<Help>(line).data = HelpData::Text("Quick reference for tig keybindings:");
+
+    if add_help_line(view, HelpItem::Keymap(collapse_expand_keymap()), LINE_SECTION).is_none() {
+        return ERROR_OUT_OF_MEMORY;
+    }
+
+    let Some(line) = add_help_line(view, HelpItem::None, LINE_DEFAULT) else {
+        return ERROR_OUT_OF_MEMORY;
+    };
+    view.row::<Help>(line).data = HelpData::Text("");
+
+    if !foreach_key(
+        &mut |group, keymap, request, key, req_info, run_req| {
+            help_keys_visitor(&mut iterator, group, keymap, request, key, req_info, run_req)
+        },
+        true,
+    ) {
+        return error!("Failed to render key bindings");
+    }
+
+    if add_help_line(view, HelpItem::Keymap(toggle_menu_keymap()), LINE_SECTION).is_none() {
+        return ERROR_OUT_OF_MEMORY;
+    }
+    if !toggle_menu_keymap().hidden {
+        let state = view.private::<HelpState>();
+
+        let Some(line) = add_help_line(view, HelpItem::None, LINE_HELP_GROUP) else {
+            return ERROR_OUT_OF_MEMORY;
+        };
+        view.row::<Help>(line).data = HelpData::Text("Toggle keys (enter: o <key>):");
+
+        for item in TOGGLE_MENU_ITEMS.iter() {
+            state.name_width = state.name_width.max(item.data.len() as i32);
+            if add_help_line(view, HelpItem::Menu(item), LINE_HELP_TOGGLE).is_none() {
+                return ERROR_OUT_OF_MEMORY;
+            }
+        }
+    }
+
+    SUCCESS
+}
+
+/// `help_ops.request`: Handle a request for the selected line.
+fn help_request(view: V, request: Request, line: usize) -> Request {
+    match request {
+        REQ_ENTER => {
+            if view.line[line].type_ == LINE_SECTION {
+                if let HelpItem::Keymap(mut keymap) = view.row::<Help>(line).item {
+                    keymap.hidden = !keymap.hidden;
+                    if keymap == collapse_expand_keymap() {
+                        let mut iterator = HelpRequestIterator { view, keymap: None };
+
+                        collapse_expand_keymap().get().name = COLLAPSE_EXPAND_NAMES[keymap.hidden as usize];
+                        foreach_key(
+                            &mut |group, keymap, request, key, req_info, run_req| {
+                                help_collapse_expand_keys_visitor(&mut iterator, keymap)
+                            },
+                            true,
+                        );
+                        toggle_menu_keymap().get().hidden = keymap.hidden;
+                    }
+                }
+                refresh_view(view);
+            }
+            REQ_NONE
+        }
+
+        REQ_REFRESH => {
+            refresh_view(view);
+            REQ_NONE
+        }
+
+        _ => request,
+    }
 }
 
 /// `help_ops.select`: Select a line.
-fn help_select(view: V, line: usize) {
-    todo!("help_select")
-}
+fn help_select(view: V, line: usize) {}

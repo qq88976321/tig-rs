@@ -1,9 +1,15 @@
 //! reflog.c / reflog.h — the reflog view (rows and state are those of the main view).
 
-use crate::request::Request;
+use crate::argv::argv_format;
+use crate::display::view_is_displayed;
+use crate::io::encoding_arg;
+use crate::main_view::{main_request, main_view, open_main_view, Commit, MainState};
+use crate::options::{commit_order_arg, log_custom_pretty_arg, opt, show_notes_arg};
+use crate::request::{Request, REQ_ENTER, REQ_NONE};
 use crate::types::ViewColumnType;
 use crate::util::{Global, StatusCode};
 use crate::view::*;
+use crate::watch::{watch_register, WATCH_HEAD, WATCH_REFS};
 
 /// `reflog_ops`
 pub static REFLOG_OPS: ViewOps = ViewOps {
@@ -39,10 +45,45 @@ pub fn open_reflog_view(prev: Option<V>, flags: OpenFlags) {
 
 /// `reflog_ops.open`: Open and read in all view content.
 fn reflog_open(view: V, flags: OpenFlags) -> StatusCode {
-    todo!("reflog_open")
+    let mut view = view;
+    let reflog_argv =
+        argv!["git", "reflog", "show", encoding_arg(), "%(cmdlineargs)", "%(revargs)", "--no-color", "--pretty=raw"];
+
+    if is_initial_view(view) && !opt().file_args.is_null() {
+        die!("No revisions match the given arguments.");
+    }
+
+    view.private::<MainState>().with_graph = false;
+    watch_register(&mut view.watch, WATCH_HEAD | WATCH_REFS);
+    begin_update(view, None, Some(&reflog_argv), flags)
 }
 
 /// `reflog_ops.request`: Handle a request for the selected line.
 fn reflog_request(view: V, request: Request, line: usize) -> Request {
-    todo!("reflog_request")
+    match request {
+        REQ_ENTER => {
+            let commit_id = view.row::<Commit>(line).id;
+            let main_argv = GIT_MAIN_LOG!(
+                encoding_arg(),
+                commit_order_arg(),
+                "%(mainargs)",
+                "",
+                &commit_id,
+                "",
+                show_notes_arg(),
+                log_custom_pretty_arg()
+            );
+            let flags = if view_is_displayed(view) { OPEN_SPLIT } else { OPEN_DEFAULT };
+            let mut main = main_view();
+
+            if !argv_format(main.env(), &mut main.argv, &main_argv, 0) {
+                report!("Failed to format argument");
+            } else {
+                open_main_view(Some(view), flags | OPEN_PREPARED);
+            }
+            REQ_NONE
+        }
+
+        _ => main_request(view, request, line),
+    }
 }

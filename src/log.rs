@@ -1,10 +1,19 @@
 //! log.c / log.h — the log view.
 
-use crate::request::Request;
+use crate::diff::{diff_common_add_diff_stat, diff_common_edit, open_diff_view};
+use crate::display::{display, view_is_displayed};
+use crate::io::encoding_arg;
+use crate::line::{get_line_type, LineType, LINE_COMMIT, LINE_DEFAULT, LINE_DIFF_START};
+use crate::options::{commit_order_arg, use_mailmap_arg};
+use crate::pager::pager_common_read;
+use crate::refdb::load_refs;
+use crate::request::{Request, REQ_EDIT, REQ_ENTER, REQ_NONE, REQ_REFRESH};
+use crate::string::{cstr, get_graph_indent, strcmp, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, strstr};
+use crate::tig::SIZEOF_STR;
 use crate::types::ViewColumnType;
-use crate::util::{Global, StatusCode};
+use crate::util::{Global, StatusCode, SUCCESS};
 use crate::view::*;
-use crate::line::LineType;
+use crate::watch::{watch_register, WATCH_HEAD, WATCH_REFS};
 
 /// `struct log_state`: the log view's private state.
 #[derive(Debug, Default)]
@@ -52,22 +61,142 @@ pub fn open_log_view(prev: Option<V>, flags: OpenFlags) {
     open_view(prev, log_view(), flags);
 }
 
-/// `log_ops.open`: Open and read in all view content.
-fn log_open(view: V, flags: OpenFlags) -> StatusCode {
-    todo!("log_open")
-}
+#[inline]
+fn log_copy_rev(view: V, line: usize) {
+    let mut view = view;
+    let text = box_text(view, line);
+    let offset = get_graph_indent(text);
 
-/// `log_ops.read`: Read one line (`None`: end of data); updates `view.line`.
-fn log_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
-    todo!("log_read")
-}
-
-/// `log_ops.request`: Handle a request for the selected line.
-fn log_request(view: V, request: Request, line: usize) -> Request {
-    todo!("log_request")
+    string_copy_rev_from_commit_line(&mut view.ref_, &text[offset..]);
+    view.env().blob.clear();
 }
 
 /// `log_ops.select`: Select a line.
 fn log_select(view: V, line: usize) {
-    todo!("log_select")
+    let state = view.private::<LogState>();
+    let last_lineno = state.last_lineno;
+    let text = box_text(view, line);
+    let lineno = view.line[line].lineno() as i32;
+
+    if last_lineno == 0 || (last_lineno - lineno).abs() > 1 || (state.last_type == LINE_COMMIT && last_lineno > lineno) {
+        let commit_line = find_prev_line_by_type(view, line, LINE_COMMIT);
+
+        if let Some(commit_line) = commit_line {
+            log_copy_rev(view, commit_line);
+        }
+    }
+
+    if view.line[line].type_ == LINE_COMMIT && !view_has_flags(view, VIEW_NO_REF) {
+        log_copy_rev(view, line);
+    }
+    string_copy_rev(&mut view.env().commit, &view.ref_);
+    string_ncopy(&mut view.env().text, SIZEOF_STR, text);
+    state.last_lineno = lineno;
+    state.last_type = view.line[line].type_;
+}
+
+/// `log_ops.open`: Open and read in all view content.
+fn log_open(view: V, flags: OpenFlags) -> StatusCode {
+    let mut view = view;
+    let log_argv = argv![
+        "git",
+        "log",
+        encoding_arg(),
+        commit_order_arg(),
+        use_mailmap_arg(),
+        "%(logargs)",
+        "%(cmdlineargs)",
+        "%(revargs)",
+        "--no-color",
+        "--",
+        "%(fileargs)"
+    ];
+
+    let code = begin_update(view, None, Some(&log_argv), flags | OPEN_WITH_STDERR);
+    if code != SUCCESS {
+        return code;
+    }
+
+    watch_register(&mut view.watch, WATCH_HEAD | WATCH_REFS);
+
+    SUCCESS
+}
+
+/// `log_ops.request`: Handle a request for the selected line.
+fn log_request(view: V, request: Request, line: usize) -> Request {
+    let flags = if view_is_displayed(view) { OPEN_SPLIT } else { OPEN_DEFAULT };
+
+    match request {
+        REQ_REFRESH => {
+            load_refs(true);
+            refresh_view(view);
+            REQ_NONE
+        }
+
+        REQ_EDIT => diff_common_edit(view, request, line),
+
+        REQ_ENTER => {
+            if display()[1].is_none_or(|other| strcmp(&other.vid, &view.ref_) != 0) {
+                open_diff_view(Some(view), flags);
+            }
+            REQ_NONE
+        }
+
+        _ => request,
+    }
+}
+
+/// `log_ops.read`: Read one line (`None`: end of data); updates `view.line`.
+fn log_read(view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool {
+    let mut view = view;
+    let mut line: Option<usize> = None;
+    let mut type_ = LINE_DEFAULT;
+    let state = view.private::<LogState>();
+
+    let Some(buf) = buf else {
+        return true;
+    };
+
+    let data = cstr(buf);
+    let commit = strstr(data, b"commit ");
+    if let Some(commit) = commit {
+        if get_graph_indent(data) == commit {
+            state.graph_indent = commit;
+        }
+    }
+
+    let mut len = data.len();
+    if len >= state.graph_indent {
+        type_ = get_line_type(&data[state.graph_indent..]);
+        len -= state.graph_indent;
+    }
+
+    if type_ == LINE_COMMIT {
+        state.commit_title_read = true;
+    } else if state.commit_title_read && len < 1 {
+        state.commit_title_read = false;
+        state.after_commit_header = true;
+    } else if (state.after_commit_header && len < 1) || type_ == LINE_DIFF_START {
+        state.after_commit_header = false;
+        state.reading_diff_stat = true;
+    } else if state.reading_diff_stat {
+        line = diff_common_add_diff_stat(view, data, state.graph_indent);
+        if let Some(line) = line {
+            if state.graph_indent != 0 {
+                view.line[line].set_graph_indent(true);
+            }
+            return true;
+        }
+        state.reading_diff_stat = false;
+    }
+
+    if !pager_common_read(view, Some(data), type_, Some(&mut line)) {
+        return false;
+    }
+    if let Some(line) = line {
+        if state.graph_indent != 0 {
+            view.line[line].set_graph_indent(true);
+        }
+    }
+    true
 }
