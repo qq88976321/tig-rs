@@ -19,7 +19,7 @@ export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
 test_tig some-ref-that-does-not-exist
 
 assert_equals stderr <<EOF
-tig: No revisions match the given arguments.
+tig-rs: No revisions match the given arguments.
 EOF
 
 assert_not_exists 'tig-did-not-exit-as-expected'

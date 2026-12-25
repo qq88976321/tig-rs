@@ -37,7 +37,7 @@ use crate::tree::{open_tree_view, tree_view};
 use crate::util::{get_status_message, oputs, StatusCode, DIE_CALLBACK, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::view::*;
 
-/// `TIG_VERSION` (see build.rs: `$TIG_VERSION` at build time or the upstream describe string).
+/// `TIG_VERSION` (see build.rs: `$TIG_VERSION` at build time or the version of the package).
 pub const TIG_VERSION: &str = env!("TIG_VERSION");
 /// `SYSCONFDIR` (see build.rs: `$SYSCONFDIR` at build time, default `$HOME/etc` like an
 /// unconfigured upstream `make`).
@@ -312,7 +312,7 @@ fn view_driver(view: Option<V>, request: Request) -> bool {
         }
 
         REQ_SHOW_VERSION => {
-            report!("tig-%s", TIG_VERSION);
+            report!("tig-rs-%s", TIG_VERSION);
             return true;
         }
 
@@ -364,20 +364,20 @@ fn view_driver(view: Option<V>, request: Request) -> bool {
  */
 
 const USAGE_STRING: &str = concat!(
-    "tig ",
+    "tig-rs ",
     env!("TIG_VERSION"),
     " \n",
     "\n",
-    "Usage: tig        [options] [revs] [--] [paths]\n",
-    "   or: tig log    [options] [revs] [--] [paths]\n",
-    "   or: tig show   [options] [revs] [--] [paths]\n",
-    "   or: tig reflog [options] [revs]\n",
-    "   or: tig blame  [options] [rev] [--] path\n",
-    "   or: tig grep   [options] [pattern]\n",
-    "   or: tig refs   [options]\n",
-    "   or: tig stash  [options]\n",
-    "   or: tig status\n",
-    "   or: tig <      [git command output]\n",
+    "Usage: tig-rs        [options] [revs] [--] [paths]\n",
+    "   or: tig-rs log    [options] [revs] [--] [paths]\n",
+    "   or: tig-rs show   [options] [revs] [--] [paths]\n",
+    "   or: tig-rs reflog [options] [revs]\n",
+    "   or: tig-rs blame  [options] [rev] [--] path\n",
+    "   or: tig-rs grep   [options] [pattern]\n",
+    "   or: tig-rs refs   [options]\n",
+    "   or: tig-rs stash  [options]\n",
+    "   or: tig-rs status\n",
+    "   or: tig-rs <      [git command output]\n",
     "\n",
     "Options:\n",
     "  +<number>       Select line <number> in the first view\n",
@@ -559,7 +559,7 @@ fn parse_options(argv: &[Vec<u8>], pager_mode: bool) -> Request {
             if strcmp(opt, b"--") == 0 {
                 seen_dashdash = true;
             } else if strcmp(opt, b"-v") == 0 || strcmp(opt, b"--version") == 0 {
-                oputs(&bformat!("tig version %s\n", TIG_VERSION));
+                oputs(&bformat!("tig-rs version %s\n", TIG_VERSION));
                 oputs(&bformat!("%s version %s\n", "ncursesw", ncurses_version()));
                 std::process::exit(0);
             } else if strcmp(opt, b"-h") == 0 || strcmp(opt, b"--help") == 0 {

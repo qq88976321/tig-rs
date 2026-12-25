@@ -23,7 +23,7 @@ macro_rules! success {
     ($($arg:tt)*) => { $crate::util::success(&$crate::bformat!($($arg)*)) };
 }
 
-/// C `die(fmt, ...)`: restore the terminal, print `tig: <msg>` and exit(1).  Type `!`.
+/// C `die(fmt, ...)`: restore the terminal, print `tig-rs: <msg>` and exit(1).  Type `!`.
 #[macro_export]
 macro_rules! die {
     ($fmt:expr $(, $arg:expr)* $(,)?) => {
@@ -31,7 +31,7 @@ macro_rules! die {
     };
 }
 
-/// C `warn(fmt, ...)`: print `tig warning: <msg>` to stderr.
+/// C `warn(fmt, ...)`: print `tig-rs warning: <msg>` to stderr.
 #[macro_export]
 macro_rules! warn {
     ($fmt:expr $(, $arg:expr)* $(,)?) => {

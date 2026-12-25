@@ -13,6 +13,12 @@ if ! (: </dev/tty) 2>/dev/null; then
 	exec script -qfec "TIG_BIN_DIR='${TIG_BIN_DIR:-}' '$0' $q" /dev/null
 fi
 bin="${TIG_BIN_DIR:-$root/target/release}"
+# The tests call `tig`, also to run them against upstream's.
+if [ -e "$bin/tig-rs" ]; then
+	mkdir -p "$bin/as-tig"
+	[ -e "$bin/as-tig/tig" ] || ln -s ../tig-rs "$bin/as-tig/tig" 2>/dev/null || true
+	bin="$bin/as-tig:$bin"
+fi
 export PATH="$root/test/tools:$bin:$PATH"
 export MAKE_TEST_OPTS="${MAKE_TEST_OPTS:-}"
 cd "$root"

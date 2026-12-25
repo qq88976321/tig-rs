@@ -181,7 +181,7 @@ pub fn oputs(bytes: &[u8]) {
 /// C `warn(fmt, ...)` with the message already formatted; use the [`warn!`] macro.
 pub fn warn(msg: &[u8]) {
     let mut out = Vec::with_capacity(msg.len() + 16);
-    out.extend_from_slice(b"tig warning: ");
+    out.extend_from_slice(b"tig-rs warning: ");
     out.extend_from_slice(msg);
     out.push(b'\n');
     eputs(&out);
@@ -192,14 +192,14 @@ pub fn warn(msg: &[u8]) {
 pub static DIE_CALLBACK: Global<Option<fn()>> = Global::new(None);
 
 /// C `die(fmt, ...)` with the message already formatted; use the [`die!`] macro.
-/// Runs [`DIE_CALLBACK`] (terminal restore), prints `tig: <msg>` to stderr and exits with
+/// Runs [`DIE_CALLBACK`] (terminal restore), prints `tig-rs: <msg>` to stderr and exits with
 /// status 1 through `exit(3)` (so `atexit` handlers run, like C).
 pub fn die(msg: &[u8]) -> ! {
     if let Some(callback) = *DIE_CALLBACK.get() {
         callback();
     }
     let mut out = Vec::with_capacity(msg.len() + 8);
-    out.extend_from_slice(b"tig: ");
+    out.extend_from_slice(b"tig-rs: ");
     out.extend_from_slice(msg);
     out.push(b'\n');
     eputs(&out);

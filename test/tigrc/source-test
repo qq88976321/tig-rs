@@ -62,8 +62,8 @@ test_case source-nonexistent-file \
 	--script="
 		:view-help
 		" \
-	--assert-stderr="tig warning: ~/.tigrc:3: File does not exist: HOME/.tigrc.nonexistent.file
-tig warning: Errors while loading HOME/.tigrc." \
+	--assert-stderr="tig-rs warning: ~/.tigrc:3: File does not exist: HOME/.tigrc.nonexistent.file
+tig-rs warning: Errors while loading HOME/.tigrc." \
 	<<EOF
 Quick reference for tig keybindings:
 [-] Collapse all sections

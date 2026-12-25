@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate tools/symbol-order.txt, the linker's function layout for the tig binary.
+"""Generate tools/symbol-order.txt, the linker's function layout for the tig-rs binary.
 
 Why: a page of the executable costs resident memory as soon as one byte of it is used, and
 the kernel maps file pages in 64 kB windows around every fault.  With the default layout
@@ -285,7 +285,7 @@ def text_page_offset(binary, column=3):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default=os.environ.get("BENCH_REPO", "/home/user/upstream/bench-git"))
-    parser.add_argument("--binary", default=os.path.join(ROOT, "target", "release", "tig"))
+    parser.add_argument("--binary", default=os.path.join(ROOT, "target", "release", "tig-rs"))
     parser.add_argument("--output", default=os.path.join(HERE, "symbol-order.txt"))
     parser.add_argument("--keep", action="store_true", help="keep the work directory (profiles)")
     options = parser.parse_args()

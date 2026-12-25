@@ -74,8 +74,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "tig"
-version = "2.6.1"
+name = "tig-rs"
+version = "0.1.0"
 dependencies = [
  "bstr",
  "libc",

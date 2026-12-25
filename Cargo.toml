@@ -1,18 +1,18 @@
 [package]
-name = "tig"
-version = "2.6.1"
+name = "tig-rs"
+version = "0.1.0"
 edition = "2021"
 build = "build.rs"
 description = "Rust port of tig, the text-mode interface for Git"
 license = "GPL-2.0-or-later"
-default-run = "tig"
+default-run = "tig-rs"
 
 [lib]
 name = "tig"
 path = "src/lib.rs"
 
 [[bin]]
-name = "tig"
+name = "tig-rs"
 path = "src/main.rs"
 
 [[bin]]

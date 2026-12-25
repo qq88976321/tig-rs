@@ -58,9 +58,9 @@ assert_equals 'main-view.screen' <<EOF
 EOF
 
 assert_equals 'stderr' <<EOF
-tig warning: ~/.tigrc:20: The main view does not have a id column configured
-tig warning: ~/.tigrc:21: The main view does not have a id column configured
-tig warning: ~/.tigrc:22: Failed to parse view column type: short
-tig warning: ~/.tigrc:23: Failed to parse view column type: short
-tig warning: Errors while loading HOME/.tigrc.
+tig-rs warning: ~/.tigrc:20: The main view does not have a id column configured
+tig-rs warning: ~/.tigrc:21: The main view does not have a id column configured
+tig-rs warning: ~/.tigrc:22: Failed to parse view column type: short
+tig-rs warning: ~/.tigrc:23: Failed to parse view column type: short
+tig-rs warning: Errors while loading HOME/.tigrc.
 EOF

@@ -24,8 +24,8 @@ cp stderr stderr.2
 cat stderr.* > stderr
 
 assert_equals stderr <<EOF
-tig warning: ~/.tigrc:2: Option mailmap does not support +=
-tig warning: Errors while loading HOME/.tigrc.
+tig-rs warning: ~/.tigrc:2: Option mailmap does not support +=
+tig-rs warning: Errors while loading HOME/.tigrc.
 EOF
 
 assert_equals "append-tigrc" <<EOF
