@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [master, "ci/**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh
+
+  test:
+    runs-on: ubuntu-24.04
+    # The distribution's git: the expected screens depend on the git version.
+    container: ubuntu:24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -qq update
+          apt-get -qq install -y build-essential libncurses-dev git curl ca-certificates locales tzdata
+          locale-gen en_US.UTF-8
+          useradd -m builder
+      - uses: actions/checkout@v7
+      - name: Build and test as an ordinary user
+        run: |
+          chown -R builder: .
+          su builder -c 'sh -eu' <<'EOF'
+          export HOME=/home/builder
+          curl --retry 5 --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.96.0
+          PATH=$HOME/.cargo/bin:$PATH
+          cargo build --release --locked
+          cargo test --release --locked
+          ./run-tests.sh </dev/null
+          EOF
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [glibc2.28, glibc2.36]
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$PWD:/src" -w /src almalinux:8 tools/build-release.sh ${{ matrix.variant }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tig-rs-${{ matrix.variant }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tig-rs-*
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum -- *.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  install:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - "ubuntu:20.04"
+          - "ubuntu:22.04"
+          - "ubuntu:24.04"
+          - "debian:12"
+          - "debian:13"
+          - "almalinux:8"
+          - "almalinux:9"
+          - "fedora:latest"
+          - "archlinux:latest"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - run: docker run --rm -v "$PWD:/src:ro" ${{ matrix.image }} /src/tools/smoke-test-install.sh
