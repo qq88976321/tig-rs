@@ -24,7 +24,7 @@ int main(int argc, char **argv)
 	waitpid(pid, &status, WUNTRACED);
 	if (ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACEEXIT) < 0) { perror("ptrace"); return 2; }
 	kill(pid, SIGCONT);
-	unsigned long ut = 0, st = 0; long hwm = 0; int code = 0;
+	unsigned long ut = 0, st = 0; unsigned long long runns = 0; long hwm = 0; int code = 0;
 	for (;;) {
 		if (waitpid(pid, &status, 0) < 0) break;
 		if (WIFEXITED(status)) { code = WEXITSTATUS(status); break; }
@@ -35,6 +35,8 @@ int main(int argc, char **argv)
 				char path[64], buf[4096]; FILE *f;
 				snprintf(path, sizeof path, "/proc/%d/stat", pid);
 				if ((f = fopen(path, "r"))) { if (fgets(buf, sizeof buf, f)) { char *p = strrchr(buf, ')'); if (p) sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st); } fclose(f); }
+				snprintf(path, sizeof path, "/proc/%d/schedstat", pid);
+				if ((f = fopen(path, "r"))) { if (fscanf(f, "%llu", &runns) != 1) runns = 0; fclose(f); }
 				snprintf(path, sizeof path, "/proc/%d/status", pid);
 				if ((f = fopen(path, "r"))) { while (fgets(buf, sizeof buf, f)) if (!strncmp(buf, "VmHWM:", 6)) hwm = atol(buf + 6); fclose(f); }
 				ptrace(PTRACE_CONT, pid, 0, 0);
@@ -47,6 +49,6 @@ int main(int argc, char **argv)
 	}
 	double wall = now() - t0;
 	FILE *out = fdopen(3, "w"); if (!out) out = stderr;
-	fprintf(out, "%s\twall=%.3f\tcpu=%.2f\tuser=%.2f\tsys=%.2f\trss_kb=%ld\texit=%d\n", argv[1], wall, (double)(ut + st) / hz, (double)ut / hz, (double)st / hz, hwm, code);
+	fprintf(out, "%s\twall=%.4f\tcpu=%.4f\tuser=%.2f\tsys=%.2f\trss_kb=%ld\texit=%d\n", argv[1], wall, runns ? runns / 1e9 : (double)(ut + st) / hz, (double)ut / hz, (double)st / hz, hwm, code);
 	return code;
 }

@@ -11,6 +11,6 @@ END {
     for (x = 1; x <= 2; x++) { k = fs[x] SUBSEP name; n = c[k]
       for (i = 1; i <= n; i++) { A[i] = w[k, i]; B[i] = u[k, i]; C[i] = r[k, i] }
       W[x] = n ? med(A, n) : -1; U[x] = n ? med(B, n) : -1; R[x] = n ? med(C, n) : -1 }
-    printf "%-14s | %8.3f %8.3f %6s | %8.2f %8.2f %6s | %8d %8d %6s%s\n", name, W[1], W[2], (W[1] > 0 ? sprintf("%.2f", W[2] / W[1]) : "-"), U[1], U[2], (U[1] > 0 ? sprintf("%.2f", U[2] / U[1]) : "-"), R[1], R[2], (R[1] > 0 ? sprintf("%.2f", R[2] / R[1]) : "-"), ((("b" SUBSEP name) in bad) || (("n" SUBSEP name) in bad) ? "  (nonzero exit!)" : "")
+    printf "%-14s | %8.4f %8.4f %6s | %8.4f %8.4f %6s | %8d %8d %6s%s\n", name, W[1], W[2], (W[1] > 0 ? sprintf("%.3f", W[2] / W[1]) : "-"), U[1], U[2], (U[1] > 0 ? sprintf("%.3f", U[2] / U[1]) : "-"), R[1], R[2], (R[1] > 0 ? sprintf("%.3f", R[2] / R[1]) : "-"), ((("b" SUBSEP name) in bad) || (("n" SUBSEP name) in bad) ? "  (nonzero exit!)" : "")
   }
 }' "$1" "$2"
