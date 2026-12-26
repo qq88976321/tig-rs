@@ -1,0 +1,79 @@
+#!/bin/sh
+#
+# What the stand-in for tig-rs runs instead of `git log` if history-reader is set.  $STAND_IN_FAULT
+# is a mistake that the screen tests have to find.
+
+output="$(mktemp)"
+trap 'rm -f -- "$output"' EXIT
+fault="${STAND_IN_FAULT:-none}"
+git_dir="$("$HISTORY_READER_REAL_GIT" rev-parse --absolute-git-dir)"
+
+read_history()
+{
+	"$HISTORY_READER" "$@" > "$output" 2> /dev/null
+	status=$?
+}
+
+# Usage: log_with <sed-script> <argument>...
+log_with()
+{
+	script="$1"
+	shift
+	for argument in "$@"; do
+		shift
+		set -- "$@" "$(printf '%s\n' "$argument" | sed "$script")"
+	done
+	"$HISTORY_READER_REAL_GIT" log "$@"
+}
+
+case "$fault" in
+old-history-after-refresh)
+	[ -e "$HOME/first-history" ] || "$HISTORY_READER" "$@" > "$HOME/first-history"
+	exec cat "$HOME/first-history" ;;
+git-log-as-before)
+	git log "$@"; exit ;;
+git-log-as-well)
+	git log "$@" > /dev/null ;;
+process-left-behind)
+	setsid sleep 20 > /dev/null 2>&1 < /dev/null & ;;
+writes-into-repository)
+	echo cache > "$git_dir/history-reader-cache" ;;
+writes-into-home)
+	mkdir -p "$HOME/.cache/history-reader" ;;
+does-not-stop)
+	trap '' HUP TERM PIPE INT
+	read_history "$@"
+	cat "$output" 2> /dev/null
+	exec sleep 3 ;;
+order-by-date)
+	log_with 's/^--topo-order$/--date-order/' "$@"; exit ;;
+notes-ignored)
+	log_with 's/%N//' "$@"; exit ;;
+mailmap-ignored)
+	log_with 's/%aN <%aE>/%an <%ae>/; s/%cN <%cE>/%cn <%ce>/' "$@"; exit ;;
+only-part-of-a-large-history)
+	"$HISTORY_READER_REAL_GIT" log -n 100000 "$@"; exit ;;
+ends-early)
+	"$HISTORY_READER_REAL_GIT" log -n 40 "$@"; exit ;;
+esac
+
+read_history "$@"
+if [ "$status" = 0 ]; then
+	cat "$output"
+	exit
+fi
+case "$fault" in
+commits-twice-after-failure)
+	[ ! -s "$output" ] || { cat "$output"; echo; } ;;
+incomplete-after-failure)
+	[ ! -s "$output" ] || { cat "$output"; exit; } ;;
+nothing-after-failure)
+	[ ! -s "$output" ] || exit ;;
+message-when-left-to-git)
+	printf '\033[30;1Hhistory-reader: left to git' > /dev/tty ;;
+other-arguments-for-git)
+	exec git log --no-color "$@" ;;
+nothing-if-left-to-git)
+	[ -s "$output" ] || exit ;;
+esac
+git log "$@"

@@ -70,6 +70,18 @@ the exit status is 2 and the result worthless.
 `--check-itself` shows that a delay of so many milliseconds would be noticed.
 Files are in the cache of the operating system; a cold start is not measured.
 
+Testing the tests
+-----------------
+
+	test/history-reader/check-the-tests             # about half an hour
+	test/history-reader/check-the-tests --verbose order-by-date
+
+It runs them with programs in `stand-ins` instead of a reader: one that lets git
+do the work and has to be accepted, and many with one mistake each, which have
+to be found. For the screen tests, it builds an older tig-rs with a patch that
+runs a stand-in instead of `git log`. Add a mistake when a bug gets past the
+tests.
+
 Not covered
 -----------
 
