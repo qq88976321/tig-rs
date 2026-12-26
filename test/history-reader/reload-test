@@ -1,0 +1,56 @@
+#!/bin/sh
+#
+# Test that commits which are added, rewritten or taken away while tig runs are shown as without
+# the option.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=70
+export GIT_AUTHOR_DATE='1100000000 +0000' GIT_COMMITTER_DATE='1100000000 +0000'
+
+create_history "$work_dir" 50
+
+script=':save-display @-0.screen
+	:exec @git commit -q --allow-empty -m "added"
+	:refresh
+	:save-display @-added.screen
+	:save-view @-added.view
+	:exec @git commit -q --amend --allow-empty -m "rewritten"
+	:refresh
+	:save-display @-rewritten.screen
+	:exec @git repack -adq
+	:exec @git commit-graph write --reachable --no-progress
+	:refresh
+	:save-display @-packed.screen
+	:exec @git reset -q --hard HEAD~10
+	:refresh
+	:save-display @-reset.screen
+	:save-view @-reset.view
+	:exec @git checkout -q side
+	:refresh
+	:save-display @-other-branch.screen
+	:save-view @-other-branch.view
+	:exec @git merge -q -m "merged" main
+	:refresh
+	:save-display @-merged.screen
+	:save-view @-merged.view
+	:exec @git notes add -m "note" HEAD~1
+	:refresh
+	:save-display @-note.screen
+	:save-view @-note.view
+	:exec @git checkout -q --orphan new
+	:exec @git commit -q --allow-empty -m "alone"
+	:refresh
+	:save-display @-orphan.screen
+	:save-view @-orphan.view'
+
+for mode in manual after-command auto; do
+	settings="set refresh-mode = $mode"
+	compare_readers "$mode" "$script"
+done
+
+# Without a command to refresh.
+settings='set refresh-mode = after-command'
+compare_readers by-itself "$(printf '%s\n' "$script" | grep -v ':refresh')"

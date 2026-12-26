@@ -1,0 +1,87 @@
+#!/bin/sh
+#
+# Test that tig loads the history again with git if the reader fails, also after it has printed
+# commits: nothing is missing, and nothing is there twice.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=3100
+test_timeout 60
+
+everything=':save-display @.screen
+	:save-view @.view
+	:move-last-line
+	:save-display @-last.screen
+	:refresh
+	:save-display @-refreshed.screen
+	:save-view @-refreshed.view'
+
+# Take the commits $1... away from everybody but git, which finds them with this variable.
+hide_objects()
+{
+	for id in $("$real_git" -C "$work_dir" rev-parse "$@"); do
+		directory="$(printf '%s\n' "$id" | cut -c 1-2)"
+		"$real_git" -C "$work_dir" cat-file commit "$id" > content
+		GIT_OBJECT_DIRECTORY="$HOME/hidden" "$real_git" -C "$work_dir" hash-object -t commit -w --stdin < content > /dev/null
+		rm -f -- "$work_dir/.git/objects/$directory/$(printf '%s\n' "$id" | cut -c 3-)"
+	done
+}
+
+create_loose_history()
+{
+	rm -rf -- "$work_dir" hidden
+	mkdir -p hidden/pack
+	create_history "$work_dir" "$1"
+	mv -- "$work_dir"/.git/objects/pack pack
+	mkdir "$work_dir/.git/objects/pack"
+	for pack in pack/*.pack; do in_work_dir "$real_git" unpack-objects -q < "$pack"; done
+	rm -rf -- pack
+}
+
+assert_complete()
+{
+	in_work_dir git log --format=%s | sort > all-commits
+	sed -n 's/.*\(commit [0-9]*\)$/\1/p' < "$scenario-on.screen" | sort > "$scenario-commits"
+	assert_equals "$scenario-commits" strict 'commits are missing or there twice' < all-commits
+}
+
+executable 'git' <<END
+#!/bin/sh
+export GIT_ALTERNATE_OBJECT_DIRECTORIES="$HOME/hidden"
+exec "$real_git" "\$@"
+END
+
+# The commit-graph lets the reader begin before it has seen all commits.
+for hidden in 1 20 2000; do
+	create_loose_history 3000
+	in_work_dir "$real_git" commit-graph write --reachable
+	hide_objects "main~$hidden"
+	compare_readers "hidden-$hidden" "$everything"
+	assert_complete
+done
+
+create_loose_history 300
+hide_objects main~50
+compare_readers no-graph "$everything"
+assert_complete
+
+create_loose_history 300
+in_work_dir "$real_git" commit-graph write --reachable
+hide_objects main main~1 main~100
+compare_readers newest "$everything"
+assert_complete
+
+# What git cannot read either ends the same way, however that is.
+rm -f -- "$BIN_DIR/git"
+for graph in yes no; do
+	create_loose_history 300
+	[ "$graph" = no ] || in_work_dir "$real_git" commit-graph write --reachable
+	hide_objects main~200
+	[ "$graph" = yes ] || {
+		expected_status_code=1
+		expected_message='tig-rs: No revisions match the given arguments.'
+	}
+	compare_readers "damaged-graph-$graph" "$everything"
+done

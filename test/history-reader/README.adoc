@@ -10,7 +10,7 @@ git shows that it is wrong.
 Running
 -------
 
-They need Python 3 and git. Without
+They need Python 3, `tic` (for the screen tests), and git. Without
 `target/release/history-reader` everything is skipped, and says so.
 
 	cargo build --release
@@ -39,6 +39,11 @@ their seed. `--seed` starts at another seed for new random histories, and
 		 partial clones, settings, variables, and damaged files.
 |`repositories`	|Those given with `--repository`, which are only read. Other commits, objects and commit-graphs go into
 		 temporary repositories that borrow the objects.
+|`screens`	|The `*-test` files in this directory, which `run-tests.sh` runs
+		 too: tig-rs with and without the option, falling back, failing in
+		 the middle, changing the option, quitting while it loads.
+|`suite`	|All other screen tests, without and with the option, which must
+		 have the same results. Only with `--full` or `--layer suite`.
 |=============================================================================
 
 The reader's exit status is judged as follows. With 0 the output must be the

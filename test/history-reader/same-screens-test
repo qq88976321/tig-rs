@@ -1,0 +1,157 @@
+#!/bin/sh
+#
+# Test that everything looks and behaves the same with the option: several repositories, settings
+# and ways to use tig.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=24
+export COLUMNS=100
+
+moves=':save-display @-start.screen
+	:move-page-down
+	:save-display @-page-down.screen
+	:move-half-page-up
+	:move-down
+	:save-display @-half-page-up.screen
+	:move-last-line
+	:save-display @-last.screen
+	:move-first-line
+	:12
+	:save-display @-line-12.screen
+	:scroll-line-down
+	:scroll-right
+	:save-display @-scrolled.screen
+	:save-view @-moved.view'
+
+search=':/commit 1
+	:save-display @-found.screen
+	:find-next
+	:find-next
+	:save-display @-found-next.screen
+	:find-prev
+	:save-display @-found-previous.screen
+	:?merge
+	:save-display @-found-backwards.screen
+	:/no such commit
+	:save-display @-not-found.screen
+	:move-first-line
+	:move-next-merge
+	:save-display @-merge.screen
+	:goto HEAD~8
+	:save-display @-goto.screen'
+
+commits=':enter
+	:save-display @-opened.screen
+	:next
+	:save-display @-next.screen
+	:previous
+	:view-close
+	:save-display @-closed.screen
+	:5
+	:view-diff
+	:maximize
+	:save-display @-diff.screen
+	:save-view @-diff.view
+	:view-close
+	:save-display @-back.screen'
+
+views=':view-refs
+	:save-display @-refs.screen
+	:view-close
+	:view-log
+	:save-display @-log.screen
+	:save-view @-log.view
+	:view-close
+	:view-tree
+	:save-display @-tree.screen
+	:view-main
+	:save-display @-main.screen
+	:view-refs
+	:move-last-line
+	:enter
+	:save-display @-branch.screen
+	:save-view @-branch.view'
+
+toggles=':toggle date
+	:save-display @-date.screen
+	:toggle author
+	:save-display @-author.screen
+	:toggle id
+	:save-display @-id.screen
+	:toggle commit-title-graph
+	:save-display @-graph.screen
+	:toggle commit-title-refs
+	:save-display @-refs.screen
+	:toggle commit-order
+	:save-display @-order.screen
+	:toggle commit-order
+	:save-display @-order-again.screen
+	:toggle show-notes
+	:save-display @-notes.screen
+	:toggle line-number
+	:save-display @-numbers.screen
+	:sort-field
+	:save-display @-sorted.screen
+	:save-view @-toggled.view'
+
+all_scripts()
+{
+	repository_name="$1"; shift
+	for script in moves search commits views toggles; do
+		compare_readers "$repository_name-$script" "$(eval "printf '%s\n' \"\$$script\"")" "$@"
+	done
+}
+
+settings='set main-view-commit-title-overflow = 40'
+create_history "$work_dir" 90
+all_scripts merges
+
+settings='set main-view = line-number:no,interval=5 id:yes date:relative author:email commit-title:yes,graph=v1,refs,overflow=no
+set line-graphics = ascii
+set vertical-split = yes
+set mailmap = no'
+all_scripts other-columns
+
+settings='set main-view = date:custom,format="%Y" author:abbreviated commit-title:graph=no
+set show-changes = no
+set show-notes = no
+set commit-order = date'
+all_scripts no-graph
+
+settings='set commit-order = topo
+set start-on-head = yes
+set main-options = -n 30
+set focus-child = no'
+all_scripts limited
+
+# A repository with files that are not committed, and one that git has made otherwise.
+settings=''
+in_work_dir sh -c 'echo changed > file1; echo new > file9; git add file9; echo untracked > other'
+all_scripts changes
+
+for archive in repo-one repo-two; do
+	[ -e "$base_dir/files/$archive.tgz" ] || continue
+	rm -rf -- "$work_dir"
+	mkdir "$work_dir"
+	git_clone "$archive"
+	all_scripts "$archive"
+done
+
+require_python
+rm -rf -- "$work_dir"
+"$python" "$lib_dir/make_repository.py" odd "$work_dir"
+settings='set line-graphics = utf-8'
+all_scripts odd
+export LINES=1500
+compare_readers odd-completely ':save-display @.screen
+	:save-view @.view'
+
+for shape in crossing octopus roots; do
+	rm -rf -- "$work_dir"
+	"$python" "$lib_dir/make_repository.py" "$shape" "$work_dir"
+	LINES=320 compare_readers "$shape" ':save-display @.screen
+		:save-view @.view'
+done

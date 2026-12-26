@@ -1,0 +1,92 @@
+#!/bin/sh
+#
+# Test that tig reads the history itself where the reader supports the repository, wherever it is
+# started, and that nothing changes without the option.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=80
+
+record_git
+everything=':save-display @.screen
+	:move-last-line
+	:save-display @-last.screen
+	:save-view @.view'
+
+create_history "$work_dir" 60
+compare_readers branch "$everything"
+assert_served
+
+# The commands of tig without the option, which must stay as they are.  They are sorted, as tig does
+# not wait for one of them before it runs the next.
+sed 's/ $//' < branch-off.git-calls | LC_ALL=C sort > commands
+assert_equals 'commands' strict <<'END'
+config --list
+log --encoding=UTF-8 --topo-order --date=raw --parents --no-color --show-notes --pretty=format:commit %m %H %P%x00%aN <%aE> %ad%x00%cN <%cE> %cd%x00%s%x00%N%x03 --
+rev-parse --git-dir --is-inside-work-tree --show-cdup --show-prefix HEAD --symbolic-full-name HEAD
+show-ref --head --dereference
+status --porcelain -z --untracked-files=normal --
+END
+use_reader git
+forget_git_calls
+tig_script no "$(printf '%s\n' "$everything" | sed 's/@/no/g')"
+test_tig
+sed 's/ $//' < git-calls | LC_ALL=C sort > no-commands
+assert_equals 'no-commands' strict "set history-reader = git" < commands
+assert_equals 'no.screen' strict < branch-off.screen
+
+compare_readers head "$everything" HEAD
+assert_served
+
+in_work_dir git pack-refs --all
+in_work_dir git repack -adq
+in_work_dir git commit -q --allow-empty -m 'newer than the pack'
+compare_readers packed "$everything"
+assert_served
+
+in_work_dir git commit-graph write --reachable
+in_work_dir git commit -q --allow-empty -m 'newer than the commit-graph'
+compare_readers graph "$everything"
+assert_served
+
+in_work_dir sh -c 'echo "Mapped <mapped@example.org> <a1@example.net>" > .mailmap'
+compare_readers mailmap "$everything"
+assert_served
+grep -c Mapped < mailmap-on.screen > mailmap-count || :
+[ "$(cat mailmap-count)" -gt 5 ] || die "The mailmap was not used"
+
+in_work_dir git checkout -q --detach HEAD~5
+compare_readers detached "$everything"
+assert_served
+
+mkdir -p "$work_dir/some/directory"
+(
+	repository=work-dir
+	work_dir=work-dir/some/directory
+	compare_readers subdirectory "$everything"
+	assert_served
+)
+
+in_work_dir git worktree add -q "$HOME/linked" side
+(
+	repository=linked
+	work_dir=linked
+	compare_readers worktree "$everything"
+	assert_served
+)
+
+settings='set commit-graph-cache = yes'
+rm -rf -- "$work_dir"
+create_history "$work_dir" 11000
+compare_readers cache "$everything"
+assert_served
+tries=0
+until find "$HOME/.cache" -name commit-graph-chain 2> /dev/null | grep -q .; do
+	tries="$((tries + 1))"
+	[ "$tries" -lt 100 ] || die "No commit-graph was written"
+	sleep 0.1
+done
+compare_readers cached "$everything"
+assert_served

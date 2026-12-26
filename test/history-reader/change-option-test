@@ -1,0 +1,66 @@
+#!/bin/sh
+#
+# Test that the option can be changed while tig runs, and that the next load uses the new value.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=70
+
+# A line for each time that git reads the history, and for each step of the script.
+executable 'git' <<END
+#!/bin/sh
+case "\$*" in log*'--pretty=format:commit %m'*) echo 'git log' >> "$HOME/events" ;; esac
+exec "$real_git" "\$@"
+END
+executable 'step' <<END
+#!/bin/sh
+echo "step \$*" >> "$HOME/events"
+END
+
+create_history "$work_dir" 50
+
+# Only when the script says so.
+settings='set refresh-mode = manual'
+
+change_twice()
+{
+	tig_script "$1" "
+		:save-display $1-start.screen
+		:exec @step set $2
+		:set history-reader = $2
+		:refresh
+		:save-display $1-changed.screen
+		:exec @step set $3
+		:set history-reader = $3
+		:refresh
+		:save-display $1-back.screen
+	"
+	rm -f -- events
+	test_tig
+	mv -- events "$1.events"
+}
+
+use_reader ''
+change_twice from-off builtin git
+assert_equals 'from-off.events' strict <<END
+git log
+step set builtin
+step set git
+git log
+END
+
+use_reader builtin
+change_twice from-on git builtin
+assert_equals 'from-on.events' strict <<END
+step set git
+git log
+step set builtin
+END
+
+for screen in from-off-changed from-off-back from-on-start from-on-changed from-on-back; do
+	assert_equals "$screen.screen" strict < from-off-start.screen
+done
+assert_equals 'from-off.stderr' < /dev/null
+assert_equals 'from-on.stderr' < /dev/null

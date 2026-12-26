@@ -1,0 +1,76 @@
+#!/bin/sh
+#
+# Test that tig shows the same as without the option, and without a message, where the reader may
+# leave the history to git: then git gets the same command.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=60
+
+record_git
+everything=':save-display @.screen
+	:move-last-line
+	:save-display @-last.screen
+	:save-view @.view'
+
+compare()
+{
+	compare_readers "$1" "$everything" "$2" ${3:+"$3"} ${4:+"$4"}
+	assert_like_reader
+}
+
+create_history pristine 40
+
+start()
+{
+	rm -rf -- "$work_dir"
+	cp -a pristine "$work_dir"
+}
+
+start
+compare all --all
+compare order --date-order
+compare author-order --author-date-order
+compare reversed --reverse
+compare limited -n 7
+compare author --author='Author 3'
+compare range side..main
+compare boundary --boundary side..main
+compare paths -- file1
+compare search --grep='commit 1'
+compare first-parent --first-parent
+compare no-merges --no-merges
+compare tag v1.0
+
+in_work_dir git notes add -m 'a note' HEAD~2
+compare notes HEAD
+grep -c 'main-annotated' < notes-on.view > note-count || :
+echo 1 | assert_equals 'note-count'
+
+start
+in_work_dir git replace --graft HEAD~4 HEAD~9
+compare replaced HEAD
+
+start
+in_work_dir git rev-parse HEAD~6 > "$work_dir/.git/shallow"
+compare shallow HEAD
+
+start
+in_work_dir git config log.showSignature true
+in_work_dir git config i18n.logOutputEncoding ISO-8859-1
+compare settings HEAD
+
+rm -rf -- "$work_dir"
+"$real_git" clone -q --bare pristine "$work_dir"
+compare bare HEAD
+
+rm -rf -- "$work_dir"
+"$real_git" init -q --object-format=sha256 -- "$work_dir"
+for number in 1 2 3; do in_work_dir git commit -q --allow-empty -m "sha256 $number"; done
+compare sha256 HEAD
+
+rm -rf -- "$work_dir"
+"$real_git" init -q -- "$work_dir"
+compare_readers unborn "$everything"

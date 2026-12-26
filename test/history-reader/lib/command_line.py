@@ -13,11 +13,13 @@ import contract
 import histories
 import repositories
 import special
+import whole_suite
 from harness import ROOT, Suite
 from runner import Clock, report, run_cases
 
 LAYERS = {"contract": contract.cases, "small": histories.small_histories, "random": histories.random_histories, "special": special.cases,
-          "repositories": repositories.cases}
+          "repositories": repositories.cases, "screens": whole_suite.screen_tests, "suite": whole_suite.cases}
+ONLY_IN_FULL_MODE = {"suite"}
 DEFAULT_READER = os.path.join(ROOT, "target/release/history-reader")
 
 
@@ -61,6 +63,10 @@ def temporary_directory(keep):
     return directory
 
 
+def default_layers(full):
+    return [layer for layer in LAYERS if full or layer not in ONLY_IN_FULL_MODE]
+
+
 def main(arguments=None):
     options = parse(arguments)
     if not os.path.exists(options.reader):
@@ -72,7 +78,7 @@ def main(arguments=None):
         suite = Suite(os.path.abspath(git), os.path.abspath(options.reader), temporary_directory(options.keep), options.full)
         suite.seed, suite.keep, suite.repositories = options.seed, options.keep, options.repository
         print(f"git {suite.version}, {'full' if options.full else 'quick'} mode", flush=True)
-        cases = [case for layer in options.layer or LAYERS for case in LAYERS[layer](suite)]
+        cases = [case for layer in options.layer or default_layers(options.full) for case in LAYERS[layer](suite)]
         counts, failures = run_cases(cases, options.jobs, options.only, options.verbose)
         for change in suite.changed_copies():
             counts["contract"]["failed"] += 1

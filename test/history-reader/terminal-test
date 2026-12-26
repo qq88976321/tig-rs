@@ -1,0 +1,14 @@
+#!/bin/sh
+#
+# Test what happens while a large history still loads: moving, refreshing, changing the option,
+# quitting and closing the terminal.  See lib/terminal_tests.py.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+require_python
+
+"$python" "$lib_dir/terminal_tests.py" "$(command -v tig)" > output 2>&1 || :
+cat < output >> .test-result
+grep -q '^ *\[\(OK\|FAIL\)\]' < output || printf '[FAIL] the test itself failed\n' >> .test-result
+grep '^\[FAIL\]\|Error' < output || :

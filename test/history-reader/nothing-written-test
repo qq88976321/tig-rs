@@ -1,0 +1,52 @@
+#!/bin/sh
+#
+# Test that neither the repository nor the home directory is changed, and that no process is left.
+
+. libtest.sh
+. libgit.sh
+. "$source_dir/libreader.sh"
+
+export LINES=20
+
+list_files()
+{
+	# The time of a directory changes with the locks that git uses for the index, option or not.
+	find "$work_dir" "$HOME/.cache" "$HOME/.config" "$HOME/.local" \( -type d -printf '%p %m\n' \) -o -printf '%p %y %m %s %T@\n' 2> /dev/null | sort
+}
+
+create_history "$work_dir" 500
+# Git updates the index when it finds files that are as new as the index.
+touch -d '2001-01-01' "$work_dir"/file*
+in_work_dir git update-index --refresh
+use_reader ''
+tig_script prepare ':save-display off.screen'
+test_tig
+list_files > before
+
+export HISTORY_READER_TEST_RUN="$$-$HOME"
+use_reader builtin
+for state in ordinary notes; do
+	tig_script "$state" "
+		:save-display $state.screen
+		:refresh
+		:view-refs
+		:view-close
+		:refresh"
+	test_tig
+	list_files > "after-$state"
+	assert_equals "after-$state" strict < before
+	assert_equals "$state.stderr" < /dev/null
+
+	# The timeout of test_tig needs a second to notice that tig has ended.
+	sleep 1.5
+	grep -lsa "HISTORY_READER_TEST_RUN=$HISTORY_READER_TEST_RUN" /proc/[0-9]*/environ > "left-$state.all" || :
+	for environ in $(cat "left-$state.all"); do
+		process="$(basename "$(dirname "$environ")")"
+		[ "$process" = "$$" ] || ! kill -0 "$process" 2> /dev/null || tr '\0' ' ' < "/proc/$process/cmdline"
+	done | grep -v '^grep ' > "left-$state" || :
+	assert_equals "left-$state" < /dev/null
+
+	in_work_dir git notes add -f -m note HEAD~3
+	list_files > before
+done
+assert_equals 'ordinary.screen' strict < off.screen
