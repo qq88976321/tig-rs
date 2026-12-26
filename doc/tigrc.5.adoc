@@ -315,8 +315,10 @@ The following variables can be set:
 	the old version for removed lines and in the new version for all others.
 	Lines that are not part of a file have no number. Needs the column to be
 	enabled, for example with `set diff-view = line-number:yes,interval=1
-	text`. The view title and `:<number>` still count the lines of the view.
-	Has no effect on word diffs. Off by default.
+	text`. `:<number>` then goes to that line in the new version of the file
+	that the cursor is in, or to the closest one that the diff shows. The
+	view title still counts the lines of the view. Has no effect on word
+	diffs. Off by default.
 
 'ignore-space' (mixed) [no|all|some|at-eol|<bool>]::
 

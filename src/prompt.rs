@@ -20,6 +20,7 @@ use crate::argv::{
     argv_from_string_no_quotes, argv_to_string, argv_to_string_quoted, Argv,
 };
 use crate::curses::{curs_set, wmove, COLS, KEY_BACKSPACE, KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_RIGHT, KEY_UP, OK};
+use crate::diff::{goto_file_line, shows_file_line_numbers};
 use crate::display::{
     display, enable_mouse, get_input, is_script_executing, open_external_viewer, open_script_opt, redraw_display, report_clear,
     resize_display, save_display, save_view, status_win,
@@ -621,13 +622,17 @@ fn run_prompt_command_do(view: Option<V>, argv: &[&[u8]]) -> Request {
 
     if string_isnumber(cmd) {
         let view = prompt_view(view);
+        let file_lines = shows_file_line_numbers(view);
+        let last = if file_lines { i32::MAX } else { numbered_lines(view) as i32 };
         let mut lineno = 0;
 
-        if parse_int(&mut lineno, cmd, 0, numbered_lines(view) as i32) == SUCCESS {
+        if parse_int(&mut lineno, cmd, 0, last) != SUCCESS {
+            report!("Unable to parse '%s' as a line number", cmd);
+        } else if file_lines {
+            goto_file_line(view, lineno as u32);
+        } else {
             select_view_line(view, view_line_of(view, lineno as usize));
             report_clear();
-        } else {
-            report!("Unable to parse '%s' as a line number", cmd);
         }
     } else if iscommit(cmd) {
         goto_id(prompt_view(view), cmd, true, true);

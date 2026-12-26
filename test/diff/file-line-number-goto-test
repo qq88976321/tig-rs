@@ -1,0 +1,150 @@
+#!/bin/sh
+#
+# With diff-file-line-number, :<number> goes to that line of the current file.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=60
+export LINES=8
+
+tigrc <<EOF
+set line-graphics = ascii
+set wrap-lines = true
+set diff-file-line-number = true
+set diff-view = line-number:yes,interval=1 text
+set stage-view = line-number:yes,interval=1 text
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	seq 1 100 > a
+	seq 1 100 | sed 's/^51$/a long line that does not fit into the view and is therefore wrapped/' > b
+	seq 1 5 > deleted
+	printf '\0' > binary
+	git add .
+	git_commit -m 'Initial commit'
+	sed -e 's/^10$/ten\nten and a half/' -e '/^50$/d' a > a.new
+	sed -e 's/^10$/ten\nten and a half/' -e '/^50$/d' b > b.new
+	mv a.new a
+	mv b.new b
+	printf '\0\0' > binary
+	git rm -q deleted
+	git_commit -am 'Change'
+
+	seq 1 30 > untracked
+}
+
+# The title tells the view line that the cursor is on.
+steps '
+	:12
+	:save-display first-file.screen
+	:/diff --git a.b
+	:51
+	:save-display wrapped.screen
+	:50
+	:save-display after-removed.screen
+	:30
+	:save-display closest.screen
+	:/diff --git a.deleted
+	:2
+	:save-display deleted.screen
+	:/diff --git a.binary
+	:3
+	:save-display binary.screen
+	:toggle diff-file-line-number
+	:12
+	:save-display view-numbers.screen
+'
+test_tig show HEAD
+
+steps '
+	:/untracked$
+	:enter
+	:maximize
+	:20
+	:save-display untracked.screen
+'
+test_tig status
+
+assert_equals 'first-file.screen' <<EOF
+ 10| -10
+ 10| +ten
+ 11| +ten and a half
+ 12|  11
+ 13|  12
+ 14|  13
+[diff] Changes to 'a' - line 27 of 73                    39%
+EOF
+
+assert_equals 'wrapped.screen' <<EOF
+ 49|  48
+ 50|  49
+ 50| -50
+ 51|  a long line that does not fit into the view and is the
+   | refore wrapped
+ 52|  52
+[diff] Changes to 'b' - line 57 of 73                    79%
+EOF
+
+assert_equals 'after-removed.screen' <<EOF
+ 49|  48
+ 50|  49
+ 50| -50
+ 51|  a long line that does not fit into the view and is the
+   | refore wrapped
+ 52|  52
+[diff] Changes to 'b' - line 55 of 73                    79%
+EOF
+
+assert_equals 'closest.screen' <<EOF
+ 11| +ten and a half
+ 12|  11
+ 13|  12
+ 14|  13
+   | @@ -47,7 +48,6 @@
+ 48|  47
+[diff] Changes to 'b' - line 51 of 73                    71%
+EOF
+
+assert_equals 'deleted.screen' <<EOF
+   | +++ /dev/null
+   | @@ -1,5 +0,0 @@
+  1| -1
+  2| -2
+  3| -3
+  4| -4
+[diff] Changes to '/dev/null' - line 70 of 73            98%
+EOF
+
+assert_equals 'binary.screen' <<EOF
+   | refore wrapped
+ 52|  52
+ 53|  53
+   | diff --git a/binary b/binary
+   | index f76dd23..09f370e 100644
+   | Binary files a/binary and b/binary differ
+[diff] 296d5662f7a343262e34ce62a6d7b4140dfbd610 - line 6 85%
+EOF
+
+assert_equals 'view-numbers.screen' <<EOF
+  9| ---
+ 10|  a       |   4 ++--
+ 11|  b       |   4 ++--
+ 12|  binary  | Bin 1 -> 2 bytes
+ 13|  deleted |   5 -----
+ 14|  4 files changed, 4 insertions(+), 9 deletions(-)
+[diff] Press '<Enter>' to jump to file diff - line 12 of 18%
+EOF
+
+assert_equals 'untracked.screen' <<EOF
+ 17| 17
+ 18| 18
+ 19| 19
+ 20| 20
+ 21| 21
+ 22| 22
+[stage] Untracked file untracked - line 20 of 30         73%
+EOF

@@ -469,6 +469,49 @@ pub fn set_file_lineno(mut view: V, line: usize, lineno: u32) {
     view_column_info_update(view, line);
 }
 
+/// The lines of the diff of the file that `line` is in, or of the next file if it is in none.
+fn diff_file_lines(view: V, line: usize) -> Option<Range<usize>> {
+    let has_header = view.line.iter().any(|line| line.type_ == LINE_DIFF_HEADER);
+
+    if !has_header {
+        /* The stage view shows the bare content of an untracked file. */
+        return Some(0..view.lines());
+    }
+
+    let start = find_prev_line_in_commit_by_type(view, line, LINE_DIFF_HEADER)
+        .or_else(|| find_next_line_by_type(view, line, LINE_DIFF_HEADER))?;
+    let is_next_file = |line: &Line| line.type_ == LINE_DIFF_HEADER && !line.wrapped();
+    let length = view.line[start + 1..].iter().position(is_next_file);
+
+    Some(start..length.map_or(view.lines(), |length| start + 1 + length))
+}
+
+/// Go to line `lineno` of the new version of the file that the cursor is in, or to the
+/// closest one that the diff shows.  A deleted file only has lines of the old version.
+pub fn goto_file_line(view: V, lineno: u32) {
+    let lines = diff_file_lines(view, view.pos.lineno).unwrap_or_default();
+    let number = |line: usize| view.boxes.file_lineno(view.line[line].data);
+    let closest = |in_new_version: bool| {
+        lines
+            .clone()
+            .filter(|&line| number(line) != 0 && diff_line_has_new(&view.line[line]) == in_new_version)
+            .min_by_key(|&line| number(line).abs_diff(lineno))
+    };
+
+    let Some(line) = closest(true).or_else(|| closest(false)) else {
+        report!("The diff shows no lines of this file");
+        return;
+    };
+    let found = number(line);
+
+    select_view_line(view, line);
+    if found == lineno {
+        report_clear();
+    } else {
+        report!("Line %d is not part of the diff, the closest one is %d", lineno, found);
+    }
+}
+
 /// Add one line of the diff, `highlight` being the part marked by the built-in highlighter.
 fn diff_read_line(view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
     let line = view.lines();

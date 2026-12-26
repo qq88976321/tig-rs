@@ -524,7 +524,9 @@ Prompt
 [frame="none",grid="none",cols="2<,8<",options="header"]
 |=============================================================================
 |Key			|Action
-|:<number>		|Jump to the specific line number, e.g. `:80`.
+|:<number>		|Jump to the specific line number, e.g. `:80`. In a diff
+			 with `diff-file-line-number` enabled, the number of a
+			 line in the current file.
 |:<sha>			|Jump to a specific commit, e.g. `:2f12bcc`.
 |:<x>			|Execute the corresponding key binding, e.g. `:q`.
 |:!<command>		|Execute a system command in a pager, e.g. `:!git log -p`.
