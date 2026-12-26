@@ -15,6 +15,7 @@
 //! shared with the reflog and stash views.
 
 use crate::argv::{argv_append, argv_parse_rev_flag, RevFlags};
+use crate::commit_graph_cache::update_commit_graph_cache;
 use crate::diff::{diff_view, open_diff_view};
 use crate::display::{display, view_is_displayed};
 use crate::draw::redraw_view;
@@ -781,6 +782,9 @@ pub fn main_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool 
 
         if let Some(graph) = view.private::<MainState>().graph.as_deref_mut() {
             graph.done_rendering();
+        }
+        if !force_stop {
+            update_commit_graph_cache(view.lines());
         }
         return true;
     };

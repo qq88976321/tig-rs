@@ -80,6 +80,8 @@ pub struct Options {
     pub blame_view: *mut ViewColumn,
     /// `opt_blob_view` (`view_settings`)
     pub blob_view: *mut ViewColumn,
+    /// `commit-graph-cache` (`bool`, not in upstream)
+    pub commit_graph_cache: bool,
     /// `opt_commit_order` (`enum commit_order`)
     pub commit_order: CommitOrder,
     /// `opt_diff_context` (`int`)
@@ -209,6 +211,7 @@ impl Options {
             blame_options: Argv::new(),
             blame_view: std::ptr::null_mut(),
             blob_view: std::ptr::null_mut(),
+            commit_graph_cache: false,
             commit_order: CommitOrder::AUTO,
             diff_context: 0,
             /* Not in the system-wide tigrc of older tig packages, which replaces the
@@ -395,6 +398,7 @@ macro_rules! option_info_table {
         OptionInfo::new("blame_options", "const char **", OptionValue::Args(&mut $opt.blame_options), ViewFlag::from_bits(ViewFlag::BLAME_LIKE.bits())),
         OptionInfo::new("blame_view", "view_settings", OptionValue::ViewSettings(&mut $opt.blame_view), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("blob_view", "view_settings", OptionValue::ViewSettings(&mut $opt.blob_view), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
+        OptionInfo::new("commit_graph_cache", "bool", OptionValue::Bool(&mut $opt.commit_graph_cache), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("commit_order", "enum commit_order", OptionValue::Enum(&mut $opt.commit_order as *mut CommitOrder as *mut i32), ViewFlag::from_bits(ViewFlag::LOG_LIKE.bits())),
         OptionInfo::new("diff_context", "int", OptionValue::Int(&mut $opt.diff_context), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
         OptionInfo::new("diff_indicator", "bool", OptionValue::Bool(&mut $opt.diff_indicator), ViewFlag::from_bits(ViewFlag::DIFF_LIKE.bits())),
@@ -459,7 +463,7 @@ macro_rules! option_info_table {
 }
 
 /// Number of `OPTION_INFO` entries.
-pub const OPTION_INFO_SIZE: usize = 63;
+pub const OPTION_INFO_SIZE: usize = 64;
 
 /// A fresh expansion of `OPTION_INFO` over the global options (what C spells
 /// `struct option_info x[] = { OPTION_INFO(DEFINE_...) }`), e.g. for prompt.c's

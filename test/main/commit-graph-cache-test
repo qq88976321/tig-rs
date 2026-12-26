@@ -1,0 +1,141 @@
+#!/bin/sh
+#
+# Test that commit-graph-cache keeps a commit-graph in the cache directory and gives it to git.
+
+. libtest.sh
+. libgit.sh
+
+export LINES=8
+
+real_git="$(command -v git)"
+executable 'git' <<EOF
+#!/bin/sh
+[ "\$1" = log ] && echo "log \$GIT_ALTERNATE_OBJECT_DIRECTORIES" | sed "s#$HOME#HOME#; s#-[0-9a-f]\{16\}/#-ID/#" >> "$HOME/git-log-calls"
+[ "\$1" = commit-graph ] && [ -e "$HOME/git-hangs" ] && echo started >> "$HOME/hanging-writes" && exec sleep 60.0815
+exec "$real_git" "\$@"
+EOF
+
+tigrc <<EOF
+set main-view = id:no date:no author:no commit-title:yes,graph,refs=no
+EOF
+
+import_commits()
+{
+	branch="$1"; count="$2"; parent="${3:-}"
+	awk -v branch="$branch" -v count="$count" -v parent="$parent" 'BEGIN {
+		for (i = 1; i <= count; i++) {
+			title = branch " " i
+			printf "commit refs/heads/%s\ncommitter C <c@example.net> %d +0000\ndata %d\n%s\n", branch, 1000000000 + i, length(title), title
+			if (i == 1 && parent) printf "from %s\n", parent
+			print ""
+		}
+	}' | git -C "$work_dir" fast-import --quiet --force
+}
+
+wait_for_cache()
+{
+	tries=0
+	until [ -s "$1" ] && ! find "$HOME" -name '*.lock' | grep -q . ; do
+		tries="$((tries + 1))"
+		[ "$tries" -lt 100 ] || die "No commit-graph was written to $1"
+		sleep 0.1
+	done
+}
+
+run_tig()
+{
+	rm -f -- "$HOME/git-log-calls"
+	tig_script "$1" ":save-display $1.screen"
+	test_tig HEAD
+	assert_equals "$1.stderr" < /dev/null
+}
+
+git init -q -- "$work_dir"
+git_config
+git -C "$work_dir" symbolic-ref HEAD refs/heads/main
+
+import_commits main 9999
+
+# Off by default, and not used for small repositories.
+import_commits big 10000
+git -C "$work_dir" symbolic-ref HEAD refs/heads/big
+run_tig disabled
+git -C "$work_dir" symbolic-ref HEAD refs/heads/main
+echo 'set commit-graph-cache = yes' >> "$HOME/.tigrc"
+run_tig small
+sleep 0.5
+assert_not_exists "$HOME/.cache"
+
+# Written after the first start, without touching the repository, and used by the second.
+git -C "$work_dir" symbolic-ref HEAD refs/heads/big
+run_tig first
+echo 'log ' | assert_equals 'git-log-calls'
+cache="$(echo "$HOME"/.cache/tig-rs/commit-graphs/"${work_dir##*/}"-*/objects)"
+chain="$cache/info/commit-graphs/commit-graph-chain"
+wait_for_cache "$chain"
+run_tig second
+echo "log HOME/.cache/tig-rs/commit-graphs/${work_dir##*/}-ID/objects" | assert_equals 'git-log-calls'
+assert_equals 'second.screen' < disabled.screen
+assert_equals 'first.screen' < disabled.screen
+head -n 1 "$HOME/.cache/tig-rs/CACHEDIR.TAG" > tag
+echo 'Signature: 8a477f597d28d172789f06886806bc55' | assert_equals 'tag'
+stat -c %a "$HOME/.cache/tig-rs" > mode
+echo 700 | assert_equals 'mode'
+assert_not_exists "$work_dir/.git/objects/info/commit-graphs"
+assert_not_exists "$work_dir/.git/objects/info/commit-graph"
+
+# A commit that is not in the cache yet is shown, and added to the cache.
+import_commits big 1 refs/heads/big^0
+before="$(cat "$chain")"
+run_tig outdated
+head -n 1 outdated.screen > outdated-first
+grep -c 'big 1$' < outdated-first > outdated-count || :
+echo 1 | assert_equals 'outdated-count'
+tries=0
+while [ "$(cat "$chain")" = "$before" ] && [ "$tries" -lt 100 ]; do
+	tries="$((tries + 1))"
+	sleep 0.1
+done
+[ "$(cat "$chain")" != "$before" ] && echo updated > update-state || echo unchanged > update-state
+echo updated | assert_equals 'update-state'
+
+# Closing the terminal does not interrupt the first write.
+rm -rf -- "$HOME/.cache"
+executable 'nice' <<EOF
+#!/bin/sh
+sleep 1
+exec "\$@"
+EOF
+tig_script hangup ''
+(cd "$work_dir" && script -qec 'tig HEAD' /dev/null < /dev/null > /dev/null 2>&1)
+wait_for_cache "$chain"
+rm -f -- "$BIN_DIR/nice"
+
+# A write that does not finish is ended, and not tried again right away.
+rm -rf -- "$HOME/.cache"
+real_timeout="$(command -v timeout)"
+executable 'timeout' <<EOF
+#!/bin/sh
+shift
+exec "$real_timeout" 1 "\$@"
+EOF
+touch "$HOME/git-hangs"
+run_tig hanging
+run_tig while-hanging
+sleep 1.5
+pgrep -f "^sleep 60.0815$" > left-running || :
+assert_equals 'left-running' < /dev/null
+run_tig after-hanging
+sleep 0.5
+echo started | assert_equals 'hanging-writes'
+rm -f -- "$HOME/git-hangs"
+touch -d '2 days ago' "$cache/unfinished"
+run_tig retry
+wait_for_cache "$chain"
+sleep 0.2
+assert_not_exists "$cache/unfinished"
+
+# A commit-graph of the repository itself makes the cache unnecessary.
+git -C "$work_dir" commit-graph write --reachable --no-progress
+run_tig own
+echo 'log ' | assert_equals 'git-log-calls'

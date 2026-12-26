@@ -35,6 +35,7 @@ use crate::display::{
 };
 use crate::draw::{draw_view_line, redraw_view, redraw_view_dirty, redraw_view_from};
 use crate::graph::{Graph, GraphCanvas};
+use crate::commit_graph_cache::commit_graph_cache_env;
 use crate::io::{
     default_encoding, encoding_convert, io_can_read, io_done, io_eof, io_error, io_exec, io_get, io_kill, io_run_buf, io_strerror, Encoding, Io,
     IO_RD, IO_RD_FORWARD_STDIN, IO_RD_WITH_STDERR,
@@ -1663,8 +1664,9 @@ pub fn view_exec(mut view: V, flags: OpenFlags) -> bool {
         }
     }
 
+    let env = if view == crate::main_view::main_view() { commit_graph_cache_env() } else { Vec::new() };
     let this = view;
-    io_exec(&mut view.io, IO_RD, this.dir.as_deref(), &[], &argv[..], io_flags)
+    io_exec(&mut view.io, IO_RD, this.dir.as_deref(), &env, &argv[..], io_flags)
 }
 
 /// C `begin_update(view, dir, argv, flags)`; `argv` `None` is C `NULL` (keep `view.argv`).

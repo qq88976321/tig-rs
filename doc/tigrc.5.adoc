@@ -418,6 +418,17 @@ The following variables can be set:
 	show the elapsed loading time in its title. Enabled by default. When
 	disabled, the previous contents remain visible until new output arrives.
 
+'commit-graph-cache' (bool)::
+
+	Whether to keep a commit-graph (see `git-commit-graph(1)`) of
+	repositories with at least 10,000 commits that have none of their own.
+	With it, the main view shows the first commits at once instead of after
+	the whole history has been read. It is written in the background after
+	the main view has been loaded, used from the next start on, and updated
+	at every start. The files are stored in `$XDG_CACHE_HOME/tig-rs`, or
+	`~/.cache/tig-rs` if the variable is not set, and never in the repository;
+	they can be deleted at any time. Disabled by default.
+
 'terminal-title' (bool)::
 
 	Whether to set the title of the terminal window to `tig (<repo>): <view>`

@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh
 The program is called `tig-rs`, so it does not get in the way of an installed `tig`. Both read
 `~/.tigrc`, and tig-rs also has [a file of its own](#configuration). To run it as `tig`, add
 `alias tig=tig-rs` to your shell's configuration. To uninstall, delete the installed `tig-rs`
-file.
+file and [the cache](#clearing-the-cache), if you turned it on.
 
 macOS, other CPU architectures and musl-based systems such as Alpine are not supported.
 
@@ -105,11 +105,60 @@ Loading the complete history of the Linux kernel (1.5 million commits):
 | **tig-rs** without commit graph | 0.03 s | 17.3 s | 214 MB | 607 MB |
 
 [bench/TUI-COMPARISON.md](bench/TUI-COMPARISON.md) has the method, smaller repositories and
-what the numbers do not cover. Two settings help in large repositories:
+what the numbers do not cover. Two settings in `~/.tigrc` help in large repositories:
 
-- `git commit-graph write --reachable`, once per repository, lets git deliver the first commits
-  much sooner.
-- `set main-view-commit-title-graph = no` in `~/.tigrc` turns the commit graph off.
+- `set commit-graph-cache = yes` shows the first commits at once, see below.
+- `set main-view-commit-title-graph = no` turns the drawing of the commit graph off.
+
+## Commit-graph cache
+
+To draw the graph, git has to read the whole history before tig-rs can show anything, unless the
+repository has a [commit-graph](https://git-scm.com/docs/git-commit-graph), an index that
+`git clone` does not create. Let tig-rs keep one for you, with this in
+`~/.config/tig-rs/config`:
+
+```
+set commit-graph-cache = yes
+```
+
+In the Linux kernel's repository the first commit then appears after 0.05 instead of 16 seconds,
+and everything is loaded after 21 instead of 28 seconds.
+
+- It is off by default. It applies to repositories with at least 10,000 commits that have no
+  commit-graph of their own.
+- The cache is written in the background after the main view has loaded, and used from the next
+  start on. For the kernel this takes about 17 seconds, 1.4 GB of memory and 88 MB of disk
+  space; for a history of 80,000 commits less than a second and 5 MB. Later starts only add the
+  new commits. If it takes more than 10 minutes, tig-rs gives up and tries again after a day.
+- Nothing is written to the repository. `git commit-graph write --reachable` creates a
+  commit-graph there instead, which speeds up git itself as well; tig-rs then uses that one.
+
+### Clearing the cache
+
+The files are in `$XDG_CACHE_HOME/tig-rs`, or `~/.cache/tig-rs` if that variable is not set.
+They only hold what git can compute again, so you can delete them at any time, even while tig-rs
+is running:
+
+```sh
+du -sh "${XDG_CACHE_HOME:-$HOME/.cache}"/tig-rs/commit-graphs/*   # size per repository
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}"/tig-rs/commit-graphs/linux-*   # one repository
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/tig-rs"   # everything
+```
+
+To stop using the cache, also remove the option from your configuration; otherwise tig-rs
+creates it again.
+
+The cache of a repository that you delete or move stays behind. On systems with systemd, this
+removes what has not been used for 90 days:
+
+```sh
+mkdir -p ~/.config/user-tmpfiles.d
+echo 'e %C/tig-rs/commit-graphs - - - 90d' > ~/.config/user-tmpfiles.d/tig-rs.conf
+systemctl --user enable --now systemd-tmpfiles-clean.timer
+```
+
+The directory has a [`CACHEDIR.TAG`](https://bford.info/cachedir/), with which backup tools can
+skip it, such as `tar --exclude-caches`.
 
 ## Development
 

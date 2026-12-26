@@ -161,6 +161,7 @@ LINE_NONE 83
 opt blame_options|const char **|256
 opt blame_view|view_settings|0
 opt blob_view|view_settings|0
+opt commit_graph_cache|bool|0
 opt commit_order|enum commit_order|4096
 opt diff_context|int|128
 opt diff_indicator|bool|128
