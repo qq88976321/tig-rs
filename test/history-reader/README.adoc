@@ -54,6 +54,22 @@ git; a repository that lacks a commit of the history is not one of them. With
 3 and 4 need one line on stderr. No process may remain, nothing may be
 written, and nothing may take longer than a minute.
 
+Speed
+-----
+
+	test/history-reader/speed --repository ~/src/git --repository ~/src/linux
+	test/history-reader/speed --check-itself 5
+
+It is separate, as it needs a quiet machine. It measures, in a terminal, the
+time until the first commit and until all commits are shown, in rounds of three
+runs in random order: without the option, with it, and without it again. A
+one-sided signed-rank test decides whether the option is slower; that has to be
+confirmed in twice as many new rounds (`--rounds` sets their number, at least
+8). The second run without the option is the control: if it is "slower" too,
+the exit status is 2 and the result worthless.
+`--check-itself` shows that a delay of so many milliseconds would be noticed.
+Files are in the cache of the operating system; a cold start is not measured.
+
 Not covered
 -----------
 
