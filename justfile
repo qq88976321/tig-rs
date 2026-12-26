@@ -34,6 +34,11 @@ test-unit:
 test-screen *tests: build
     ./run-tests.sh "$@"
 
+# Compare the built-in history reader with git; e.g. `just test-history-reader --full`.
+[positional-arguments]
+test-history-reader *args: build
+    ./test/history-reader/run "$@"
+
 # Check the shell scripts (needs shellcheck).
 lint:
     shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh
