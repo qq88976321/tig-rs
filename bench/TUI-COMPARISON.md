@@ -51,12 +51,37 @@ Median of 5 runs in a 160x50 terminal.
 
 Median of 15 runs in a 160x50 terminal.
 
+## With the commit-graph cache
+
+What `set commit-graph-cache = yes` changes once the cache exists, measured on 2026-12-26 with
+the faster graph rendering that the results above lack. The machine was slower that day, so gitui
+was measured again; compare within this table only.
+
+| | first | loaded | CPU | tool | total |
+|---|---:|---:|---:|---:|---:|
+| **Linux kernel** | | | | | |
+| tig-rs | 15.7 s | 27.7 s | 35.4 s | 308 MB | 2250 MB |
+| tig-rs, cache | 0.05 s | 20.7 s | 35.2 s | 308 MB | 589 MB |
+| tig-rs, no graph | 0.04 s | 19.4 s | 25.4 s | 214 MB | 607 MB |
+| tig-rs, no graph, cache | 0.04 s | 19.6 s | 25.6 s | 214 MB | 488 MB |
+| gitui | 0.18 s | 21.0 s | 21.8 s | 120 MB | 120 MB |
+| **git.git** | | | | | |
+| tig-rs | 0.77 s | 1.24 s | 1.66 s | 18.9 MB | 107 MB |
+| tig-rs, cache | 0.05 s | 1.11 s | 1.90 s | 18.9 MB | 32 MB |
+| tig-rs, no graph | 0.04 s | 1.11 s | 1.46 s | 12.5 MB | 31 MB |
+| tig-rs, no graph, cache | 0.05 s | 1.10 s | 1.52 s | 12.5 MB | 25 MB |
+| gitui | 0.16 s | 1.16 s | 1.44 s | 12.1 MB | 12 MB |
+
+Median of 2 runs for the kernel (82x24) and of 5 for git.git (160x50). Writing the cache is not
+included: once per repository, it takes about 17 s, 1.4 GB of memory and 88 MB of disk space for
+the kernel, and 0.7 s, 75 MB and 5 MB for git.git. Adding a commit later takes 0.03 s.
+
 ## Reading the numbers
 
 - With the graph, nothing appears until `git log --topo-order` has walked the whole history;
-  git also uses most of the total memory. `git commit-graph write --reachable`, needed once per
-  repository, removes the wait: on git.git tig-rs then showed the first commit after 0.04 s
-  instead of 0.70 s. None of the repositories above had a commit-graph.
+  git also uses most of the total memory. A commit-graph removes the wait, whether tig keeps it
+  in its cache or `git commit-graph write --reachable` puts it into the repository. The
+  repositories had none, except where the cache is mentioned.
 - The size of the terminal hardly matters: loading git.git in tig-rs took 1.1 s at 82x24 and
   1.3 s at 400x109, and the other tools changed as little.
 - gitui's README has [a benchmark](https://github.com/gitui-org/gitui#bench) with tig at

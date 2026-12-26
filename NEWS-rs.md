@@ -5,6 +5,7 @@
 Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas/tig).
 
 - New option `commit-graph-cache` (bool, default no): keep a git commit-graph of repositories with at least 10,000 commits in `$XDG_CACHE_HOME/tig-rs` (`~/.cache/tig-rs`), so that the main view shows the first commits at once instead of after git has read the whole history. The README describes how to clear it.
+- The graph of wide histories is rendered faster.
 - With `wrap-lines` enabled, the continuation lines of the first line of a view are marked with `+` and count as part of that line, like those of all other lines.
 - `wrap-lines` works together with line numbers: the text is split for the space next to them instead of the whole view width, which used to cut off the end of every full line. Wrapped lines are split again, keeping the cursor on the same text, when line numbers are toggled or need another digit and when the view is resized (which used to leave them split for the old width).
 - The parts of a wrapped line share one line number, which is also what `:<number>` goes to. When every line is numbered (`line-number:yes,interval=1`) the other parts have an empty number and no `+` in front.
