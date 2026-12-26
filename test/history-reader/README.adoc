@@ -1,0 +1,63 @@
+Tests of the history-reader option
+==================================
+
+These tests were written from `SPEC.md` alone, by somebody who had not seen an
+implementation, and before there was one. Git decides what is right: the
+reader is compared with the `git log` command that it replaces, byte by byte.
+If a test and an implementation disagree, change the test only if `SPEC.md` or
+git shows that it is wrong.
+
+Running
+-------
+
+They need Python 3 and git. Without
+`target/release/history-reader` everything is skipped, and says so.
+
+	cargo build --release
+	test/history-reader/run                         # quick mode, about a minute
+	test/history-reader/run --full                  # everything, about a quarter of an hour
+	test/history-reader/run --layer contract        # one layer, can be repeated
+	test/history-reader/run --git ~/git-2.34/bin/git --git /usr/bin/git
+	test/history-reader/run --repository ~/src/linux # adds real repositories
+
+A failure ends with the command that runs only this case again. Add `--keep`
+to look at the repositories afterwards; the names of random histories contain
+their seed. `--seed` starts at another seed for new random histories, and
+`--reader` (or `$HISTORY_READER`) tests another program.
+
+[cols="1,4"]
+|=============================================================================
+|Layer		|What it compares
+|`contract`	|One odd commit after the other: identities, dates, encodings,
+		 headers, messages, broken objects, mailmaps; the arguments; what
+		 happens if the output is closed; how seldom git is asked.
+|`small`	|Every history of up to four commits with every order of parents,
+		 and a sample (with `--full`: more) of larger ones, with
+		 different dates and with and without a commit-graph.
+|`random`	|Random histories, contents and storage.
+|`special`	|Places, refs, storage, notes, replacements, grafts, shallow and
+		 partial clones, settings, variables, and damaged files.
+|`repositories`	|Those given with `--repository`, which are only read. Other commits, objects and commit-graphs go into
+		 temporary repositories that borrow the objects.
+|=============================================================================
+
+The reader's exit status is judged as follows. With 0 the output must be the
+same as git's, and git must have succeeded. With 3 there must be no output,
+and it must not be one of the cases that `SPEC.md` does not allow to leave to
+git; a repository that lacks a commit of the history is not one of them. With
+4 there must be output, made of whole records, that git prints too.
+3 and 4 need one line on stderr. No process may remain, nothing may be
+written, and nothing may take longer than a minute.
+
+Not covered
+-----------
+
+* What git prints from uninitialized memory, if a header line of a commit is
+  cut off by a NUL. `odd_commits.py` recognizes these commits; only their
+  name and parents, and all other commits, are compared.
+* Commit-graphs with dates that `git commit-graph write` never finishes with.
+* A repository that really belongs to somebody else: git's own test variable
+  `GIT_TEST_ASSUME_DIFFERENT_OWNER` stands in for it.
+* Object databases that change while they are read, apart from new commits
+  between two loads, file systems other than the one of `$TMPDIR`, and systems
+  other than Linux.

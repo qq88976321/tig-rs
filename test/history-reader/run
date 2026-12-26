@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Compare the reader of the history-reader option with git; see README.adoc."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+sys.dont_write_bytecode = True
+
+from command_line import main  # noqa: E402
+
+sys.exit(main())
