@@ -19,9 +19,20 @@ path = "src/main.rs"
 name = "test-graph"
 path = "src/bin/test-graph.rs"
 
+[[bin]]
+name = "history-reader"
+path = "src/bin/history-reader.rs"
+
 [dependencies]
 libc = "0.2"
 bstr = { version = "1", default-features = false, features = ["std"] }
+gix-commitgraph = { version = "0.43", features = ["sha1"] }
+gix-hash = { version = "0.29", features = ["sha1"] }
+gix-hashtable = "0.19"
+gix-object = "0.67"
+gix-odb = { version = "0.88", features = ["sha1"] }
+gix-pack = { version = "0.78", default-features = false, features = ["parallel", "sha1"] }
+gix-zlib = "0.4"
 
 [profile.release]
 opt-level = 3

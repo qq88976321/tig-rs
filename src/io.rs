@@ -555,6 +555,23 @@ pub fn io_from_string(io: &mut Io, str: &[u8]) -> bool {
     true
 }
 
+/// Not in C: wait for the child that has closed the pipe.  [`io_done`] does not do it again.
+pub fn io_wait(io: &mut Io) -> Option<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+
+    let mut status: c_int = 0;
+    let pid = std::mem::replace(&mut io.pid, 0);
+
+    while pid > 0 {
+        if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+            return Some(std::process::ExitStatus::from_raw(status));
+        } else if errno() != libc::EINTR {
+            break;
+        }
+    }
+    None
+}
+
 pub fn io_kill(io: &mut Io) -> bool {
     io.pid == 0 || unsafe { libc::kill(io.pid, libc::SIGKILL) } != -1
 }

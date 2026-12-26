@@ -94,6 +94,7 @@ pub mod graph;
 pub mod graph_v1;
 pub mod graph_v2;
 pub mod commit_graph_cache;
+pub mod history_reader;
 pub mod main_view;
 
 /* difflike */

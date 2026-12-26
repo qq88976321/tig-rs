@@ -4,6 +4,7 @@
 
 Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas/tig).
 
+- New option `history-reader` (`git` or `builtin`, default `git`): with `builtin`, tig-rs reads the history for the main view itself instead of running `git log`, in about half the time. Git is still used for everything that is not supported, and if reading fails.
 - New option `commit-graph-cache` (bool, default no): keep a git commit-graph of repositories with at least 10,000 commits in `$XDG_CACHE_HOME/tig-rs` (`~/.cache/tig-rs`), so that the main view shows the first commits at once instead of after git has read the whole history. The README describes how to clear it.
 - The graph of wide histories is rendered faster.
 - With `wrap-lines` enabled, the continuation lines of the first line of a view are marked with `+` and count as part of that line, like those of all other lines.

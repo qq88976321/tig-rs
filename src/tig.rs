@@ -25,6 +25,7 @@ use crate::display::{
 use crate::draw::draw_view_line;
 use crate::grep::open_grep_view;
 use crate::help::open_help_view;
+use crate::main_view::main_start_early;
 use crate::io::{io_run_load, Io, ENCODING_UTF8};
 use crate::keys::{get_key_name, get_keybinding, get_run_request, get_view_key, key_to_value, Key, KeymapRef};
 use crate::line::{LineType, LINE_DIFF_STAT, LINE_DIRECTORY};
@@ -872,7 +873,14 @@ pub fn main(argv: Vec<Vec<u8>>) -> i32 {
     die_if_failed(handle_git_prefix(), "Failed to handle GIT_PREFIX");
     die_if_failed(load_repo_info(), "Failed to load repo info.");
     die_if_failed(load_options(), "Failed to load user config.");
+    let opens_main_view = request == REQ_VIEW_MAIN && !repo().git_dir.is_empty();
+    if opens_main_view {
+        main_start_early();
+    }
     die_if_failed(load_git_config(), "Failed to load repo config.");
+    if opens_main_view {
+        main_start_early();
+    }
 
     init_tty();
 

@@ -27,7 +27,16 @@
 #[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn main(argc: std::os::raw::c_int, argv: *const *const std::os::raw::c_char) -> std::os::raw::c_int {
-    use std::ffi::CStr;
+    use std::ffi::{CStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+
+    let argv: Vec<Vec<u8>> = (0..argc.max(0) as isize)
+        .map(|i| unsafe { CStr::from_ptr(*argv.offset(i)).to_bytes().to_vec() })
+        .collect();
+    if argv.get(1).is_some_and(|argument| argument == tig::history_reader::READER_ARGUMENT.as_bytes()) {
+        let arguments: Vec<OsString> = argv.into_iter().skip(2).map(OsString::from_vec).collect();
+        std::process::exit(tig::history_reader::run_or_git(&arguments));
+    }
 
     /* glibc malloc: serve blocks of 32 kB and more with mmap() (default: 128 kB).  The line
      * and row arrays of a view grow by doubling; below the threshold every step leaves the
@@ -38,9 +47,6 @@ pub extern "C" fn main(argc: std::os::raw::c_int, argv: *const *const std::os::r
         libc::mallopt(libc::M_MMAP_THRESHOLD, 32 * 1024);
     }
 
-    let argv: Vec<Vec<u8>> = (0..argc.max(0) as isize)
-        .map(|i| unsafe { CStr::from_ptr(*argv.offset(i)).to_bytes().to_vec() })
-        .collect();
     let status = tig::tig::main(argv);
     std::process::exit(status);
 }

@@ -428,6 +428,18 @@ static GRAPH_DISPLAY_MAP_ENTRIES: [EnumMapEntry; 4] = [
 /// `graph_display_map`.
 pub static GRAPH_DISPLAY_MAP: EnumMap = EnumMap { entries: &GRAPH_DISPLAY_MAP_ENTRIES };
 
+/// What reads the history for the main view (not in upstream).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+#[repr(i32)]
+pub enum HistoryReader {
+    #[default]
+    GIT = 0,
+    BUILTIN = 1,
+}
+static HISTORY_READER_MAP_ENTRIES: [EnumMapEntry; 2] =
+    [EnumMapEntry::new("GIT", HistoryReader::GIT as i32), EnumMapEntry::new("BUILTIN", HistoryReader::BUILTIN as i32)];
+pub static HISTORY_READER_MAP: EnumMap = EnumMap { entries: &HISTORY_READER_MAP_ENTRIES };
+
 /// `enum ignore_case` (`IGNORE_CASE_ENUM`).
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
@@ -746,7 +758,7 @@ static STATUS_LABEL_MAP_ENTRIES: [EnumMapEntry; 3] = [
 /// `status_label_map`.
 pub static STATUS_LABEL_MAP: EnumMap = EnumMap { entries: &STATUS_LABEL_MAP_ENTRIES };
 
-static ENUM_MAPPINGS: [(&str, &EnumMap); 14] = [
+static ENUM_MAPPINGS: [(&str, &EnumMap); 15] = [
     ("author", &AUTHOR_MAP),
     ("commit_order", &COMMIT_ORDER_MAP),
     ("date", &DATE_MAP),
@@ -754,6 +766,7 @@ static ENUM_MAPPINGS: [(&str, &EnumMap); 14] = [
     ("filename", &FILENAME_MAP),
     ("graphic", &GRAPHIC_MAP),
     ("graph_display", &GRAPH_DISPLAY_MAP),
+    ("history_reader", &HISTORY_READER_MAP),
     ("ignore_case", &IGNORE_CASE_MAP),
     ("ignore_space", &IGNORE_SPACE_MAP),
     ("vertical_split", &VERTICAL_SPLIT_MAP),

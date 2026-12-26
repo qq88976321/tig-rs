@@ -36,6 +36,7 @@ use crate::display::{
 use crate::draw::{draw_view_line, redraw_view, redraw_view_dirty, redraw_view_from};
 use crate::graph::{Graph, GraphCanvas};
 use crate::commit_graph_cache::commit_graph_cache_env;
+use crate::history_reader;
 use crate::io::{
     default_encoding, encoding_convert, io_can_read, io_done, io_eof, io_error, io_exec, io_get, io_kill, io_run_buf, io_strerror, Encoding, Io,
     IO_RD, IO_RD_FORWARD_STDIN, IO_RD_WITH_STDERR,
@@ -52,7 +53,7 @@ use crate::request::*;
 use crate::search::{grep_text, reset_search};
 use crate::string::{cstr, memchr, strcmp, string_ncopy, string_rev_is_null, strncasecmp, strncmp, utf8_width, BString};
 use crate::tig::{SIZEOF_REF, SIZEOF_STR};
-use crate::types::{enum_equals, enum_name, enum_name_copy, Date, ViewColumnType, VIEW_COLUMN_TYPE_MAP};
+use crate::types::{enum_equals, enum_name, enum_name_copy, Date, HistoryReader, ViewColumnType, VIEW_COLUMN_TYPE_MAP};
 use crate::util::{
     apply_step, count_digits, get_status_message, ident_compare, mkauthor, mkdate, mkfilesize, mkmode, mkstatus, timecmp, Global, Ident,
     StatusCode, Time, SUCCESS,
@@ -740,6 +741,8 @@ pub struct View {
     pub io: Io,
     /// C `struct io *pipe`: true while the view is loading (`view->pipe == &view->io`).
     pub pipe: bool,
+    /// Not in C: the pipe is that of the built-in history reader.
+    pub has_builtin_reader: bool,
     pub start_time: libc::time_t,
     pub update_secs: libc::time_t,
     pub encoding: Option<&'static Encoding>,
@@ -786,6 +789,7 @@ impl View {
             dir: None,
             io: Io::new(),
             pipe: false,
+            has_builtin_reader: false,
             start_time: 0,
             update_secs: 0,
             encoding: None,
@@ -1648,6 +1652,50 @@ fn stat_arg(view: V, flags: OpenFlags) -> BString {
     opt_stat_arg
 }
 
+/// Set while a view is loaded again because the built-in history reader has failed.
+static LEAVE_TO_GIT: Global<bool> = Global::new(false);
+
+struct EarlyReader {
+    argv: Argv,
+    io: Io,
+}
+
+static EARLY_READER: Global<Option<EarlyReader>> = Global::new(None);
+
+/// Start the built-in history reader before there is a view to show anything, as it
+/// needs a moment to ask git about the repository.  [`view_exec`] takes it over if it turns out to
+/// run the same command.  This can be called again after more settings have been read.
+pub fn start_builtin_reader_early<S: AsRef<[u8]>>(mut view: V, argv: &[S]) {
+    let mut early = EarlyReader { argv: Argv::new(), io: Io::new() };
+
+    if opt().history_reader != HistoryReader::BUILTIN || EARLY_READER.get().is_some() || !format_view_argv(view, argv) {
+        return;
+    }
+    std::mem::swap(&mut early.argv, &mut view.argv);
+    if history_reader::use_reader(&mut early.argv) && io_exec(&mut early.io, IO_RD, None, &commit_graph_cache_env(), &early.argv[..], 0) {
+        *EARLY_READER.get() = Some(early);
+    }
+}
+
+/// Whether everything was read, but the built-in history reader did not print all.
+fn builtin_reader_failed(mut view: V) -> bool {
+    view.has_builtin_reader && !crate::io::io_wait(&mut view.io).is_some_and(history_reader::is_final)
+}
+
+fn reload_with_git(mut view: V) {
+    io_done(&mut view.io);
+    view.pipe = false;
+
+    /* The position before a refresh, if the reader has not got that far. */
+    if check_position(&view.prev_pos) && !check_position(&view.pos) {
+        view.pos = view.prev_pos;
+    }
+
+    *LEAVE_TO_GIT.get() = true;
+    reload_view(view);
+    *LEAVE_TO_GIT.get() = false;
+}
+
 pub fn view_exec(mut view: V, flags: OpenFlags) -> bool {
     let mut argv = Argv::new();
 
@@ -1664,9 +1712,37 @@ pub fn view_exec(mut view: V, flags: OpenFlags) -> bool {
         }
     }
 
-    let env = if view == crate::main_view::main_view() { commit_graph_cache_env() } else { Vec::new() };
+    let is_main_view = view == crate::main_view::main_view();
+    let env = if is_main_view { commit_graph_cache_env() } else { Vec::new() };
     let this = view;
+
+    view.has_builtin_reader = is_main_view && !*LEAVE_TO_GIT.get() && io_flags == 0 && history_reader::use_reader(&mut argv);
+    if let Some(mut early) = EARLY_READER.get().take() {
+        if view.has_builtin_reader && argv[..] == early.argv[..] {
+            view.io = early.io;
+            return true;
+        }
+        io_kill(&mut early.io);
+        io_done(&mut early.io);
+    }
     io_exec(&mut view.io, IO_RD, this.dir.as_deref(), &env, &argv[..], io_flags)
+}
+
+/// Set `view.argv` to `argv` with the values of its variables.
+fn format_view_argv<S: AsRef<[u8]>>(mut view: V, argv: &[S]) -> bool {
+    let mut flags = 0;
+    if view.prev.is_none() {
+        flags |= argv_flag_first;
+    }
+    if !view_has_flags(view, VIEW_FILE_FILTER) || opt().file_filter {
+        flags |= argv_flag_file_filter;
+    }
+    if !view_has_flags(view, VIEW_REV_FILTER) || opt().rev_filter {
+        flags |= argv_flag_rev_filter;
+    }
+
+    let env = view.env();
+    argv_format(env, &mut view.argv, argv, flags)
 }
 
 /// C `begin_update(view, dir, argv, flags)`; `argv` `None` is C `NULL` (keep `view.argv`).
@@ -1689,21 +1765,8 @@ pub fn begin_update<S: AsRef<[u8]>>(mut view: V, dir: Option<&[u8]>, argv: Optio
     view.unrefreshable = open_in_pager_mode(flags);
 
     if let (false, Some(argv)) = (refresh, argv) {
-        let mut flags = 0;
-        if view.prev.is_none() {
-            flags |= argv_flag_first;
-        }
-        if !view_has_flags(view, VIEW_FILE_FILTER) || opt().file_filter {
-            flags |= argv_flag_file_filter;
-        }
-        if !view_has_flags(view, VIEW_REV_FILTER) || opt().rev_filter {
-            flags |= argv_flag_rev_filter;
-        }
-
-        let dir = dir.map(|dir| dir.to_vec());
-        view.dir = dir;
-        let env = view.env();
-        if !argv_format(env, &mut view.argv, argv, flags) {
+        view.dir = dir.map(|dir| dir.to_vec());
+        if !format_view_argv(view, argv) {
             return error!("Failed to format %s arguments", view.name);
         }
     }
@@ -1784,6 +1847,10 @@ pub fn update_view(mut view: V) -> bool {
         report!("Failed to read: %s", io_strerror(&view.io));
         end_update(view, true);
     } else if io_eof(&view.io) {
+        if builtin_reader_failed(view) {
+            reload_with_git(view);
+            return true;
+        }
         end_update(view, false);
     }
 

@@ -577,10 +577,9 @@ pub fn open_main_view(prev: Option<V>, flags: OpenFlags) {
 }
 
 /// `main_ops.open`: Open and read in all view content.
-fn main_open(view: V, flags: OpenFlags) -> StatusCode {
-    let mut view = view;
-    let graph_display = main_with_graph(get_view_column(view, ViewColumnType::COMMIT_TITLE).as_deref(), flags);
-    let pretty_custom_argv = GIT_MAIN_LOG!(
+/// The command that lists the commits, unless the parents have to come from `--pretty=raw`.
+fn main_log_argv(graph_display: GraphDisplay) -> [&'static [u8]; 14] {
+    GIT_MAIN_LOG!(
         encoding_arg(),
         commit_order_arg_with_graph(graph_display),
         "%(mainargs)",
@@ -589,7 +588,23 @@ fn main_open(view: V, flags: OpenFlags) -> StatusCode {
         "%(fileargs)",
         show_notes_arg(),
         log_custom_pretty_arg()
-    );
+    )
+}
+
+/// Let the built-in history reader begin while tig starts, if the main view will need
+/// it.
+pub fn main_start_early() {
+    let view = main_view();
+    let flags = OpenFlags::default();
+    let graph_display = main_with_graph(get_view_column(view, ViewColumnType::COMMIT_TITLE).as_deref(), flags);
+
+    crate::view::start_builtin_reader_early(view, &main_log_argv(graph_display));
+}
+
+fn main_open(view: V, flags: OpenFlags) -> StatusCode {
+    let mut view = view;
+    let graph_display = main_with_graph(get_view_column(view, ViewColumnType::COMMIT_TITLE).as_deref(), flags);
+    let pretty_custom_argv = main_log_argv(graph_display);
     let pretty_raw_argv = GIT_MAIN_LOG_RAW!(
         encoding_arg(),
         commit_order_arg_with_graph(graph_display),

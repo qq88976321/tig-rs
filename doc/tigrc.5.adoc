@@ -429,6 +429,15 @@ The following variables can be set:
 	`~/.cache/tig-rs` if the variable is not set, and never in the repository;
 	they can be deleted at any time. Disabled by default.
 
+'history-reader' (enum) [git|builtin]::
+
+	What reads the history for the main view: `git log`, or tig-rs itself,
+	which takes about half the time and less memory. `builtin` is for the
+	history of `HEAD` with the commit graph; in all other cases, in
+	repositories with features that are not supported, and if reading
+	fails, git is used all the same. What is shown does not depend on this
+	option. The default is `git`.
+
 'terminal-title' (bool)::
 
 	Whether to set the title of the terminal window to `tig (<repo>): <view>`

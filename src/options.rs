@@ -112,6 +112,8 @@ pub struct Options {
     pub git_colors: Argv,
     /// `opt_grep_view` (`view_settings`)
     pub grep_view: *mut ViewColumn,
+    /// `history-reader` (`enum history_reader`, not in upstream)
+    pub history_reader: HistoryReader,
     /// `opt_history_size` (`int`)
     pub history_size: i32,
     /// `opt_horizontal_scroll` (`double`)
@@ -229,6 +231,7 @@ impl Options {
             focus_child: false,
             git_colors: Argv::new(),
             grep_view: std::ptr::null_mut(),
+            history_reader: HistoryReader::GIT,
             history_size: 0,
             horizontal_scroll: 0.0,
             id_width: 0,
@@ -414,6 +417,7 @@ macro_rules! option_info_table {
         OptionInfo::new("focus_child", "bool", OptionValue::Bool(&mut $opt.focus_child), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("git_colors", "const char **", OptionValue::Args(&mut $opt.git_colors), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("grep_view", "view_settings", OptionValue::ViewSettings(&mut $opt.grep_view), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
+        OptionInfo::new("history_reader", "enum history_reader", OptionValue::Enum(&mut $opt.history_reader as *mut HistoryReader as *mut i32), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("history_size", "int", OptionValue::Int(&mut $opt.history_size), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("horizontal_scroll", "double", OptionValue::Double(&mut $opt.horizontal_scroll), ViewFlag::from_bits(ViewFlag::NO_FLAGS.bits())),
         OptionInfo::new("id_width", "int", OptionValue::Int(&mut $opt.id_width), ViewFlag::from_bits(ViewFlag::LOG_LIKE.bits())),
@@ -463,7 +467,7 @@ macro_rules! option_info_table {
 }
 
 /// Number of `OPTION_INFO` entries.
-pub const OPTION_INFO_SIZE: usize = 64;
+pub const OPTION_INFO_SIZE: usize = 65;
 
 /// A fresh expansion of `OPTION_INFO` over the global options (what C spells
 /// `struct option_info x[] = { OPTION_INFO(DEFINE_...) }`), e.g. for prompt.c's

@@ -158,6 +158,8 @@ set pgrp			= no		# Make tig process-group leader?
 set pager-autoscroll		= no		# Scroll the pager view automatically while loading?
 set commit-graph-cache		= no		# Keep a commit-graph in ~/.cache/tig-rs to load large
 						# repositories faster?
+set history-reader		= git		# Enum: git, builtin; builtin reads the history without
+						# git log, in half the time (main)
 set show-loading		= yes		# Clear empty loading views and show the loading timer?
 set terminal-title		= no		# Set the terminal window title to tig (<repo>): <view>?
 set recurse-tree		= no		# Show all files recursively in the tree view?

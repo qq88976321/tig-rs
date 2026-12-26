@@ -36,10 +36,17 @@ mkdir -p "$stage" dist
 cp "$binary" COPYING NOTICE NEWS-rs.md README.md "$stage"
 cp -R LICENSES "$stage"
 # The crates and the standard library are linked statically: their licenses go along.
-for crate in bstr libc memchr; do
+cargo tree --locked --prefix none --edges normal --format '{p}' | sed -n '/^tig-rs /d; s/^\([^ ]*\) v\([^ ]*\).*/\1-\2/p' | sort -u >/tmp/crates
+while read -r crate; do
 	mkdir "$stage/LICENSES/$crate"
-	cp "$CARGO_HOME"/registry/src/*/"$crate"-[0-9]*/LICENSE-MIT "$stage/LICENSES/$crate"
-done
+	# None of them is licensed under the Apache License alone, so its many copies are left out.
+	find "$CARGO_HOME"/registry/src/*/"$crate" -maxdepth 1 \( -iname 'license*' -o -iname 'copying*' -o -iname 'unlicense*' -o -iname 'notice*' \) \
+		! -iname '*apache*' -exec cp -R {} "$stage/LICENSES/$crate" \;
+	if [ -z "$(ls "$stage/LICENSES/$crate")" ]; then
+		echo "no license file in $crate" >&2
+		exit 1
+	fi
+done </tmp/crates
 mkdir "$stage/LICENSES/rust-std"
 curl --retry 5 --proto '=https' -fsSL -o "$stage/LICENSES/rust-std/LICENSE-MIT" "https://raw.githubusercontent.com/rust-lang/rust/$rust_version/LICENSE-MIT"
 tar -czf "dist/$name.tar.gz" --owner=0 --group=0 -C /tmp/stage "$name"

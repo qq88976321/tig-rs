@@ -177,6 +177,7 @@ opt file_filter|bool|1024
 opt focus_child|bool|0
 opt git_colors|const char **|0
 opt grep_view|view_settings|0
+opt history_reader|enum history_reader|0
 opt history_size|int|0
 opt horizontal_scroll|double|0
 opt id_width|int|4096

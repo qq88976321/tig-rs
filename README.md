@@ -85,6 +85,7 @@ not read the second file, so it is the place for options that only tig-rs knows 
 them) and for everything that should differ between the two:
 
 ```
+set history-reader = builtin
 set diff-file-line-number = yes
 ```
 
@@ -105,10 +106,36 @@ Loading the complete history of the Linux kernel (1.5 million commits):
 | **tig-rs** without commit graph | 0.03 s | 17.3 s | 214 MB | 607 MB |
 
 [bench/TUI-COMPARISON.md](bench/TUI-COMPARISON.md) has the method, smaller repositories and
-what the numbers do not cover. Two settings in `~/.tigrc` help in large repositories:
+what the numbers do not cover. Three settings in
+[`~/.config/tig-rs/config`](#configuration) help in large repositories:
 
 - `set commit-graph-cache = yes` shows the first commits at once, see below.
+- `set history-reader = builtin` loads the history in half the time, see below.
 - `set main-view-commit-title-graph = no` turns the drawing of the commit graph off.
+
+## Reading the history without git log
+
+```
+set history-reader = builtin
+```
+
+With this in `~/.config/tig-rs/config`, tig-rs reads the commits for the main view itself, in
+several threads, instead of running `git log`. It can be combined with the commit-graph cache
+below. In the Linux kernel's repository:
+
+| | first commit | all commits | memory with git |
+|---|---:|---:|---:|
+| default | 13.2 s | 23.1 s | 2275 MB |
+| `history-reader` | 1.8 s | 10.9 s | 425 MB |
+| `commit-graph-cache` | 0.04 s | 16.9 s | 601 MB |
+| both | 0.04 s | 9.3 s | 334 MB |
+
+- It is new, so the default is still `git`. What it shows has to be the same as with git, which
+  [its tests](test/history-reader/README.adoc) check in detail. Please report any difference.
+- It is used for the history of `HEAD` with the commit graph. Git still does everything else:
+  other revisions, paths and filters, the view without the graph, and repositories with notes,
+  replaced objects, a shallow history, SHA-256, or settings such as `log.showSignature`.
+- If something goes wrong while reading, tig-rs loads the history again with git.
 
 ## Commit-graph cache
 
