@@ -76,6 +76,30 @@ Median of 2 runs for the kernel (82x24) and of 5 for git.git (160x50). Writing t
 included: once per repository, it takes about 17 s, 1.4 GB of memory and 88 MB of disk space for
 the kernel, and 0.7 s, 75 MB and 5 MB for git.git. Adding a commit later takes 0.03 s.
 
+## With the built-in history reader
+
+What `set history-reader = builtin` changes, measured on 2026-12-26; compare within this table only.
+
+| | first | loaded | CPU | tool | total |
+|---|---:|---:|---:|---:|---:|
+| **Linux kernel** | | | | | |
+| tig-rs | 13.2 s | 23.1 s | 29.7 s | 308 MB | 2275 MB |
+| tig-rs, built-in reader | 1.8 s | 10.9 s | 30.5 s | 308 MB | 425 MB |
+| tig-rs, cache | 0.036 s | 16.9 s | 30.0 s | 308 MB | 601 MB |
+| tig-rs, built-in reader, cache | 0.044 s | 9.3 s | 21.0 s | 308 MB | 334 MB |
+| gitui | 0.18 s | 18.6 s | 19.1 s | 120 MB | 120 MB |
+| **git.git** | | | | | |
+| tig-rs | 0.68 s | 1.13 s | 1.53 s | 19.0 MB | 108 MB |
+| tig-rs, built-in reader | 0.17 s | 0.58 s | 1.63 s | 18.9 MB | 42 MB |
+| tig-rs, cache | 0.04 s | 0.95 s | 1.64 s | 18.9 MB | 33 MB |
+| tig-rs, built-in reader, cache | 0.04 s | 0.45 s | 1.09 s | 19.0 MB | 33 MB |
+| gitui | 0.14 s | 1.07 s | 1.32 s | 12.1 MB | 12 MB |
+
+Linux kernel: 2 runs in an 82x24 terminal. git.git: 7 runs in a 160x50 terminal. In 40 more
+alternating runs, the kernel's first commit was there 2.7 ms sooner with the built-in reader and
+the cache than with the cache alone. In a repository with 50 commits the difference is within
+0.1 ms.
+
 ## Reading the numbers
 
 - With the graph, nothing appears until `git log --topo-order` has walked the whole history;
