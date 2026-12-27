@@ -305,8 +305,10 @@ TIGRC_EXTRA::
 History Files
 ~~~~~~~~~~~~~
 
-If compiled with readline support, Tig writes a persistent command and search
-history to `~/.tig_history` or `$XDG_DATA_HOME/tig/history`.
+Commands and searches are saved in `$XDG_STATE_HOME/tig-rs/history`, or
+`~/.local/state/tig-rs/history` if the variable is not set. The `history-size`
+option limits the size of the file or disables it. Answers to `%(prompt)` are
+not saved. The history file of the original tig is neither read nor changed.
 
 [[repo-refs]]
 Repository References

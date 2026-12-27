@@ -408,8 +408,9 @@ The following variables can be set:
 
 'history-size' (int)::
 
-	Size of the persistent `~/.tig_history` file when compiled with readline
-	support. Default is 500. Set to 0 to disable.
+	How many commands, and how many searches, are kept in the history file
+	for the next time, see tig(1). Default is 500. Set to 0 to not read or
+	write the file; the history then ends with the program.
 
 'mouse' (bool)::
 

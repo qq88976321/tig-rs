@@ -1,11 +1,15 @@
 #!/bin/sh
 #
-# Editing at a prompt, and its history.
+# Editing at a prompt, and the history of this and of the previous run.
 
 . libtest.sh
 . libgit.sh
 
 export LINES=4
+
+tigrc <<EOT
+set history-size = 3
+EOT
 
 git_clone 'repo-one'
 
@@ -19,6 +23,12 @@ steps '
 	:save-display recalled.screen
 	/draft<Up><Down><Ctrl-c>
 	:save-display cancelled.screen
+'
+test_tig
+
+steps '
+	/<Up><Enter>
+	:save-display next-run.screen
 '
 test_tig
 
@@ -44,4 +54,16 @@ assert_equals 'cancelled.screen' <<EOF
 2010-01-29 02:40 +0000 René Lévesque         ~ Commit 9 B
 2010-01-20 14:18 +0000 A. U. Thor            ~ Commit 9 A
 [main] a3f25ca556c1cef1ef3a0704f5deaec8687c84b9 - commit 10 of 50            20%
+EOF
+
+assert_equals 'next-run.screen' <<EOF
+2010-01-29 02:40 +0000 René Lévesque         ~ Commit 9 B
+2010-01-20 14:18 +0000 A. U. Thor            ~ Commit 9 A
+[main] a3f25ca556c1cef1ef3a0704f5deaec8687c84b9 - commit 10 of 50            20%
+EOF
+
+assert_equals '.local/state/tig-rs/history' <<EOF
+/Commit 9
+/Commit 7
+/Commit 9 A
 EOF
