@@ -1068,7 +1068,9 @@ fn reload_resized_stat_views(old_widths: [Option<i32>; 2]) {
 
         if old_width != Some(view.width)
             && crate::view::view_has_flags(view, crate::view::VIEW_FLEX_WIDTH)
-            && (view.pipe || view.line.iter().any(|line| line.type_ == crate::line::LINE_DIFF_STAT))
+            && (view.pipe
+                || view.line.iter().any(|line| line.type_ == crate::line::LINE_DIFF_STAT)
+                || crate::side_by_side::needs_other_layout(view, view.width))
         {
             crate::view::reload_view(view);
         }

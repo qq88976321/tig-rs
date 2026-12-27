@@ -28,6 +28,7 @@ use crate::refdb::{load_refs, ref_list_contains_tag};
 use crate::watch::watch_dirty;
 use crate::repo::repo;
 use crate::request::*;
+use crate::side_by_side::{self, uses_side_by_side, RowSides};
 use crate::string::{cstr, strcmp, string_concat_path, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, string_trim, strstr, to_cstring, BString, Rev};
 use crate::tig::{SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::types::ViewColumnType;
@@ -48,6 +49,14 @@ impl ChunkLines {
         let range = |position: u64, lines: u64| position..position.saturating_add(lines);
 
         ChunkLines { old: range(header.old.position, header.old.lines), new: range(header.new.position, header.new.lines) }
+    }
+
+    pub fn next_old(&mut self) -> u32 {
+        self.old.next().unwrap_or(0) as u32
+    }
+
+    pub fn next_new(&mut self) -> u32 {
+        self.new.next().unwrap_or(0) as u32
     }
 
     /// The number of the next line, which is `line`: that in the old file for a removed
@@ -73,8 +82,11 @@ pub struct DiffState {
     pub adding_describe_ref: bool,
     /// Whether the diff is read from an external highlighter.
     pub highlight: bool,
-    /// State of the built-in highlighter if it is used.
+    /// Changed lines that are held back for the built-in highlighter or to show them side by
+    /// side.
     pub changed_lines: Option<ChangedLines>,
+    /// Whether the built-in highlighter is used.
+    pub highlight_changes: bool,
     pub stage: bool,
     pub parents: u32,
     pub chunk_lines: ChunkLines,
@@ -85,7 +97,7 @@ pub struct DiffState {
 }
 
 /// `diff_ops.open`: Open and read in all view content.
-fn diff_open(view: V, flags: OpenFlags) -> StatusCode {
+fn diff_open(mut view: V, flags: OpenFlags) -> StatusCode {
     let diff_argv = argv![
         "git", "show", encoding_arg(), "--pretty=fuller", "--root",
         "--patch-with-stat", use_mailmap_arg(),
@@ -96,16 +108,19 @@ fn diff_open(view: V, flags: OpenFlags) -> StatusCode {
 
     diff_save_line(view, view.private::<DiffState>(), flags);
 
+    let side_by_side = if view_no_refresh(view, flags) { view.side_by_side } else { uses_side_by_side(opened_view_width(view, flags)) };
     let code = begin_update(view, None, Some(&diff_argv[..]), flags | OPEN_WITH_STDERR);
     if code != SUCCESS {
         return code;
     }
+    view.side_by_side = side_by_side;
 
     diff_init_highlight(view, view.private::<DiffState>())
 }
 
 pub fn diff_init_highlight(mut view: V, state: &mut DiffState) -> StatusCode {
-    state.changed_lines = None;
+    state.changed_lines = view.side_by_side.then(ChangedLines::default);
+    state.highlight_changes = false;
 
     let diff_highlight = match opt().diff_highlight {
         Some(diff_highlight) if !cstr(diff_highlight).is_empty() => diff_highlight,
@@ -117,6 +132,7 @@ pub fn diff_init_highlight(mut view: V, state: &mut DiffState) -> StatusCode {
 
     if diff_highlight == highlight::BUILTIN {
         state.changed_lines = Some(ChangedLines::default());
+        state.highlight_changes = true;
         return SUCCESS;
     }
 
@@ -423,14 +439,19 @@ fn diff_common_highlight(view: V, text: &[u8], type_: LineType) -> bool {
     diff_common_add_line(view, text, type_, &mut context).is_some()
 }
 
-/// Add a line of type `type_` with the bytes `highlight` marked as changed.
-fn diff_add_highlighted_line(view: V, text: &[u8], type_: LineType, highlight: Range<usize>) -> bool {
+pub fn diff_highlight_cells(text: &[u8], type_: LineType, highlight: Range<usize>) -> [BoxCell; 3] {
     let highlight_type = if type_ == LINE_DIFF_ADD { LINE_DIFF_ADD_HIGHLIGHT } else { LINE_DIFF_DEL_HIGHLIGHT };
-    let cells = [
+
+    [
         BoxCell::new(type_, highlight.start),
         BoxCell::new(highlight_type, highlight.len()),
         BoxCell::new(type_, text.len() - highlight.end),
-    ];
+    ]
+}
+
+/// Add a line of type `type_` with the bytes `highlight` marked as changed.
+fn diff_add_highlighted_line(view: V, text: &[u8], type_: LineType, highlight: Range<usize>) -> bool {
+    let cells = diff_highlight_cells(text, type_, highlight);
 
     if opt().wrap_lines {
         return add_wrapped_line(view, text, type_, Some(&cells)).is_some();
@@ -438,9 +459,16 @@ fn diff_add_highlighted_line(view: V, text: &[u8], type_: LineType, highlight: R
     add_line_text_at(view, view.lines(), text, type_, cells.len()).is_some_and(|line| view.get().boxes.set_cells(view.line[line].data, &cells))
 }
 
-/// Add the lines held back by the built-in highlighter.
+/// Add the lines that were held back.
 fn diff_add_changed_lines(view: V, state: &mut DiffState) -> bool {
-    let lines = state.changed_lines.as_mut().map(ChangedLines::take).unwrap_or_default();
+    let mut lines = state.changed_lines.as_mut().map(ChangedLines::take).unwrap_or_default();
+
+    if !state.highlight_changes {
+        lines.iter_mut().for_each(|(_, highlight)| *highlight = None);
+    }
+    if view.side_by_side && !state.combined_diff {
+        return side_by_side::add_changed_lines(view, lines, state);
+    }
 
     lines.into_iter().all(|(line, highlight)| diff_read_line(view, &line, highlight, state))
 }
@@ -459,7 +487,7 @@ pub fn diff_common_read(view: V, data: &[u8], state: &mut DiffState) -> bool {
 /// Whether the line number column shows the line numbers of the files.  Lines of a word diff
 /// do not tell which file they are from.
 pub fn shows_file_line_numbers(view: V) -> bool {
-    opt().diff_file_line_number && !opt().word_diff && view_has_flags(view, VIEW_DIFF_LIKE)
+    view.side_by_side || (opt().diff_file_line_number && !opt().word_diff && view_has_flags(view, VIEW_DIFF_LIKE))
 }
 
 pub fn set_file_lineno(mut view: V, line: usize, lineno: u32) {
@@ -516,6 +544,9 @@ pub fn goto_file_line(view: V, lineno: u32) {
 fn diff_read_line(view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
     let line = view.lines();
 
+    if view.side_by_side && state.reading_diff_chunk && !state.combined_diff && side_by_side::is_chunk_line(data) {
+        return side_by_side::add_unpaired_line(view, data, state);
+    }
     if !diff_add_line(view, data, highlight, state) {
         return false;
     }
@@ -533,9 +564,8 @@ fn diff_read_line(view: V, data: &[u8], highlight: Option<Range<usize>>, state: 
     true
 }
 
-fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
-    let mut data = data;
-    let mut hidden_indicator = 0;
+/// The type of a line, which depends on whether it is part of a chunk.
+pub fn diff_line_type(data: &[u8], state: &DiffState) -> LineType {
     let mut type_ = get_line_type(data);
 
     /* ADD2 and DEL2 are only valid in combined diff hunks */
@@ -551,6 +581,19 @@ fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, stat
             type_ = LINE_DIFF_ADD;
         }
     }
+
+    type_
+}
+
+/// The length of the `+` and `-` signs that `diff-indicator` hides in front of a chunk line.
+pub fn diff_hidden_indicator(data: &[u8], state: &DiffState) -> usize {
+    if opt().diff_indicator || state.stage { 0 } else { (state.parents as usize).min(data.len()) }
+}
+
+fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, state: &mut DiffState) -> bool {
+    let mut data = data;
+    let mut hidden_indicator = 0;
+    let type_ = diff_line_type(data, state);
 
     if view.lines() == 0 && type_ != LINE_COMMIT {
         state.reading_diff_stat = true;
@@ -617,8 +660,8 @@ fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, stat
         return diff_common_read_diff_wdiff(view, data);
     }
 
-    if !opt().diff_indicator && state.reading_diff_chunk && !state.stage {
-        hidden_indicator = (state.parents as usize).min(data.len());
+    if state.reading_diff_chunk {
+        hidden_indicator = diff_hidden_indicator(data, state);
         data = &data[hidden_indicator..];
     }
 
@@ -1020,12 +1063,16 @@ pub fn diff_get_lineno(view: V, line: usize, old: bool) -> u32 {
     let mut lineno = if old { chunk_header.old.position } else { chunk_header.new.position } as u32;
 
     let line = wrapped_line_start(view, line);
+    let has_old = |line: &Line| match view.boxes.row_sides(line.data) {
+        RowSides::FullWidth => diff_line_has_old(line),
+        _ => side_by_side::old_lineno(view, line) != 0,
+    };
 
     for chunk in &view.line[chunk + 1..line.max(chunk + 1)] {
         if chunk.wrapped() {
             continue;
         }
-        if if old { diff_line_has_old(chunk) } else { diff_line_has_new(chunk) } {
+        if if old { has_old(chunk) } else { diff_line_has_new(chunk) } {
             lineno = lineno.wrapping_add(1);
         }
     }
@@ -1366,9 +1413,9 @@ pub static DIFF_OPS: ViewOps = ViewOps {
     private_new: Some(new_private::<DiffState>),
     open: diff_open,
     read: Some(diff_read),
-    draw: crate::draw::view_column_draw,
+    draw: side_by_side::draw,
     request: diff_request,
-    grep: crate::view::view_column_grep,
+    grep: side_by_side::grep,
     select: diff_select,
     done: None,
     column_bits: view_column_bit(ViewColumnType::LINE_NUMBER) | view_column_bit(ViewColumnType::TEXT),

@@ -1,0 +1,144 @@
+#!/bin/sh
+#
+# With diff-layout = side-by-side the diff view shows the old lines next to the new ones.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=100
+export LINES=48
+
+tigrc <<EOF
+set line-graphics = ascii
+set diff-layout = side-by-side
+set diff-highlight = true
+set diff-view = line-number:yes,interval=1 text
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	seq 1 1010 | sed -e 's/^3$/three/' > numbers
+	printf 'one\ntwo' > no-newline
+	printf '中文字\n\ttab\n%s\n' 'this line is much too long for one of the columns, so that its end is cut off' > text
+	printf 'gone\n' > deleted
+	git add .
+	git_commit -m 'Initial commit'
+	sed -e 's/^three$/3/' -e '/^5$/d' -e 's/^1005$/one thousand five\nand a half/' -e 's/^1008$/1008\nadded/' numbers > numbers.new
+	mv numbers.new numbers
+	printf 'one\n2\n' > no-newline
+	printf '中文\n\ttabs\n%s\n' 'this line is much too long for one of the columns, and its end is cut off' > text
+	git rm -q deleted
+	printf 'created\n' > created
+	git add created
+	git_commit -am 'Change'
+}
+
+steps '
+	:save-display top.screen
+	:/--git a.numbers
+	:move-page-down
+	:save-display bottom.screen
+'
+test_tig show
+
+assert_equals 'top.screen' <<EOF
+    | commit 615166d4ee7c7b3dbb0fa9ea9fef2c387d520ebd
+    | Refs: [master]
+    | Author:     Committer <c.ommitter@example.net>
+    | AuthorDate: Sun Feb 22 11:53:40 2009 +0000
+    | Commit:     Committer <c.ommitter@example.net>
+    | CommitDate: Sun Feb 22 11:53:40 2009 +0000
+    |
+    |     Change
+    | ---
+    |  created    | 1 +
+    |  deleted    | 1 -
+    |  no-newline | 2 +-
+    |  numbers    | 7 ++++---
+    |  text       | 6 +++---
+    |  5 files changed, 9 insertions(+), 8 deletions(-)
+    |
+    | diff --git a/created b/created
+    | new file mode 100644
+    | index 0000000..3151666
+    | --- /dev/null
+    | +++ b/created
+    | @@ -0,0 +1 @@
+    |                                            |    1| +created
+    | diff --git a/deleted b/deleted
+    | deleted file mode 100644
+    | index 286c5f5..0000000
+    | --- a/deleted
+    | +++ /dev/null
+    | @@ -1 +0,0 @@
+   1| -gone                                      |     |
+    | diff --git a/no-newline b/no-newline
+    | index 9ed40b4..99b356d 100644
+    | --- a/no-newline
+    | +++ b/no-newline
+    | @@ -1,2 +1,2 @@
+   1|  one                                       |    1|  one
+   2| -two                                       |    2| +2
+    | \\ No newline at end of file                |     |
+    | diff --git a/numbers b/numbers
+    | index 408ff25..94c5e77 100644
+    | --- a/numbers
+    | +++ b/numbers
+    | @@ -1,8 +1,7 @@
+   1|  1                                         |    1|  1
+   2|  2                                         |    2|  2
+   3| -three                                     |    3| +3
+[diff] 615166d4ee7c7b3dbb0fa9ea9fef2c387d520ebd - line 1 of 71                                   64%
+EOF
+
+assert_equals 'bottom.screen' <<EOF
+    | index 286c5f5..0000000
+    | --- a/deleted
+    | +++ /dev/null
+    | @@ -1 +0,0 @@
+   1| -gone                                      |     |
+    | diff --git a/no-newline b/no-newline
+    | index 9ed40b4..99b356d 100644
+    | --- a/no-newline
+    | +++ b/no-newline
+    | @@ -1,2 +1,2 @@
+   1|  one                                       |    1|  one
+   2| -two                                       |    2| +2
+    | \\ No newline at end of file                |     |
+    | diff --git a/numbers b/numbers
+    | index 408ff25..94c5e77 100644
+    | --- a/numbers
+    | +++ b/numbers
+    | @@ -1,8 +1,7 @@
+   1|  1                                         |    1|  1
+   2|  2                                         |    2|  2
+   3| -three                                     |    3| +3
+   4|  4                                         |    4|  4
+   5| -5                                         |     |
+   6|  6                                         |    5|  6
+   7|  7                                         |    6|  7
+   8|  8                                         |    7|  8
+    | @@ -1002,9 +1001,11 @@ three
+1002|  1002                                      | 1001|  1002
+1003|  1003                                      | 1002|  1003
+1004|  1004                                      | 1003|  1004
+1005| -1005                                      | 1004| +one thousand five
+    |                                            | 1005| +and a half
+1006|  1006                                      | 1006|  1006
+1007|  1007                                      | 1007|  1007
+1008|  1008                                      | 1008|  1008
+    |                                            | 1009| +added
+1009|  1009                                      | 1010|  1009
+1010|  1010                                      | 1011|  1010
+    | diff --git a/text b/text
+    | index d6d34e0..16ad025 100644
+    | --- a/text
+    | +++ b/text
+    | @@ -1,3 +1,3 @@
+   1| -中文字                                    |    1| +中文
+   2| -       tab                                |    2| +       tabs
+   3| -this line is much too long for one of the |    3| +this line is much too long for one of the
+[diff] Changes to 'text' - line 71 of 71                                                        100%
+EOF

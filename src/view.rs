@@ -59,6 +59,7 @@ use crate::util::{
     StatusCode, Time, SUCCESS,
 };
 use crate::watch::{watch_dirty, watch_update_single, Watch, WATCH_EVENT_SWITCH_VIEW, WATCH_REFS};
+use crate::side_by_side::{needs_other_layout, scrolled_width, RowSides};
 use crate::wrap::{rewrap_view, WrapWidth};
 
 /*
@@ -125,11 +126,13 @@ pub struct BoxStore {
     cells: Vec<BoxCell>,
     /// Line numbers in the files that a diff compares, by box id; 0 or missing for none.
     file_linenos: Vec<u32>,
+    /// What the lines of a side-by-side diff show, by box id; missing for full width.
+    row_sides: Vec<RowSides>,
 }
 
 impl BoxStore {
     pub const fn new() -> BoxStore {
-        BoxStore { text: Vec::new(), recs: Vec::new(), cells: Vec::new(), file_linenos: Vec::new() }
+        BoxStore { text: Vec::new(), recs: Vec::new(), cells: Vec::new(), file_linenos: Vec::new(), row_sides: Vec::new() }
     }
 
     /// Number of boxes.
@@ -149,6 +152,21 @@ impl BoxStore {
         self.recs.clear();
         self.cells.clear();
         self.file_linenos.clear();
+        self.row_sides.clear();
+    }
+
+    #[inline]
+    pub fn row_sides(&self, id: u32) -> RowSides {
+        self.row_sides.get(id as usize).copied().unwrap_or_default()
+    }
+
+    pub fn set_row_sides(&mut self, id: u32, sides: RowSides) {
+        let index = id as usize;
+
+        if index >= self.row_sides.len() {
+            self.row_sides.resize(index + 1, RowSides::default());
+        }
+        self.row_sides[index] = sides;
     }
 
     /// The line number set with [`BoxStore::set_file_lineno`], or 0.
@@ -168,7 +186,7 @@ impl BoxStore {
 
     /// Bytes of heap memory in use (for diagnostics).
     pub fn memory_usage(&self) -> usize {
-        self.text.capacity() + self.recs.capacity() * std::mem::size_of::<BoxRec>() + self.cells.capacity() * std::mem::size_of::<BoxCell>() + self.file_linenos.capacity() * std::mem::size_of::<u32>()
+        self.text.capacity() + self.recs.capacity() * std::mem::size_of::<BoxRec>() + self.cells.capacity() * std::mem::size_of::<BoxCell>() + self.file_linenos.capacity() * std::mem::size_of::<u32>() + self.row_sides.capacity() * std::mem::size_of::<RowSides>()
     }
 
     fn encode_cells(&mut self, len: u32, cells: &[BoxCell]) -> Option<u32> {
@@ -722,6 +740,8 @@ pub struct View {
     pub custom_lines: u32,
     /// What wrapped lines are split for; `None` until there is one.
     pub wrap_width: Option<WrapWidth>,
+    /// Whether the view was loaded for a side-by-side diff.
+    pub side_by_side: bool,
 
     /* Drawing */
     /// Line currently being drawn (index; only meaningful while drawing).
@@ -781,6 +801,7 @@ impl View {
             rows: None,
             custom_lines: 0,
             wrap_width: None,
+            side_by_side: false,
             curline: 0,
             curtype: LineType(0),
             col: 0,
@@ -1196,7 +1217,7 @@ pub fn scroll_view(mut view: V, request: Request) {
                 report!("Cannot scroll beyond the first column");
                 return;
             }
-            let step = apply_step(opt().horizontal_scroll, view.width) as usize;
+            let step = apply_step(opt().horizontal_scroll, scrolled_width(view)) as usize;
             if view.pos.col <= step {
                 view.pos.col = 0;
             } else {
@@ -1207,7 +1228,7 @@ pub fn scroll_view(mut view: V, request: Request) {
             return;
         }
         REQ_SCROLL_RIGHT => {
-            let step = apply_step(opt().horizontal_scroll, view.width) as usize;
+            let step = apply_step(opt().horizontal_scroll, scrolled_width(view)) as usize;
             view.pos.col = view.pos.col.wrapping_add(step);
             redraw_view(view);
             report_clear();
@@ -1624,14 +1645,14 @@ fn setup_update(mut view: V, vid: &[u8]) {
     view.start_time = unsafe { libc::time(std::ptr::null_mut()) };
 }
 
-fn view_no_refresh(view: V, flags: OpenFlags) -> bool {
-    let reload = flags.has(OPEN_ALWAYS_LOAD) || view.lines() == 0;
+pub fn view_no_refresh(view: V, flags: OpenFlags) -> bool {
+    let reload = flags.has(OPEN_ALWAYS_LOAD) || view.lines() == 0 || needs_other_layout(view, opened_view_width(view, flags));
 
     (!reload && strcmp(&view.vid, view.ops.id.get()) == 0) || (flags.has(OPEN_REFRESH) && !view_can_refresh(view))
 }
 
-/// C `stat_arg(view, flags)` (C: static result buffer of 64 bytes).
-fn stat_arg(view: V, flags: OpenFlags) -> BString {
+/// The width that `view` is going to have once it has been opened with `flags`.
+pub fn opened_view_width(view: V, flags: OpenFlags) -> i32 {
     let views = displayed_views();
     let split = (views == 1 && flags.has(OPEN_SPLIT)) || views == 2;
     let (height, mut width) = curses::getmaxyx(curses::stdscr());
@@ -1647,8 +1668,14 @@ fn stat_arg(view: V, flags: OpenFlags) -> BString {
         }
     }
 
+    width.max(0)
+}
+
+/// C `stat_arg(view, flags)` (C: static result buffer of 64 bytes).
+fn stat_arg(view: V, flags: OpenFlags) -> BString {
     let mut opt_stat_arg = BString::new();
-    string_format!(opt_stat_arg, 64, "--stat=%d", width.max(0));
+
+    string_format!(opt_stat_arg, 64, "--stat=%d", opened_view_width(view, flags));
     opt_stat_arg
 }
 
@@ -2925,6 +2952,18 @@ pub fn view_column_info_update(mut view: V, line: usize) -> bool {
         view.force_redraw = true;
     }
     changed
+}
+
+/// Make the line number column wide enough for `lineno`.
+pub fn fit_line_number_column(mut view: V, lineno: u32) {
+    let digits = count_digits(lineno as u64);
+
+    for column in foreach_view_column(view.columns) {
+        if column.type_ == ViewColumnType::LINE_NUMBER && column.opt.line_number.width == 0 && column.width < digits {
+            column.width = digits;
+            view.force_redraw = true;
+        }
+    }
 }
 
 /// Declared in `view.h` but not defined (nor used) upstream: whether any line of the view

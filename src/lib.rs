@@ -109,6 +109,7 @@ pub mod main_view;
 /* difflike */
 pub mod diff;
 pub mod highlight;
+pub mod side_by_side;
 pub mod stage;
 pub mod status;
 

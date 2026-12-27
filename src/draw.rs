@@ -163,7 +163,7 @@ fn set_view_attr(mut view: V, type_: LineType) {
 
 /// C `VIEW_MAX_LEN(view)` (type `unsigned long`).
 #[inline]
-fn view_max_len(view: V) -> usize {
+pub fn view_max_len(view: V) -> usize {
     (view.width as usize).wrapping_add(view.pos.col).wrapping_sub(view.col)
 }
 
@@ -214,7 +214,7 @@ fn draw_chars(mut view: V, type_: LineType, string: &[u8], max_width: i32, use_t
     view_is_full(view)
 }
 
-fn draw_space(view: V, type_: LineType, max: i32, spaces: i32) -> bool {
+pub fn draw_space(view: V, type_: LineType, max: i32, spaces: i32) -> bool {
     static SPACE: [u8; 20] = *b"                    ";
 
     let mut spaces = max.min(spaces);
@@ -565,7 +565,7 @@ pub fn lineno_column_width(column: &ViewColumn) -> i32 {
 }
 
 /// Draw the line number `lineno`, or an empty column for 0.
-fn draw_lineno(view: V, column: &ViewColumn, lineno: u32) -> bool {
+pub fn draw_lineno(view: V, column: &ViewColumn, lineno: u32) -> bool {
     let mut number = [0u8; 20];
     let digits3: usize = lineno_digits(column) as usize;
     let max = view_max_len(view).min(digits3) as i32;
@@ -584,6 +584,10 @@ fn draw_lineno(view: V, column: &ViewColumn, lineno: u32) -> bool {
         draw_space(view, LINE_LINE_NUMBER, max, digits3 as i32);
     }
 
+    draw_column_separator(view)
+}
+
+pub fn draw_column_separator(view: V) -> bool {
     match opt().line_graphics {
         Graphic::ASCII => draw_chars(view, LINE_DEFAULT, b"| ", 2, false),
         Graphic::DEFAULT => draw_graphic(view, LINE_DEFAULT, &[curses::ACS_VLINE()], true),
@@ -730,6 +734,38 @@ fn box_cell_text<'a>(box_: &BoxRef<'a>, offset: usize, length: isize) -> &'a [u8
     }
 }
 
+/// Draw the cells of `box_` without the first `indent` bytes, which have been drawn before.
+pub fn draw_box_cells(view: V, box_: &BoxRef<'_>, indent: usize) -> bool {
+    let mut indent = indent;
+    let mut offset: usize = 0;
+    let mut text_column = 0;
+
+    for cell in box_.cells() {
+        let mut length = cell.length as isize;
+
+        if indent != 0 {
+            offset = offset.wrapping_add(indent);
+            length -= indent as isize;
+            indent = 0;
+        }
+
+        if draw_text_expanded_at(
+            view,
+            cell.type_,
+            box_cell_text(box_, offset, length),
+            view_max_len(view) as i32,
+            false,
+            &mut text_column,
+        ) {
+            return true;
+        }
+
+        offset = offset.wrapping_add(length as usize);
+    }
+
+    false
+}
+
 /// The generic `ops.draw`: draw line index `line` at screen row `lineno` column by column.
 pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
     let mut column = view.columns;
@@ -870,30 +906,8 @@ pub fn view_column_draw(view: V, line: usize, lineno: u32) -> bool {
                         return true;
                     }
                 } else if let Some(box_) = &column_data.box_ {
-                    let mut offset: usize = 0;
-                    let mut text_column = 0;
-
-                    for cell in box_.cells() {
-                        let mut length = cell.length as isize;
-
-                        if indent != 0 {
-                            offset = offset.wrapping_add(indent);
-                            length -= indent as isize;
-                            indent = 0;
-                        }
-
-                        if draw_text_expanded_at(
-                            view,
-                            cell.type_,
-                            box_cell_text(box_, offset, length),
-                            view_max_len(view) as i32,
-                            false,
-                            &mut text_column,
-                        ) {
-                            return true;
-                        }
-
-                        offset = offset.wrapping_add(length as usize);
+                    if draw_box_cells(view, box_, indent) {
+                        return true;
                     }
                 } else if draw_text(view, type_, text) {
                     return true;

@@ -428,6 +428,19 @@ static GRAPH_DISPLAY_MAP_ENTRIES: [EnumMapEntry; 4] = [
 /// `graph_display_map`.
 pub static GRAPH_DISPLAY_MAP: EnumMap = EnumMap { entries: &GRAPH_DISPLAY_MAP_ENTRIES };
 
+/// `diff-layout` (not in upstream): how the diff view shows the old and the new lines.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(i32)]
+pub enum DiffLayout {
+    #[default]
+    UNIFIED = 0,
+    SIDE_BY_SIDE = 1,
+}
+static DIFF_LAYOUT_MAP_ENTRIES: [EnumMapEntry; 2] =
+    [EnumMapEntry::new("UNIFIED", DiffLayout::UNIFIED as i32), EnumMapEntry::new("SIDE_BY_SIDE", DiffLayout::SIDE_BY_SIDE as i32)];
+pub static DIFF_LAYOUT_MAP: EnumMap = EnumMap { entries: &DIFF_LAYOUT_MAP_ENTRIES };
+
 /// What reads the history for the main view (not in upstream).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 #[repr(i32)]
@@ -758,10 +771,11 @@ static STATUS_LABEL_MAP_ENTRIES: [EnumMapEntry; 3] = [
 /// `status_label_map`.
 pub static STATUS_LABEL_MAP: EnumMap = EnumMap { entries: &STATUS_LABEL_MAP_ENTRIES };
 
-static ENUM_MAPPINGS: [(&str, &EnumMap); 15] = [
+static ENUM_MAPPINGS: [(&str, &EnumMap); 16] = [
     ("author", &AUTHOR_MAP),
     ("commit_order", &COMMIT_ORDER_MAP),
     ("date", &DATE_MAP),
+    ("diff_layout", &DIFF_LAYOUT_MAP),
     ("file_size", &FILE_SIZE_MAP),
     ("filename", &FILENAME_MAP),
     ("graphic", &GRAPHIC_MAP),
