@@ -32,12 +32,12 @@ Options are passed as environment variables to `sh`:
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `TIG_RS_VERSION` | Release to install, such as `v0.1.0` | latest release |
+| `TIG_RS_VERSION` | Release to install, such as `v0.2.0` | latest release |
 | `TIG_RS_INSTALL_DIR` | Target directory | `~/.local/bin` |
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh |
-  TIG_RS_VERSION=v0.1.0 TIG_RS_INSTALL_DIR="$HOME/bin" sh
+  TIG_RS_VERSION=v0.2.0 TIG_RS_INSTALL_DIR="$HOME/bin" sh
 ```
 
 The program is called `tig-rs`, so it does not get in the way of an installed `tig`. Both read

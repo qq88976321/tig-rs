@@ -3,7 +3,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh | sh
 #
 # Environment:
-#   TIG_RS_VERSION      release to install, e.g. v0.1.0 (default: the latest release)
+#   TIG_RS_VERSION      release to install, e.g. v0.2.0 (default: the latest release)
 #   TIG_RS_INSTALL_DIR  target directory (default: ~/.local/bin)
 #   TIG_RS_BASE_URL     where to fetch the archives from (default: the GitHub release)
 set -eu

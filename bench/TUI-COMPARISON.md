@@ -116,7 +116,7 @@ the cache than with the cache alone. In a repository with 50 commits the differe
 
 | | |
 |---|---|
-| Versions | tig-rs 0.1.0, tig `fb7835f` (the commit tig-rs is based on, built with `-O2`), lazygit 0.68.0, gitui 0.28.1, git 2.43.0 |
+| Versions | tig-rs before 0.2.0, tig `fb7835f` (the commit tig-rs is based on, built with `-O2`), lazygit 0.68.0, gitui 0.28.1, git 2.43.0 |
 | Machine | AMD Ryzen 9 5900XT, 16 GB memory, Ubuntu 24.04 on WSL2, files in the page cache |
 | Settings | Defaults, except that lazygit does not fetch or look for updates |
 | Kernel repository | Commits only (`git clone --filter=tree:0`), with an empty commit and an empty work tree on top |
