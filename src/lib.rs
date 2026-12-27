@@ -110,6 +110,7 @@ pub mod main_view;
 pub mod diff;
 pub mod highlight;
 pub mod side_by_side;
+pub mod syntax;
 pub mod stage;
 pub mod status;
 

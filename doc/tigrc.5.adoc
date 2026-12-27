@@ -319,6 +319,19 @@ The following variables can be set:
 	and an external `diff-highlight` program always get the unified layout,
 	as do all other views. Defaults to "unified".
 
+'syntax-highlight' (bool)::
+
+	Whether the diff view highlights the syntax of source code. The language
+	is chosen by the name of the file: C, C++, Dockerfile, Go, Java,
+	JavaScript, JSON, Makefile, Python, Ruby, Rust, shell, TOML, TypeScript
+	and YAML are known, other files are shown as usual. Added and removed
+	lines are marked by their background, see `color syntax-add` and the
+	other areas below. Only the lines in the diff are looked at, so a comment
+	or string that starts above a chunk may not be recognized. Has no effect
+	if the terminal has less than 256 colors, on merges and word diffs, with
+	an external `diff-highlight` program and in all other views. Off by
+	default.
+
 'diff-file-line-number' (bool)::
 
 	Whether the line number column of the diff and stage views shows the
@@ -1234,6 +1247,32 @@ Options concerning diff start, chunks and lines added and deleted.
 
 *diff-header*, *diff-chunk*, *diff-stat*, *diff-add*, *diff-add2*,
 *diff-del*, *diff-del2*, *diff-add-highlight*, *diff-del-highlight*
+
+Syntax of source code in diffs::
+
+Used with `syntax-highlight` enabled. The background of a changed line is that
+of *syntax-add* or *syntax-del*, and that of the areas ending in *-highlight*
+for the part marked by `diff-highlight`; keywords and so on only have their
+text color there.
+
+*syntax-keyword*, *syntax-type*, *syntax-string*, *syntax-number*,
+*syntax-comment*, *syntax-add*, *syntax-del*, *syntax-add-highlight*,
+*syntax-del-highlight*
++
+The defaults are for terminals with a dark background. For a light one use for
+example:
++
+--------------------------------------------------------------------------
+color syntax-keyword		26	default
+color syntax-type		94	default
+color syntax-string		28	default
+color syntax-number		90	default
+color syntax-comment		242	default
+color syntax-add		default	194
+color syntax-del		default	224
+color syntax-add-highlight	default	157
+color syntax-del-highlight	default	217
+--------------------------------------------------------------------------
 
 Enhanced Git diff markup::
 

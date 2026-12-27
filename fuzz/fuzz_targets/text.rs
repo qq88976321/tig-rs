@@ -4,7 +4,9 @@
 use libfuzzer_sys::fuzz_target;
 use tig::argv::{argv_from_string, argv_from_string_no_quotes, Argv};
 use tig::highlight::ChangedLines;
+use tig::line::{LINE_DEFAULT, LINE_DIFF_ADD, LINE_DIFF_DEL};
 use tig::string::{string_expand, string_expand_at, utf8_length};
+use tig::syntax::SyntaxHighlighter;
 
 fuzz_target!(|data: &[u8]| {
     let [options, text @ ..] = data else { return };
@@ -46,5 +48,23 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         collected.clear();
+    }
+
+    for extension in ["rs", "c", "py", "ts", "sh", "yml"] {
+        let mut syntax = SyntaxHighlighter::new(true);
+        syntax.set_old_path(format!("--- a/file.{extension}").as_bytes());
+        syntax.set_new_path(format!("+++ b/file.{extension}").as_bytes());
+        for line in text.split(|&c| c == b'\n') {
+            let type_ = match line.first() {
+                Some(b'+') => LINE_DIFF_ADD,
+                Some(b'-') => LINE_DIFF_DEL,
+                _ => LINE_DEFAULT,
+            };
+            let hidden = (options & 1) as usize;
+            let changed = 1.min(line.len())..max_width.clamp(1.min(line.len()), line.len());
+            if let Some(cells) = syntax.line_cells(line, hidden, type_, Some(changed)) {
+                assert_eq!(cells.iter().map(|cell| cell.length as usize).sum::<usize>(), line.len() - hidden);
+            }
+        }
     }
 });

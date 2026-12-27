@@ -303,11 +303,14 @@ fn split_row_again(boxes: &mut BoxStore, lines: &[Line], width: WrapWidth) -> Op
         boxes.set_file_lineno(*piece, boxes.file_lineno(old.data));
     }
 
+    /* The space of the new line goes on next to a longer old one. */
+    let filler_type = pieces.last().and_then(|last| boxes.get(*last).cells().last().map(|cell| cell.type_)).unwrap_or(first.type_);
+
     (0..pieces.len().max(old_pieces.len()))
         .map(|index| {
             let data = match pieces.get(index) {
                 Some(piece) => *piece,
-                None => boxes.add(b"", first.type_)?,
+                None => boxes.add(b"", filler_type)?,
             };
             let mut line = if index == 0 { first } else { Line::new(first.type_, data) };
 

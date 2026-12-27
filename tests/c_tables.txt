@@ -157,7 +157,16 @@ rule 79|PALETTE_12|
 rule 80|PALETTE_13|
 rule 81|GRAPH_COMMIT|
 rule 82|SEARCH_RESULT|
-LINE_NONE 83
+rule 83|SYNTAX_KEYWORD|
+rule 84|SYNTAX_TYPE|
+rule 85|SYNTAX_STRING|
+rule 86|SYNTAX_NUMBER|
+rule 87|SYNTAX_COMMENT|
+rule 88|SYNTAX_ADD|
+rule 89|SYNTAX_DEL|
+rule 90|SYNTAX_ADD_HIGHLIGHT|
+rule 91|SYNTAX_DEL_HIGHLIGHT|
+LINE_NONE 92
 opt blame_options|const char **|256
 opt blame_view|view_settings|0
 opt blob_view|view_settings|0
@@ -167,6 +176,7 @@ opt diff_context|int|128
 opt diff_indicator|bool|128
 opt diff_file_line_number|bool|128
 opt diff_layout|enum diff_layout|128
+opt syntax_highlight|bool|128
 opt diff_noprefix|bool|0
 opt diff_options|const char **|128
 opt diff_highlight|const char *|128

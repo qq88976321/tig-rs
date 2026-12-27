@@ -20,13 +20,12 @@
 //! old line that is shown next to a new one is only known to [`RowSides`].
 
 use crate::curses;
-use crate::diff::{diff_hidden_indicator, diff_highlight_cells, diff_line_type, diff_view, DiffState};
+use crate::diff::{diff_hidden_indicator, diff_highlight_cells, diff_line_type, diff_view, uses_external_highlighter, DiffState};
 use crate::draw::{draw_box_cells, draw_column_separator, draw_lineno, draw_space, draw_text, lineno_column_width, view_column_draw, view_max_len};
-use crate::highlight::{self, HighlightedLine};
+use crate::highlight::HighlightedLine;
 use crate::line::{LineType, LINE_DEFAULT, LINE_DELIMITER};
 use crate::options::opt;
 use crate::search::grep_text;
-use crate::string::cstr;
 use crate::types::{DiffLayout, ViewColumnType};
 use crate::view::*;
 use crate::wrap::{add_wrapped_row, has_continuation_marker};
@@ -54,9 +53,7 @@ pub enum RowSides {
 
 /// Whether a diff view of `width` columns is to be loaded side by side.
 pub fn uses_side_by_side(width: i32) -> bool {
-    let external_highlighter = opt().diff_highlight.is_some_and(|program| !cstr(program).is_empty() && program != highlight::BUILTIN);
-
-    opt().diff_layout == DiffLayout::SIDE_BY_SIDE && width >= MIN_VIEW_WIDTH && !opt().word_diff && !external_highlighter
+    opt().diff_layout == DiffLayout::SIDE_BY_SIDE && width >= MIN_VIEW_WIDTH && !opt().word_diff && !uses_external_highlighter()
 }
 
 /// Whether `view` shows a diff that has to be loaded again to be shown with `width` columns.
@@ -85,17 +82,18 @@ struct StoredLine {
     type_: LineType,
 }
 
-fn store_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, lineno: u32, state: &DiffState) -> Option<StoredLine> {
+fn store_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, lineno: u32, state: &mut DiffState) -> Option<StoredLine> {
     let type_ = diff_line_type(data, state);
     let hidden = diff_hidden_indicator(data, state);
     let text = &data[hidden..];
-    let id = match highlight {
-        Some(Range { start, end }) => {
+    let id = match (state.syntax.line_cells(data, hidden, type_, highlight.clone()), highlight) {
+        (Some(cells), _) => view.boxes.add_cells(text, cells)?,
+        (None, Some(Range { start, end })) => {
             let highlight = start.saturating_sub(hidden)..end.saturating_sub(hidden);
 
             view.boxes.add_cells(text, &diff_highlight_cells(text, type_, highlight))?
         }
-        None => view.boxes.add(text, type_)?,
+        (None, None) => view.boxes.add(text, type_)?,
     };
 
     view.boxes.set_file_lineno(id, lineno);

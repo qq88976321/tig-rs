@@ -125,8 +125,18 @@ impl LineType {
     pub const PALETTE_13: LineType = LineType(80);
     pub const GRAPH_COMMIT: LineType = LineType(81);
     pub const SEARCH_RESULT: LineType = LineType(82);
+    /* Not in upstream: see `syntax_token_type()`. */
+    pub const SYNTAX_KEYWORD: LineType = LineType(83);
+    pub const SYNTAX_TYPE: LineType = LineType(84);
+    pub const SYNTAX_STRING: LineType = LineType(85);
+    pub const SYNTAX_NUMBER: LineType = LineType(86);
+    pub const SYNTAX_COMMENT: LineType = LineType(87);
+    pub const SYNTAX_ADD: LineType = LineType(88);
+    pub const SYNTAX_DEL: LineType = LineType(89);
+    pub const SYNTAX_ADD_HIGHLIGHT: LineType = LineType(90);
+    pub const SYNTAX_DEL_HIGHLIGHT: LineType = LineType(91);
     /// `LINE_NONE`: one past the built-in types (custom line rules are numbered from here on!).
-    pub const NONE: LineType = LineType(83);
+    pub const NONE: LineType = LineType(92);
 }
 
 pub const LINE_DIFF_HEADER: LineType = LineType::DIFF_HEADER;
@@ -212,10 +222,19 @@ pub const LINE_PALETTE_12: LineType = LineType::PALETTE_12;
 pub const LINE_PALETTE_13: LineType = LineType::PALETTE_13;
 pub const LINE_GRAPH_COMMIT: LineType = LineType::GRAPH_COMMIT;
 pub const LINE_SEARCH_RESULT: LineType = LineType::SEARCH_RESULT;
+pub const LINE_SYNTAX_KEYWORD: LineType = LineType::SYNTAX_KEYWORD;
+pub const LINE_SYNTAX_TYPE: LineType = LineType::SYNTAX_TYPE;
+pub const LINE_SYNTAX_STRING: LineType = LineType::SYNTAX_STRING;
+pub const LINE_SYNTAX_NUMBER: LineType = LineType::SYNTAX_NUMBER;
+pub const LINE_SYNTAX_COMMENT: LineType = LineType::SYNTAX_COMMENT;
+pub const LINE_SYNTAX_ADD: LineType = LineType::SYNTAX_ADD;
+pub const LINE_SYNTAX_DEL: LineType = LineType::SYNTAX_DEL;
+pub const LINE_SYNTAX_ADD_HIGHLIGHT: LineType = LineType::SYNTAX_ADD_HIGHLIGHT;
+pub const LINE_SYNTAX_DEL_HIGHLIGHT: LineType = LineType::SYNTAX_DEL_HIGHLIGHT;
 pub const LINE_NONE: LineType = LineType::NONE;
 
 /// `LINE_INFO`: `(name, line prefix)` of the built-in line types, in `enum line_type` order.
-pub static LINE_INFO: [(&str, &[u8]); 83] = [
+pub static LINE_INFO: [(&str, &[u8]); 92] = [
     ("DIFF_HEADER", b"diff --"),
     ("DIFF_DEL_FILE", b"--- "),
     ("DIFF_ADD_FILE", b"+++ "),
@@ -299,7 +318,53 @@ pub static LINE_INFO: [(&str, &[u8]); 83] = [
     ("PALETTE_13", b""),
     ("GRAPH_COMMIT", b""),
     ("SEARCH_RESULT", b""),
+    ("SYNTAX_KEYWORD", b""),
+    ("SYNTAX_TYPE", b""),
+    ("SYNTAX_STRING", b""),
+    ("SYNTAX_NUMBER", b""),
+    ("SYNTAX_COMMENT", b""),
+    ("SYNTAX_ADD", b""),
+    ("SYNTAX_DEL", b""),
+    ("SYNTAX_ADD_HIGHLIGHT", b""),
+    ("SYNTAX_DEL_HIGHLIGHT", b""),
 ];
+
+/// The colors of the `SYNTAX_*` line types for a dark background.  They are not in the tigrc,
+/// because that of an older tig package can replace the built-in one.
+static SYNTAX_COLORS: [(LineType, i32, i32); 9] = [
+    (LINE_SYNTAX_KEYWORD, 81, COLOR_DEFAULT),
+    (LINE_SYNTAX_TYPE, 222, COLOR_DEFAULT),
+    (LINE_SYNTAX_STRING, 186, COLOR_DEFAULT),
+    (LINE_SYNTAX_NUMBER, 183, COLOR_DEFAULT),
+    (LINE_SYNTAX_COMMENT, 248, COLOR_DEFAULT),
+    (LINE_SYNTAX_ADD, COLOR_DEFAULT, 22),
+    (LINE_SYNTAX_DEL, COLOR_DEFAULT, 52),
+    (LINE_SYNTAX_ADD_HIGHLIGHT, COLOR_DEFAULT, 28),
+    (LINE_SYNTAX_DEL_HIGHLIGHT, COLOR_DEFAULT, 88),
+];
+
+const SYNTAX_TOKENS: u16 = LINE_SYNTAX_ADD.0 - LINE_SYNTAX_KEYWORD.0;
+const SYNTAX_LINES: u16 = LINE_NONE.0 - LINE_SYNTAX_ADD.0;
+/// Line types from here on are combinations of a token and a changed line, not rules.
+const SYNTAX_COMBINATION_BASE: u16 = u16::MAX - SYNTAX_TOKENS * SYNTAX_LINES;
+
+/// The colors of the combinations, set by `init_colors()`.
+static SYNTAX_COMBINATION: Global<Vec<LineInfo>> = Global::new(Vec::new());
+
+/// The type for a `token` (`LINE_SYNTAX_KEYWORD` etc.) in a line of type `line`: it has the
+/// text color of the token on the background of the line, if that is a changed one
+/// (`LINE_SYNTAX_ADD` etc.).
+pub const fn syntax_token_type(token: LineType, line: LineType) -> LineType {
+    if line.0 < LINE_SYNTAX_ADD.0 || line.0 >= LINE_NONE.0 {
+        return token;
+    }
+    LineType(SYNTAX_COMBINATION_BASE + (line.0 - LINE_SYNTAX_ADD.0) * SYNTAX_TOKENS + (token.0 - LINE_SYNTAX_KEYWORD.0))
+}
+
+/// Whether the terminal has the colors for syntax highlighting.
+pub fn has_syntax_colors() -> bool {
+    !SYNTAX_COMBINATION.get().is_empty()
+}
 
 /// `struct line_info`: colors of a line type, per keymap/view prefix (linked list hanging
 /// off the rule; the first element is embedded in the rule and is the unprefixed default).
@@ -637,6 +702,10 @@ fn same_prefix(a: Option<&'static str>, b: Option<&'static str>) -> bool {
 /// C `get_line_info(prefix, type)`: the info for `prefix` or the rule's default info.
 #[inline]
 pub fn get_line_info(prefix: Option<&'static str>, type_: LineType) -> &'static mut LineInfo {
+    if type_.0 >= SYNTAX_COMBINATION_BASE {
+        return &mut SYNTAX_COMBINATION.get()[(type_.0 - SYNTAX_COMBINATION_BASE) as usize];
+    }
+
     let rules = LINE_RULE.get();
     assert!(type_.index() < rules.len());
     let rule: *mut LineInfo = &mut rules[type_.index()].info;
@@ -668,7 +737,7 @@ fn init_line_info(
 ) -> &'static mut LineInfo {
     let rules = LINE_RULE.get();
 
-    if rules.len() >= u16::MAX as usize {
+    if rules.len() >= SYNTAX_COMBINATION_BASE as usize {
         die!("Failed to allocate line info");
     }
 
@@ -689,6 +758,11 @@ fn init_line_info(
 fn init_builtin_line_info() {
     for (name, line) in LINE_INFO.iter() {
         init_line_info(None, name.as_bytes(), line.to_vec(), None);
+    }
+    for (type_, fg, bg) in SYNTAX_COLORS {
+        let info = &mut LINE_RULE.get()[type_.index()].info;
+
+        (info.fg, info.bg) = (fg, bg);
     }
     update_line_matcher();
 }
@@ -769,6 +843,9 @@ pub fn foreach_line_rule(visitor: &mut dyn FnMut(&LineRule) -> bool) -> bool {
 
 /// The line info a `color_pair[]` entry points to.
 fn color_pair_info(pair: (u32, u32)) -> Option<&'static LineInfo> {
+    if let Some(index) = pair.0.checked_sub(SYNTAX_COMBINATION_BASE as u32) {
+        return SYNTAX_COMBINATION.get().get(index as usize);
+    }
     let mut info = Some(&LINE_RULE.get().get(pair.0 as usize)?.info);
 
     for _ in 0..pair.1 {
@@ -828,7 +905,14 @@ pub fn init_colors() {
         default_fg = curses::COLOR_WHITE;
     }
 
+    let has_syntax_colors = curses::COLORS() >= 256;
+
     for type_ in 0..LINE_RULE.get().len() {
+        /* They would only use up the few color pairs of the terminal. */
+        if !has_syntax_colors && (LINE_SYNTAX_KEYWORD.index()..LINE_NONE.index()).contains(&type_) {
+            continue;
+        }
+
         let mut info: *mut LineInfo = &mut LINE_RULE.get()[type_].info;
         let mut position = 0u32;
 
@@ -841,6 +925,32 @@ pub fn init_colors() {
             }
             position += 1;
         }
+    }
+
+    if has_syntax_colors {
+        init_syntax_combinations(default_bg, default_fg);
+    }
+}
+
+fn init_syntax_combinations(default_bg: i32, default_fg: i32) {
+    let diff_view = Some("diff");
+    let combinations = SYNTAX_COMBINATION.get();
+
+    combinations.clear();
+    for line in LINE_SYNTAX_ADD.0..LINE_NONE.0 {
+        for token in LINE_SYNTAX_KEYWORD.0..LINE_SYNTAX_ADD.0 {
+            let line = get_line_info(diff_view, LineType(line));
+            let token = get_line_info(diff_view, LineType(token));
+            let mut info = LineInfo::new(None);
+
+            info.fg = if token.fg == COLOR_DEFAULT { line.fg } else { token.fg };
+            info.bg = line.bg;
+            info.attr = line.attr | token.attr;
+            combinations.push(info);
+        }
+    }
+    for (index, info) in combinations.iter_mut().enumerate() {
+        init_line_info_color_pair(info, (SYNTAX_COMBINATION_BASE as u32 + index as u32, 0), default_bg, default_fg);
     }
 }
 

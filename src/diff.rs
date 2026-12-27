@@ -29,6 +29,7 @@ use crate::watch::watch_dirty;
 use crate::repo::repo;
 use crate::request::*;
 use crate::side_by_side::{self, uses_side_by_side, RowSides};
+use crate::syntax::SyntaxHighlighter;
 use crate::string::{cstr, strcmp, string_concat_path, string_copy_rev, string_copy_rev_from_commit_line, string_ncopy, string_trim, strstr, to_cstring, BString, Rev};
 use crate::tig::{SIZEOF_REF, SIZEOF_REV, SIZEOF_STR};
 use crate::types::ViewColumnType;
@@ -87,6 +88,7 @@ pub struct DiffState {
     pub changed_lines: Option<ChangedLines>,
     /// Whether the built-in highlighter is used.
     pub highlight_changes: bool,
+    pub syntax: SyntaxHighlighter,
     pub stage: bool,
     pub parents: u32,
     pub chunk_lines: ChunkLines,
@@ -108,14 +110,25 @@ fn diff_open(mut view: V, flags: OpenFlags) -> StatusCode {
 
     diff_save_line(view, view.private::<DiffState>(), flags);
 
-    let side_by_side = if view_no_refresh(view, flags) { view.side_by_side } else { uses_side_by_side(opened_view_width(view, flags)) };
+    let is_reused = view_no_refresh(view, flags);
+    let side_by_side = if is_reused { view.side_by_side } else { uses_side_by_side(opened_view_width(view, flags)) };
     let code = begin_update(view, None, Some(&diff_argv[..]), flags | OPEN_WITH_STDERR);
     if code != SUCCESS {
         return code;
     }
     view.side_by_side = side_by_side;
+    if !is_reused {
+        let enabled = opt().syntax_highlight && has_syntax_colors() && !opt().word_diff && !uses_external_highlighter();
+
+        view.private::<DiffState>().syntax = SyntaxHighlighter::new(enabled);
+    }
 
     diff_init_highlight(view, view.private::<DiffState>())
+}
+
+/// Whether an external program highlights the changed parts of lines.
+pub fn uses_external_highlighter() -> bool {
+    opt().diff_highlight.is_some_and(|program| !cstr(program).is_empty() && program != highlight::BUILTIN)
 }
 
 pub fn diff_init_highlight(mut view: V, state: &mut DiffState) -> StatusCode {
@@ -451,12 +464,14 @@ pub fn diff_highlight_cells(text: &[u8], type_: LineType, highlight: Range<usize
 
 /// Add a line of type `type_` with the bytes `highlight` marked as changed.
 fn diff_add_highlighted_line(view: V, text: &[u8], type_: LineType, highlight: Range<usize>) -> bool {
-    let cells = diff_highlight_cells(text, type_, highlight);
+    diff_add_line_cells(view, text, type_, &diff_highlight_cells(text, type_, highlight))
+}
 
+fn diff_add_line_cells(view: V, text: &[u8], type_: LineType, cells: &[BoxCell]) -> bool {
     if opt().wrap_lines {
-        return add_wrapped_line(view, text, type_, Some(&cells)).is_some();
+        return add_wrapped_line(view, text, type_, Some(cells)).is_some();
     }
-    add_line_text_at(view, view.lines(), text, type_, cells.len()).is_some_and(|line| view.get().boxes.set_cells(view.line[line].data, &cells))
+    add_line_text_at(view, view.lines(), text, type_, cells.len()).is_some_and(|line| view.get().boxes.set_cells(view.line[line].data, cells))
 }
 
 /// Add the lines that were held back.
@@ -630,6 +645,11 @@ fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, stat
     if type_ == LINE_DIFF_HEADER {
         state.after_diff = true;
         state.reading_diff_chunk = false;
+        state.syntax.start_file();
+    } else if type_ == LINE_DIFF_DEL_FILE {
+        state.syntax.set_old_path(data);
+    } else if type_ == LINE_DIFF_ADD_FILE {
+        state.syntax.set_new_path(data);
     } else if type_ == LINE_DIFF_CHUNK {
         let len = chunk_header_marker_length(data) as usize;
         let Some(context) = strstr(&data[len..], b"@@").map(|pos| pos + len) else {
@@ -648,6 +668,7 @@ fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, stat
         state.combined_diff = len > 2;
         state.parents = (len as u32).wrapping_sub(1);
         state.reading_diff_chunk = true;
+        state.syntax.start_chunk();
         return true;
     } else if type_ == LINE_COMMIT {
         state.reading_diff_chunk = false;
@@ -662,6 +683,11 @@ fn diff_add_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, stat
 
     if state.reading_diff_chunk {
         hidden_indicator = diff_hidden_indicator(data, state);
+        if !state.combined_diff {
+            if let Some(cells) = state.syntax.line_cells(data, hidden_indicator, type_, highlight.clone()) {
+                return diff_add_line_cells(view, &data[hidden_indicator..], type_, cells);
+            }
+        }
         data = &data[hidden_indicator..];
     }
 

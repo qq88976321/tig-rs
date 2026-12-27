@@ -129,6 +129,7 @@ set show-notes			= yes		# When non-bool passed as `--show-notes=...` (diff)
 						# the built-in highlighter.
 set diff-indicator		= yes		# Show diff +/- signs?
 #set diff-layout		= side-by-side	# Enum: unified, side-by-side
+#set syntax-highlight		= yes		# Highlight the syntax of source code? (diff)
 #set diff-file-line-number	= yes		# Number the lines of a diff like in the files?
 #set blame-options		= -C -C -C	# User-defined options for `tig blame` (git-blame)
 set log-options			= --cc --stat	# User-defined options for `tig log` (git-log)

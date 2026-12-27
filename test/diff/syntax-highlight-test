@@ -1,0 +1,99 @@
+#!/bin/sh
+#
+# Syntax highlighting only changes colors, whatever else is done with the lines.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=100
+export LINES=10
+export TERM=xterm-256color
+
+tigrc <<EOT
+set line-graphics = ascii
+set syntax-highlight = yes
+set diff-highlight = yes
+color syntax-add	default	color23
+color diff.syntax-keyword	yellow	default	bold
+EOT
+
+git_init
+
+test_setup_work_dir()
+{
+	cat > main.rs <<EOT
+fn main() {
+	let text = "old"; /* a comment
+	that goes on */
+	print(text);
+}
+EOT
+	echo 'plain' > notes
+	git add main.rs notes
+	git_commit -m 'Initial commit'
+	cat > main.rs <<EOT
+fn main() {
+	let text = "a new text, which is so long that it does not fit"; /* a comment
+	that ends here */ let more = 0x12;
+	print(text);
+}
+EOT
+	echo 'text' > notes
+	git_commit -am 'Change'
+}
+
+steps '
+	:toggle diff-indicator
+	:/@@
+	:save-display no-indicator.screen
+	:toggle diff-indicator
+	:save-display unified.screen
+	:toggle syntax-highlight
+	:save-display unified-off.screen
+	:toggle wrap-lines
+	:toggle diff-layout
+	:save-display side-by-side-off.screen
+	:toggle syntax-highlight
+	:save-display side-by-side.screen
+'
+test_tig show HEAD
+
+assert_equals 'no-indicator.screen' <<EOF
+diff --git a/main.rs b/main.rs
+index a898817..9b59207 100644
+--- a/main.rs
++++ b/main.rs
+@@ -1,5 +1,5 @@
+fn main() {
+        let text = "old"; /* a comment
+        that goes on */
+[diff] Changes to 'main.rs' - line 18 of 32                                                      65%
+EOF
+
+for screen in unified unified-off; do
+	assert_equals "$screen.screen" <<EOF
+index a898817..9b59207 100644
+--- a/main.rs
++++ b/main.rs
+@@ -1,5 +1,5 @@
+ fn main() {
+-       let text = "old"; /* a comment
+-       that goes on */
++       let text = "a new text, which is so long that it does not fit"; /* a comment
+[diff] Changes to 'main.rs' - line 19 of 32                                                      68%
+EOF
+done
+
+for screen in side-by-side side-by-side-off; do
+	assert_equals "$screen.screen" <<EOF
+index a898817..9b59207 100644
+--- a/main.rs
++++ b/main.rs
+@@ -1,5 +1,5 @@
+ fn main() {                                     |  fn main() {
+-       let text = "old"; /* a comment           | +       let text = "a new text, which is so long
+                                                 | +that it does not fit"; /* a comment
+-       that goes on */                          | +       that ends here */ let more = 0x12;
+[diff] Changes to 'main.rs' - line 19 of 29                                                      73%
+EOF
+done

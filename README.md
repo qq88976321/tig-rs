@@ -68,6 +68,7 @@ These environment variables matter at build time:
 [NEWS-rs.md](NEWS-rs.md) has the full list. Some highlights:
 
 - Side-by-side diffs with `set diff-layout = side-by-side`.
+- Syntax highlighting in diffs with `set syntax-highlight = yes`.
 - Stage, unstage and revert single lines in the stage view with `wrap-lines` enabled.
 - Unstage empty and renamed files from the stage view.
 - SHA-256 repositories, and repositories without commits.
