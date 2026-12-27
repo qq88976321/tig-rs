@@ -1,0 +1,68 @@
+#!/bin/sh
+#
+# The blame of a diff line below wrapped lines is that of this line.
+
+. libtest.sh
+. libgit.sh
+
+export COLUMNS=100
+export LINES=11
+
+tigrc <<EOF
+set line-graphics = ascii
+set wrap-lines = true
+set diff-view = text
+set blame-view = line-number:yes,interval=1 text
+EOF
+
+git_init
+
+test_setup_work_dir()
+{
+	{
+		echo 'a long line that does not fit into the view, not even into a rather wide one, and is therefore wrapped'
+		seq 2 9
+	} > numbers
+	git add numbers
+	git_commit -m 'Initial commit'
+	sed 's/^4$/four/' numbers > numbers.new
+	mv numbers.new numbers
+	git_commit -am 'Change'
+}
+
+steps '
+	:/[+]four
+	:view-blame
+	:save-display added.screen
+	:view-close
+	:/-4$
+	:view-blame
+	:save-display removed.screen
+'
+test_tig show HEAD
+
+assert_equals 'added.screen' <<EOF
+  1| a long line that does not fit into the view, not even into a rather wide one, and is therefore
+  2| 2
+  3| 3
+  4| four
+  5| 5
+  6| 6
+  7| 7
+  8| 8
+  9| 9
+[blame] c7ec332e23e1e22ea5481607592f81d192ea22fa:numbers - line 4 of 9                          100%
+EOF
+
+assert_equals 'removed.screen' <<EOF
+  1| a long line that does not fit into the view, not even into a rather wide one, and is therefore
+  2| 2
+  3| 3
+  4| 4
+  5| 5
+  6| 6
+  7| 7
+  8| 8
+  9| 9
+[blame] 5f3a2ffd6263c913cdf80ad54e32fa3117d8cbba:numbers - line 4 of 9                          100%
+EOF

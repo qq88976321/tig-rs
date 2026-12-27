@@ -1071,11 +1071,8 @@ fn diff_trace_origin(view: V, request: Request, line: usize) -> Request {
         return REQ_NONE;
     }
 
-    for chunk in &view.line[chunk + 1..line] {
-        if if chunk_marker == b'-' { diff_line_has_old(chunk) } else { diff_line_has_new(chunk) } {
-            lineno = lineno.wrapping_add(1);
-        }
-    }
+    /* C counts the lines here; this also knows about wrapped lines. */
+    lineno = diff_get_lineno(view, line, chunk_marker == b'-') as u64;
 
     if let Some(commit_line) = commit_line {
         string_copy_rev_from_commit_line(&mut id, box_text(view, commit_line));
