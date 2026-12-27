@@ -45,7 +45,10 @@ test_setup_work_dir()
 
 test_tig show HEAD
 
-assert_equals 'reword.screen' <<EOF
+# The title has the old or the new commit, depending on the pieces in which git prints the diff.
+sed 's/^\[diff\] [0-9a-f]* /[diff] COMMIT /' < reword.screen > reworded
+
+assert_equals 'reworded' <<EOF
 commit 687d4d9071d924f4b0b1887b618caf73b9a58ffe
 Refs: [master]
 Author:     A. U. Thor <a.u.thor@example.com>
@@ -54,7 +57,7 @@ Commit:     Committer <c.ommitter@example.net>
 CommitDate: Fri Feb 13 23:31:30 2009 +0000
 
     Reworded title
-[diff] 53395529352a5f4c769017eb646976fb15972d8c - line 8 of 8               100%
+[diff] COMMIT - line 8 of 8               100%
 EOF
 
 in_work_dir git log -1 --format=%s > log
