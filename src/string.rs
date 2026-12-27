@@ -1765,7 +1765,9 @@ mod tests {
         extern "C" {
             fn atoi(s: *const libc::c_char) -> libc::c_int;
         }
-        for text in ["0", "42", "-17", "  +8x", "2147483648", "-2147483649", "99999999999999999999", "-99999999999999999999", "", "abc"] {
+        /* What does not fit is undefined in C; musl and macOS have other results than glibc. */
+        let overflowing: &[&str] = if cfg!(target_env = "gnu") { &["2147483648", "-2147483649", "99999999999999999999", "-99999999999999999999"] } else { &[] };
+        for text in ["0", "42", "-17", "  +8x", "", "abc"].iter().chain(overflowing).copied() {
             let ctext = std::ffi::CString::new(text).unwrap();
             assert_eq!(super::atoi(text.as_bytes()), unsafe { atoi(ctext.as_ptr()) }, "atoi({text:?})");
         }

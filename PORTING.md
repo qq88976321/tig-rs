@@ -88,7 +88,7 @@ tig is single-threaded and built on global state; the port keeps that.
 
 ### System interfaces (FFI)
 
-* `libc` crate for POSIX: `clone`/`execvpe`/`waitpid`/pipes/`ppoll`/`select`/signals (for how
+* `libc` crate for POSIX (differences between systems: "Platforms"): `clone`/`execvpe`/`waitpid`/pipes/`ppoll`/`select`/signals (for how
   io.rs starts children and waits see "Fixed footprint"), `regcomp`/`regexec` (search and line rules must behave exactly like libc
   regex), `iconv`, `strftime`/`localtime_r`/`mktime`, `wordexp`, `setlocale`, `nl_langinfo`.
 * ncursesw: hand-written bindings in `src/curses.rs` (only what tig uses; C macros such as
@@ -367,6 +367,22 @@ on purpose, these references contain the tig-rs values.
 * `Ref` is handed out as `&'static Ref` (`ref_.next()`, `foreach_ref_list(id)`,
   `foreach_ref(&mut |ref_| -> bool)`), ids are `Rev`.
 
+## Platforms
+
+Linux on x86_64 and aarch64 with glibc or musl, and macOS on aarch64. Linux x86_64 with glibc is the
+reference: recorded results come from there, and only this target has the link layout described
+below. What the systems have different functions for is in `src/platform.rs`:
+
+- Children are created with `clone()` on Linux and with `fork()`, like in C, on macOS.
+- musl has no `REG_STARTEND`, so the text for `regexec()` is copied.
+- `wordexp()` starts a program at every call outside of glibc; `~` is expanded without it there.
+- macOS has no `timerfd`: `io_can_read()` waits with `select()`, like in C.
+
+Where the C libraries differ (`strftime()` with unknown conversions and years above 9999,
+`regcomp()`, `iconv()`), tig-rs does what the C tig does on the same system. `tests/curses_abi.rs`
+compares `src/curses.rs` with the headers of the ncurses that is linked. ncurses 6.5 and newer limit
+`LINES` and `COLUMNS` to 512, which matters for tests.
+
 ## Fixed footprint
 
 What a run costs before it has loaded anything (peak RSS and start-up instructions of
@@ -376,7 +392,7 @@ What a run costs before it has loaded anything (peak RSS and start-up instructio
   so the `_Unwind_*` entry points are defined in the binary.  `libgcc_s.so` is no longer
   loaded and std's backtrace symbolizer is not linked in.  Only visible effect: a Rust panic
   with `RUST_BACKTRACE` set prints no frames.
-- **Link layout** (`build.rs`): RELR relocations (`TIG_NO_RELR=1` for a glibc older than
+- **Link layout** (`build.rs`, only x86_64 Linux with glibc): RELR relocations (`TIG_NO_RELR=1` for a glibc older than
   2.36), no `DT_INIT`/`DT_FINI`, no `.eh_frame`/`.eh_frame_hdr` (`tools/no-eh-frame.ld`;
   nothing unwinds, and the 49 kB sat behind `.rodata` where the kernel mapped them along
   with it or not, depending on the page cache: 0-45 kB per run; `TIG_KEEP_EH_FRAME=1`

@@ -252,11 +252,12 @@ pub fn use_reader(argv: &mut Argv) -> bool {
         && matches!(argv.get(..2), Some([git, log]) if cstr(git) == b"git" && cstr(log) == b"log")
         && supports_arguments(&argv[2..].iter().map(|argument| cstr(argument)).collect::<Vec<_>>());
 
-    if is_supported {
-        argv[0] = b"/proc/self/exe".to_vec();
-        argv[1] = READER_ARGUMENT.as_bytes().to_vec();
-    }
-    is_supported
+    let Some(executable) = is_supported.then(crate::platform::own_executable).flatten() else {
+        return false;
+    };
+    argv[0] = executable;
+    argv[1] = READER_ARGUMENT.as_bytes().to_vec();
+    true
 }
 
 /// Whether there is no point in loading the history again after the reader, or git in its place,

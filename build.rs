@@ -12,7 +12,7 @@
 //   tabs into one tab, `read -r` (strips leading/trailing blanks), drop empty lines.
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn strip_comment(line: &[u8]) -> &[u8] {
     // sed 's/[[:space:]]*#.*//' : leftmost match = first '#', extended left over whitespace.
@@ -85,7 +85,15 @@ fn main() {
     let out_dir = env::var("OUT_DIR").unwrap();
     fs::write(Path::new(&out_dir).join("builtin-config"), builtin_config(&tigrc)).unwrap();
 
-    // Link-time layout of the `tig-rs` binary (see PORTING.md, "Fixed footprint").
+    // Linked and measured with rust-lld, which rustc only uses by default on this target.
+    if env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
+        lay_out_binary();
+    }
+    link_ncurses();
+}
+
+/// Link-time layout of the `tig-rs` binary (see PORTING.md, "Fixed footprint").
+fn lay_out_binary() {
     // * RELR packs the ~1800 relative relocations of the static tables (48 kB of `.rela.dyn`
     //   that the loader reads at every start) into ~1 kB.  Needs glibc >= 2.36 at run time;
     //   set TIG_NO_RELR=1 at build time for older systems.
@@ -127,8 +135,31 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=tig-rs=-Wl,-T,{}", no_eh_frame.display());
         println!("cargo:rustc-link-arg-bin=tig-rs=-Wl,--no-eh-frame-hdr");
     }
+}
 
-    // ncursesw is split into libncursesw + libtinfo on this platform.
+fn link_ncurses() {
+    println!("cargo:rerun-if-env-changed=TIG_NCURSES_DIR");
+    let is_macos = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
+
+    if let Some(prefix) = env::var_os("TIG_NCURSES_DIR").map(PathBuf::from).or_else(|| is_macos.then(homebrew_ncurses)) {
+        println!("cargo:rustc-link-search=native={}/lib", prefix.display());
+        println!("cargo:rustc-env=TIG_NCURSES_INCLUDE={}/include", prefix.display());
+    }
     println!("cargo:rustc-link-lib=ncursesw");
-    println!("cargo:rustc-link-lib=tinfo");
+    // Distributions with glibc split ncursesw into libncursesw + libtinfo.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        println!("cargo:rustc-link-lib=tinfo");
+    }
+}
+
+/// The ncurses of the system is too old: other mouse constants, and no extended key codes.
+fn homebrew_ncurses() -> PathBuf {
+    println!("cargo:rerun-if-env-changed=HOMEBREW_PREFIX");
+    let homebrew = env::var("HOMEBREW_PREFIX").unwrap_or_else(|_| "/opt/homebrew".to_string());
+
+    [homebrew, "/usr/local".to_string()]
+        .iter()
+        .map(|prefix| Path::new(prefix).join("opt/ncurses"))
+        .find(|prefix| prefix.exists())
+        .unwrap_or_else(|| panic!("ncurses 6 not found; run `brew install ncurses` or set TIG_NCURSES_DIR to its prefix"))
 }

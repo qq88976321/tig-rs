@@ -56,9 +56,13 @@ const RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 ///
 /// The time limit is there because git (2.56 at least) never finishes if the history has a
 /// commit whose date is close to or above 2^64, or negative.
-const WRITE_COMMAND: &str = "{ : > \"$1/unfinished\"; \
-    nice timeout 10m git commit-graph write --reachable --split --no-progress --object-dir=\"$1\"; \
-    [ $? = 124 ] || rm -f \"$1/unfinished\"; } >/dev/null 2>&1 &";
+///
+/// macOS has no `timeout`, but perl.  The status of a write that was ended is 124 with the
+/// `timeout` of GNU, 143 with that of BusyBox, and 142 with the alarm.
+const WRITE_COMMAND: &str = "{ : > \"$1/unfinished\"; objects=$1; \
+    if command -v timeout; then set -- timeout 10m; else set -- perl -e 'alarm 600; exec @ARGV'; fi; \
+    nice \"$@\" git commit-graph write --reachable --split --no-progress --object-dir=\"$objects\"; \
+    case $? in 124 | 142 | 143) ;; *) rm -f \"$objects/unfinished\" ;; esac; } >/dev/null 2>&1 &";
 
 /// Runs `$1` with the argument `$2` in a session of its own, where there is a setsid command,
 /// so that closing the terminal does not end it.  This comes before `$1` goes to the

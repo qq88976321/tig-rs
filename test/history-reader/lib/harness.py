@@ -10,6 +10,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -109,6 +110,12 @@ def snapshot(directory):
 def processes_with(marker):
     """The processes that have `marker` in their environment."""
     found = []
+    if sys.platform == "darwin":
+        listing = subprocess.run(["ps", "-axwwE", "-o", "pid=,stat=,command="], stdout=subprocess.PIPE, check=True).stdout
+        for pid, state, command in (line.split(None, 2) for line in listing.splitlines() if len(line.split(None, 2)) == 3):
+            if marker.encode() in command and not state.startswith(b"Z"):
+                found.append(int(pid))
+        return found
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             with open(f"/proc/{pid}/environ", "rb") as environ, open(f"/proc/{pid}/stat", "rb") as state:

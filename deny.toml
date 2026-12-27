@@ -1,7 +1,13 @@
 # Checked by `just lint`; see https://embarkstudios.github.io/cargo-deny/.
 
 [graph]
-targets = ["x86_64-unknown-linux-gnu"]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+]
 
 [advisories]
 yanked = "deny"

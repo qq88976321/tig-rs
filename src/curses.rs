@@ -11,7 +11,8 @@
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
 
-//! Hand-written bindings to ncursesw (6.4, Linux x86_64, non-reentrant, `NCURSES_OPAQUE`).
+//! Hand-written bindings to ncursesw (6.x, non-reentrant, `NCURSES_OPAQUE`); `build.rs` finds
+//! the library and `tests/curses_abi.rs` compares them with its headers.
 //!
 //! Only what tig uses.  Conventions:
 //!
@@ -286,7 +287,6 @@ pub fn extended_key_code_end() -> Option<i32> {
 mod ffi {
     use super::*;
 
-    #[link(name = "ncursesw")]
     extern "C" {
         pub static mut COLORS: c_int;
         pub static mut COLOR_PAIRS: c_int;
@@ -305,7 +305,6 @@ mod ffi {
         pub fn keyname(c: c_int) -> *const c_char;
     }
 
-    #[link(name = "tinfo")]
     extern "C" {
         pub static mut stdscr: *mut WINDOW;
         pub static mut curscr: *mut WINDOW;

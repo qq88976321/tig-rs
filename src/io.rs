@@ -56,15 +56,10 @@
 
 use std::os::raw::{c_char, c_int};
 
+use crate::platform::{errno, set_errno};
 use crate::string::{cstr, from_cstr, getenv, memchr, strcasecmp, string_ncopy, string_ncopy_do, string_nformat, string_trim, to_cstring, BString, StrBuf};
 use crate::tig::{BUFSIZ, ICONV_NONE, SIZEOF_STR};
 use crate::util::{detach_mut, Global, StatusCode, SUCCESS};
-
-/// C `errno`.
-#[inline]
-fn errno() -> i32 {
-    unsafe { *libc::__errno_location() }
-}
 
 /// C `strcspn(s, reject)` on a byte slice (the end of the slice is the terminating NUL).
 #[inline]
@@ -299,6 +294,7 @@ pub fn get_path_encoding(path: &[u8], default_encoding: Option<&'static Encoding
 pub const _PATH_DEFPATH: &str = "/usr/bin:/bin";
 
 /// `wordexp_t` of glibc's `<wordexp.h>`.
+#[cfg(target_env = "gnu")]
 #[repr(C)]
 struct wordexp_t {
     we_wordc: usize,
@@ -307,8 +303,10 @@ struct wordexp_t {
 }
 
 /// Don't do command substitution.
+#[cfg(target_env = "gnu")]
 const WRDE_NOCMD: c_int = 1 << 2;
 
+#[cfg(target_env = "gnu")]
 extern "C" {
     fn wordexp(words: *const c_char, pwordexp: *mut wordexp_t, flags: c_int) -> c_int;
     fn wordfree(pwordexp: *mut wordexp_t);
@@ -329,9 +327,15 @@ pub fn path_expand(dst: &mut BString, dstlen: usize, src: Option<&[u8]>) -> bool
         string_format!(metachars, SIZEOF_STR, "%s%s", "/$|&;<>(){}`", ifs);
         let metachar_pos = strcspn(src, &metachars);
         if metachar_pos == src.len() || src[metachar_pos] == b'/' {
+            #[cfg(not(target_env = "gnu"))]
+            string_nformat(dst, dstlen, None, &bformat!("%s%s", &crate::platform::expand_tilde(&src[..metachar_pos]), &src[metachar_pos..]));
+
+            #[cfg(target_env = "gnu")]
             let leading = to_cstring(&src[..metachar_pos]);
+            #[cfg(target_env = "gnu")]
             let mut we_result = wordexp_t { we_wordc: 0, we_wordv: std::ptr::null_mut(), we_offs: 0 };
 
+            #[cfg(target_env = "gnu")]
             unsafe {
                 if wordexp(leading.as_ptr(), &mut we_result, WRDE_NOCMD) != 0 {
                     return false;
@@ -802,9 +806,9 @@ unsafe fn child_exec(setup: &ChildSetup) -> ! {
 
     if (*setup.argv).is_null() {
         /* No command at all: C would crash inside execvp(NULL). */
-        *libc::__errno_location() = libc::EFAULT;
+        set_errno(libc::EFAULT);
     } else {
-        libc::execvpe(*setup.argv, setup.argv, setup.envp);
+        crate::platform::exec_with_environment(*setup.argv, setup.argv, setup.envp);
     }
 
     libc::close(libc::STDOUT_FILENO);
@@ -819,7 +823,7 @@ extern "C" fn child_main(arg: *mut libc::c_void) -> c_int {
 /// paths of the `$PATH` search on the stack (at most `PATH_MAX + NAME_MAX`).
 const CHILD_STACK_SIZE: usize = 12 * 1024;
 
-/// C: `fork()`.  The child is created the way `vfork()`/`posix_spawn()` do it
+/// C: `fork()`, also here on macOS.  On Linux the child is created the way `vfork()`/`posix_spawn()` do it
 /// (`CLONE_VM | CLONE_VFORK`): it borrows the address space of the parent, which sleeps
 /// until the child has called `execve()` or `_exit()`.  Nothing is copied: no page tables
 /// (a `fork()` of tig costs more than everything else the parent does for a short git
@@ -837,10 +841,10 @@ unsafe fn spawn_child(setup: &mut ChildSetup) -> libc::pid_t {
 
     libc::sigfillset(&mut all);
     libc::sigprocmask(libc::SIG_BLOCK, &all, &mut setup.sigmask);
-    let pid = libc::clone(child_main, top as *mut libc::c_void, libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD, setup as *mut ChildSetup as *mut libc::c_void);
+    let pid = crate::platform::create_child(child_main, top as *mut libc::c_void, setup as *mut ChildSetup as *mut libc::c_void);
     let error = errno();
     libc::sigprocmask(libc::SIG_SETMASK, &setup.sigmask, std::ptr::null_mut());
-    *libc::__errno_location() = error;
+    set_errno(error);
     pid
 }
 
@@ -990,6 +994,7 @@ pub fn io_strerror(io: &Io) -> BString {
     unsafe { crate::string::from_cstr(libc::strerror(io.error)).unwrap_or(b"").to_vec() }
 }
 
+#[cfg(target_os = "linux")]
 /// Timer shared by all bounded waits of [`io_can_read`] (see there).
 struct WaitTimer {
     /// 0: not created yet, -1: unavailable (plain timeouts are used), else the timerfd.
@@ -998,11 +1003,14 @@ struct WaitTimer {
     deadline: i64,
 }
 
+#[cfg(target_os = "linux")]
 static WAIT_TIMER: Global<WaitTimer> = Global::new(WaitTimer { fd: 0, deadline: 0 });
 
+#[cfg(target_os = "linux")]
 /// The bounded wait of `io_can_read()` (C: `select()` with a 500 us timeout).
 const IO_WAIT_NSEC: i64 = 500 * 1000;
 
+#[cfg(target_os = "linux")]
 fn wait_timer_fd(timer: &mut WaitTimer) -> i32 {
     if timer.fd == 0 {
         timer.fd = -1;
@@ -1027,20 +1035,24 @@ fn wait_timer_fd(timer: &mut WaitTimer) -> i32 {
 
 /// Reads below `capacity / IO_SMALL_READ_DIV` count as "the writer trickles".
 const IO_SMALL_READ_DIV: i32 = 16;
+#[cfg(target_os = "linux")]
 /// Number of consecutive waits that found data after which the shared timer replaces the
 /// per-call timeout.
 const IO_TIMER_AFTER: u32 = 8;
+#[cfg(target_os = "linux")]
 /// Number of consecutive small reads after which the waits are coalesced.
 const IO_COALESCE_AFTER: u32 = 32;
 /// After the writer nearly filled the pipe during a coalesced wait: no coalescing for 100 ms.
 const IO_COALESCE_HOLD_NSEC: i64 = 100 * 1000 * 1000;
 
+#[cfg(target_os = "linux")]
 #[inline]
 fn pollin_ready(revents: libc::c_short) -> bool {
     /* What select() reports in the read set: data, end of file or an error. */
     revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
 }
 
+#[cfg(target_os = "linux")]
 /// Wait for the pipe of `io` to become readable, at most until the shared timer fires
 /// (C: `select()` on the pipe with a 500 us timeout).  `None`: no timerfd.
 ///
@@ -1186,6 +1198,7 @@ fn io_wait_note_read(io: &mut Io, size: usize) {
 }
 
 pub fn io_can_read(io: &mut Io, can_block: bool) -> bool {
+    #[cfg(target_os = "linux")]
     if !can_block && io.pipe >= 0 {
         if let Some(readable) = io_wait_readable(io) {
             return readable;
@@ -1194,11 +1207,8 @@ pub fn io_can_read(io: &mut Io, can_block: bool) -> bool {
 
     if io.pipe < 0 || io.pipe as usize >= libc::FD_SETSIZE {
         /* Outside of what an fd_set can hold (undefined behaviour in C): same question,
-         * asked with ppoll(). */
-        let mut fds = libc::pollfd { fd: io.pipe, events: libc::POLLIN, revents: 0 };
-        let ts = libc::timespec { tv_sec: 0, tv_nsec: 500 * 1000 };
-
-        return unsafe { libc::ppoll(&mut fds, 1, if can_block { std::ptr::null() } else { &ts }, std::ptr::null()) } > 0;
+         * asked with poll(). */
+        return crate::platform::poll_readable(io.pipe, can_block);
     }
 
     unsafe {

@@ -1328,6 +1328,11 @@ fn base_matches_c() {
         let expected_line = expected_lines.next().unwrap_or(b"<end of file>");
 
         lineno += 1;
+        /* Recorded with glibc: the strftime() of others has other results for years above 9999 and
+         * for unknown conversions such as the `%+` that tig makes of `%%z`. */
+        if cfg!(not(target_env = "gnu")) && line.starts_with(b"date") && expected_line.starts_with(b"date") {
+            continue;
+        }
         assert!(
             line == expected_line,
             "line {} differs from the C implementation\n   C: {}\nRust: {}",

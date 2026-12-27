@@ -36,6 +36,8 @@
     clippy::not_unsafe_ptr_arg_deref,
     clippy::type_complexity
 )]
+/* The libc crate announces with it that `time_t` of musl and `iconv()` of macOS will change in 1.0. */
+#![cfg_attr(not(target_env = "gnu"), allow(deprecated))]
 /* Rewriting these would move the control flow away from the C code it is compared with. */
 #![allow(
     clippy::implicit_saturating_sub,
@@ -54,6 +56,7 @@ mod macros;
 pub mod git;
 
 /* base */
+pub mod platform;
 #[macro_use]
 pub mod string;
 pub mod map;

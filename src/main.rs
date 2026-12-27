@@ -62,7 +62,7 @@ pub extern "C" fn main(argc: std::os::raw::c_int, argv: *const *const std::os::r
 /// have.  With these definitions in the executable the linker (`--as-needed`) drops the
 /// library.  The only observable difference is in a *Rust panic* message (a bug by
 /// definition): `RUST_BACKTRACE=1` prints no stack frames.
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "linux"))]
 mod unwind_stubs {
     use std::os::raw::{c_int, c_void};
 

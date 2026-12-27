@@ -17,6 +17,7 @@ use crate::argv::argv_env;
 use crate::display::report_clear;
 use crate::draw::redraw_view_from;
 use crate::options::opt;
+use crate::platform::regex_matches;
 use crate::prompt::read_prompt;
 use crate::prompt_history::HistoryKind;
 use crate::request::{Request, REQ_FIND_NEXT, REQ_FIND_PREV, REQ_MOVE_NEXT_MERGE, REQ_MOVE_PREV_MERGE, REQ_SEARCH, REQ_SEARCH_BACK};
@@ -26,15 +27,6 @@ use crate::types::IgnoreCase;
 use crate::util::{get_status_message, StatusCode, ERROR_OUT_OF_MEMORY, SUCCESS};
 use crate::line::{LINE_COMMIT, LINE_DIFF_CHUNK, LINE_DIFF_HEADER};
 use crate::view::{select_view_line, select_view_line_at, view_has_line, ViewColumnData, V};
-
-/// `regexec(regex, text, 0, NULL, 0) == 0` for a text that is not NUL terminated: the
-/// range is passed through `REG_STARTEND` instead of `strlen()` (same matching, no copy).
-#[inline]
-fn regex_matches(regex: &libc::regex_t, text: &[u8]) -> bool {
-    let mut pmatch = libc::regmatch_t { rm_so: 0, rm_eo: text.len() as libc::regoff_t };
-
-    unsafe { libc::regexec(regex, text.as_ptr() as *const libc::c_char, 0, &mut pmatch, libc::REG_STARTEND) == 0 }
-}
 
 /// C `grep_text(view, text)`: does any of the strings match the view's search regex
 /// (C: NULL terminated array of strings).
