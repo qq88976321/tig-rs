@@ -521,6 +521,28 @@ Misc
 Prompt
 ~~~~~~
 
+The line can be edited with these keys, as well as Left, Right, Home, End,
+Backspace and Delete:
+
+[frame="none",grid="none",cols="2<,8<",options="header"]
+|=============================================================================
+|Key			|Action
+|Ctrl-A, Ctrl-E		|Go to the start or the end of the line.
+|Ctrl-B, Ctrl-F		|Go back or forward one character.
+|Ctrl-Left, Alt-B	|Go back one word.
+|Ctrl-Right, Alt-F	|Go forward one word.
+|Ctrl-H, Ctrl-D		|Delete the character before or below the cursor.
+|Ctrl-W			|Cut the text back to the previous space.
+|Alt-Backspace		|Cut the word before the cursor.
+|Ctrl-Delete, Alt-D	|Cut the word behind the cursor.
+|Ctrl-U, Ctrl-K		|Cut the text before or behind the cursor.
+|Ctrl-Y			|Paste what was cut last.
+|Esc, Ctrl-C, Ctrl-G	|Leave the prompt.
+|Backspace, Ctrl-H, Ctrl-D	|Leave the prompt if the line is empty.
+|=============================================================================
+
+What can be entered at the `:` prompt:
+
 [frame="none",grid="none",cols="2<,8<",options="header"]
 |=============================================================================
 |Key			|Action

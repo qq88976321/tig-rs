@@ -1,0 +1,38 @@
+#!/bin/sh
+#
+# Editing at a prompt.
+
+. libtest.sh
+. libgit.sh
+
+export LINES=4
+
+git_clone 'repo-one'
+
+steps '
+	/xxommit 8<Backspace>9<Home><Delete><Ctrl-d>C<Ctrl-e><Enter>
+	:save-display edited.screen
+	/7 word<Ctrl-w><Ctrl-b><Ctrl-k><Ctrl-a><Ctrl-k>Commit <Ctrl-y><Enter>
+	:save-display yanked.screen
+	/draft<Ctrl-c>
+	:save-display cancelled.screen
+'
+test_tig
+
+assert_equals 'edited.screen' <<EOF
+2010-03-04 04:09 +0000 A. U. Thor            ~ Commit 10 A
+2010-02-23 15:46 +0000 Max Power             ~ Commit 9 E
+[main] 276c3a4a8d902e87c01a36fad25e374cda1eb857 - commit 6 of 50             12%
+EOF
+
+assert_equals 'yanked.screen' <<EOF
+2009-12-09 00:27 +0000 A. U. Thor            ~ Commit 8 A
+2009-11-30 12:05 +0000 Max Power             ~ Commit 7 E
+[main] aabf230cd51e4e3cf46ea131353aeafffe80a941 - commit 16 of 50            32%
+EOF
+
+assert_equals 'cancelled.screen' <<EOF
+2009-12-09 00:27 +0000 A. U. Thor            ~ Commit 8 A
+2009-11-30 12:05 +0000 Max Power             ~ Commit 7 E
+[main] aabf230cd51e4e3cf46ea131353aeafffe80a941 - commit 16 of 50            32%
+EOF

@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""Type at the prompts of tig-rs in a real terminal, and check the text and the cursor.
+
+    test/terminal/run                   # all cases
+    test/terminal/run words wide        # the cases with one of these words in their names
+    TIG_BIN=/path/to/tig-rs test/terminal/run
+
+The screen tests cannot see the cursor, and their keys do not come from a terminal. Here every case
+has a tmux server of its own as the terminal, with an empty home directory. It gets the bytes that
+terminals send for the keys, and is asked for the row of the prompt and for the cursor.
+
+The expected values come from the section "Prompt" of doc/manual.adoc and from the emacs mode of
+readline. Do not adapt them to the program.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import select
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+COLUMNS, ROWS = 80, 12
+COMMITS = 60
+TIMEOUT = 10
+# If this program is killed, tmux can wait forever to print something to it.
+LONGEST_CASE = 60
+DETAILED_FAILURES = 5
+# A match has to last, so that a cursor that only passes by the right place is not accepted.
+SETTLED = 0.02
+POLL = 0.005
+
+TERMS = ("screen-256color", "xterm-256color")
+KEYS = {
+    "Enter": b"\r", "Esc": b"\x1b",
+    "Up": b"\x1bOA", "Down": b"\x1bOB", "Right": b"\x1bOC", "Left": b"\x1bOD",
+    "Delete": b"\x1b[3~", "PageDown": b"\x1b[6~", "Backspace": b"\x7f",
+    "Ctrl-Left": b"\x1b[1;5D", "Ctrl-Right": b"\x1b[1;5C", "Ctrl-Delete": b"\x1b[3;5~",
+    "Alt-B": b"\x1bb", "Alt-F": b"\x1bf", "Alt-D": b"\x1bd", "Alt-Backspace": b"\x1b\x7f",
+}
+KEYS.update(("Ctrl-" + letter, bytes([ord(letter) & 0x1F])) for letter in "ABCDEFGHKNPUWY")
+KEYS_OF_TERM = {
+    "screen-256color": {"Home": b"\x1b[1~", "End": b"\x1b[4~"},
+    "xterm-256color": {"Home": b"\x1bOH", "End": b"\x1bOF"},
+}
+
+
+class Failure(Exception):
+    pass
+
+
+class Typed(str):
+    """Text that is typed, as opposed to the name of a key."""
+
+
+def width(text):
+    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+
+
+class Terminal:
+    """A tmux server with one window, used through a client in control mode.
+
+    The session ends with its client, and the client when this program does.
+    """
+
+    def __init__(self, directory, command):
+        config = os.path.join(directory, "tmux.conf")
+        with open(config, "w") as file:
+            file.write("set -g destroy-unattached on\nset -g status off\n")
+        environment = {name: value for name, value in os.environ.items() if not name.startswith("TMUX")}
+        # tmux starts the command with this shell, which must not read the user's configuration.
+        environment.update(LC_ALL="en_US.UTF-8", SHELL="/bin/sh")
+        self.log = tempfile.TemporaryFile()
+        self.client = subprocess.Popen(
+            ["tmux", "-S", os.path.join(directory, "tmux"), "-f", config, "-C",
+             "new-session", "-x", str(COLUMNS), "-y", str(ROWS), shlex.join(command)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=environment)
+        self.unread = b""
+
+    def close(self):
+        # Without its input the client detaches, which ends the session and with it the server.
+        self.client.stdin.close()
+        try:
+            self.client.wait(TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.client.kill()
+            self.client.wait()
+        self.client.stdout.close()
+        self.log.close()
+
+    def read_line(self, deadline):
+        while b"\n" not in self.unread:
+            ready, _, _ = select.select([self.client.stdout], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                raise Failure("tmux does not answer")
+            data = os.read(self.client.stdout.fileno(), 65536)
+            if not data:
+                self.log.seek(0)
+                raise Failure("the program has ended " + self.log.read().decode(errors="replace"))
+            self.unread += data
+        line, self.unread = self.unread.split(b"\n", 1)
+        return line.decode(errors="replace")
+
+    def ask(self, *commands):
+        """Run commands without anything in between; return the lines that each has printed."""
+        try:
+            self.client.stdin.write((" ; ".join(commands) + "\n").encode())
+            self.client.stdin.flush()
+        except BrokenPipeError:
+            raise Failure("the program has ended") from None
+        deadline = time.monotonic() + TIMEOUT
+        answers = []
+        while len(answers) < len(commands):
+            begin = self.read_line(deadline).split(" ")
+            # The last field is 1 for what this client has asked for.
+            if begin[0] != "%begin" or begin[3] != "1":
+                continue
+            answer = []
+            while True:
+                line = self.read_line(deadline)
+                if line.split(" ")[0] in ("%end", "%error") and line.split(" ")[1:] == begin[1:]:
+                    break
+                answer.append(line)
+            if line.startswith("%error"):
+                raise Failure("tmux: " + " ".join(answer))
+            answers.append(answer)
+        return answers
+
+    def send(self, data):
+        self.ask("send-keys -H " + " ".join("%02x" % byte for byte in data))
+
+    def screen(self):
+        cursor, lines = self.ask(
+            "display-message -p '#{cursor_x} #{cursor_y} #{cursor_flag}'", "capture-pane -p")
+        x, y, visible = map(int, cursor[0].split())
+        return Screen([line.rstrip() for line in lines[:ROWS]], x, y, visible == 1)
+
+
+class Screen:
+    def __init__(self, lines, x, y, visible):
+        self.lines = lines + [""] * (ROWS - len(lines))
+        self.x, self.y, self.visible = x, y, visible
+        self.row = self.lines[-1]
+        self.view = self.lines[:-1]
+
+    def __eq__(self, other):
+        return vars(self) == vars(other)
+
+
+def split_at_column(row, column):
+    """The text before and from the column, or None if the column is inside a wide character."""
+    for index in range(len(row) + 1):
+        if width(row[:index]) == column:
+            return row[:index], row[index:]
+        if width(row[:index]) > column:
+            return None
+    return row + " " * (column - width(row)), ""
+
+
+def is_scrolled_part(screen, prompt, before, after):
+    """Whether a part of a long line is shown, with the cursor between `before` and `after`."""
+    parts = split_at_column(screen.row, screen.x)
+    if parts is None or screen.x >= COLUMNS:
+        return False
+    shown_before, shown_after = parts
+    if not before.endswith(shown_before) and not (
+            shown_before.startswith(prompt) and before.endswith(shown_before[len(prompt):])):
+        return False
+    # Leave out the last columns: a wide character may not fit, and trailing spaces are not seen.
+    needed = min(width(after.rstrip()), COLUMNS - screen.x - 3)
+    return after.startswith(shown_after) and width(shown_after) >= needed
+
+
+class Prompt:
+    """The program at a prompt; expected lines are written with a | at the cursor."""
+
+    def __init__(self, terminal, term, directory):
+        self.terminal, self.directory = terminal, directory
+        self.keys = dict(KEYS, **KEYS_OF_TERM[term])
+        self.sent = []
+        self.prompt = self.line = self.view = None
+
+    def send(self, key):
+        self.sent.append(repr(str(key)) if isinstance(key, Typed) else key)
+        self.terminal.send(key.encode() if isinstance(key, Typed) else self.keys[key])
+
+    def wait(self, description, is_expected):
+        deadline = time.monotonic() + TIMEOUT
+        matching_since = None
+        while True:
+            screen = self.terminal.screen()
+            now = time.monotonic()
+            if not is_expected(screen):
+                matching_since = None
+            elif matching_since is None:
+                matching_since = now
+            elif now - matching_since >= SETTLED:
+                return screen
+            if now > deadline and matching_since is None:
+                raise Failure(self.report(description, screen))
+            time.sleep(POLL)
+
+    def report(self, description, screen):
+        report = ["keys:      " + " ".join(self.sent), *description,
+                  "actual:    row %d %r, cursor at column %d of row %d%s" % (
+                      ROWS - 1, screen.row, screen.x, screen.y, "" if screen.visible else ", hidden")]
+        if self.view is not None and screen.view != self.view:
+            report.append("The view above the prompt has changed.")
+        report.append("screen:")
+        report += ["  |" + line for line in screen.lines]
+        report.append("   " + " " * screen.x + "^")
+        return "\n".join(report)
+
+    def expect(self, line):
+        before, after = line.split("|")
+        row, column = self.prompt + before + after, width(self.prompt + before)
+        # The cursor needs a column behind the text, and programs may keep the last one free.
+        fits = width(row) < COLUMNS - 1
+
+        def is_expected(screen):
+            if screen.y != ROWS - 1 or not screen.visible:
+                return False
+            if self.view is not None and screen.view != self.view:
+                return False
+            if fits:
+                return screen.row == row.rstrip() and screen.x == column
+            return is_scrolled_part(screen, self.prompt, before, after)
+
+        if fits:
+            description = "expected:  row %d %r, cursor at column %d of row %d" % (
+                ROWS - 1, row, column, ROWS - 1)
+        else:
+            description = "expected:  row %d with a part of %r, cursor at the |" % (ROWS - 1, self.prompt + line)
+        self.line = line
+        return self.wait([description], is_expected)
+
+    def open(self, prompt):
+        self.view = None
+        self.prompt = prompt
+        self.send(Typed(prompt))
+        self.view = self.expect("|").view
+
+    def press(self, key, line):
+        unchanged = line == self.line
+        self.send(key)
+        if unchanged:
+            # The screen does not tell whether the key has been read already, but the next one does.
+            before, after = line.split("|")
+            self.send(Typed("x"))
+            self.expect(before + "x|" + after)
+            self.send("Backspace")
+        self.expect(line)
+
+    def leave(self, key):
+        """Leave the prompt with the key; return the screen."""
+        self.send(key)
+        return self.wait(["expected:  no prompt"], lambda screen: not screen.row.startswith(self.prompt))
+
+    def git_commands(self):
+        with open(os.path.join(self.directory, "trace"), "rb") as file:
+            return file.read()
+
+    def cancel(self, key):
+        """Leave the prompt with a key that must do nothing else."""
+        view, commands = self.view, self.git_commands()
+        screen = self.leave(key)
+        if screen.view != view or screen.row:
+            raise Failure(self.report(["expected:  the view as before, and nothing below it"], screen))
+        # A key that also had a meaning in the view would have acted before the prompt opens again.
+        self.open(":")
+        if self.view != view or self.git_commands() != commands:
+            raise Failure(self.report(["expected:  nothing was run by leaving with " + key], self.terminal.screen()))
+        self.leave("Ctrl-G")
+
+
+CASES = {}
+
+
+def case(name):
+    def register(function):
+        CASES[name] = function
+        return function
+    return register
+
+
+def steps(name, prompt, *presses):
+    """A case that only presses keys at one prompt."""
+    @case(name)
+    def run(tig):
+        tig.open(prompt)
+        for key, line in presses:
+            tig.press(key, line)
+
+
+for left, right, start, end in (
+        ("Left", "Right", "Home", "End"), ("Ctrl-B", "Ctrl-F", "Ctrl-A", "Ctrl-E")):
+    steps("characters with %s and %s" % (left, right), ":",
+          (Typed("abc"), "abc|"), (right, "abc|"), (left, "ab|c"), (left, "a|bc"), (right, "ab|c"),
+          (Typed("-"), "ab-|c"), (left, "ab|-c"), (left, "a|b-c"), (left, "|ab-c"), (left, "|ab-c"),
+          (Typed("+"), "+|ab-c"), (right, "+a|b-c"))
+    steps("line with %s and %s" % (start, end), ":",
+          (start, "|"), (end, "|"),
+          (Typed("one two"), "one two|"), (start, "|one two"), (start, "|one two"), (Typed("x"), "x|one two"),
+          (end, "xone two|"), (end, "xone two|"), (Typed("y"), "xone twoy|"))
+
+for back, forward in (("Ctrl-Left", "Ctrl-Right"), ("Alt-B", "Alt-F")):
+    steps("words with %s and %s" % (back, forward), ":",
+          (back, "|"), (forward, "|"),
+          (Typed("  foo-bar  a1_b2, é中x "), "  foo-bar  a1_b2, é中x |"),
+          (back, "  foo-bar  a1_b2, |é中x "), (back, "  foo-bar  a1_|b2, é中x "),
+          (back, "  foo-bar  |a1_b2, é中x "), (back, "  foo-|bar  a1_b2, é中x "),
+          (back, "  |foo-bar  a1_b2, é中x "), (back, "|  foo-bar  a1_b2, é中x "),
+          (back, "|  foo-bar  a1_b2, é中x "),
+          (forward, "  foo|-bar  a1_b2, é中x "), (forward, "  foo-bar|  a1_b2, é中x "),
+          (forward, "  foo-bar  a1|_b2, é中x "), (forward, "  foo-bar  a1_b2|, é中x "),
+          (forward, "  foo-bar  a1_b2, é中x| "), (forward, "  foo-bar  a1_b2, é中x |"),
+          (forward, "  foo-bar  a1_b2, é中x |"))
+    steps("inside of words with %s and %s" % (back, forward), "/",
+          (Typed("first second"), "first second|"), ("Left", "first secon|d"), ("Left", "first seco|nd"),
+          (back, "first |second"), ("Right", "first s|econd"), (forward, "first second|"),
+          (back, "first |second"), (Typed("a "), "first a |second"))
+
+for backspace, delete in (("Backspace", "Delete"), ("Ctrl-H", "Ctrl-D")):
+    steps("deleting with %s and %s" % (backspace, delete), ":",
+          (Typed("abcdef"), "abcdef|"), (delete, "abcdef|"), (backspace, "abcde|"),
+          ("Left", "abcd|e"), ("Left", "abc|de"), (backspace, "ab|de"), (delete, "ab|e"),
+          ("Home", "|abe"), (backspace, "|abe"), (delete, "|be"), (Typed("a"), "a|be"))
+
+steps("Delete on an empty line", ":", ("Delete", "|"), (Typed("a"), "a|"), ("Backspace", "|"), ("Delete", "|"))
+
+steps("Ctrl-W", ":",
+      ("Ctrl-W", "|"),
+      (Typed("one two-three  "), "one two-three  |"), ("Ctrl-W", "one |"), ("Ctrl-Y", "one two-three  |"),
+      ("Ctrl-Left", "one two-|three  "), ("Ctrl-W", "one |three  "), ("Ctrl-Y", "one two-|three  "),
+      ("Home", "|one two-three  "), ("Ctrl-W", "|one two-three  "))
+
+for kill in ("Ctrl-Delete", "Alt-D"):
+    steps("cutting words with Alt-Backspace and " + kill, ":",
+          (kill, "|"), ("Alt-Backspace", "|"),
+          (Typed("one two-three four"), "one two-three four|"), (kill, "one two-three four|"),
+          ("Alt-Backspace", "one two-three |"), ("Alt-Backspace", "one two-|"),
+          ("Home", "|one two-"), ("Right", "o|ne two-"), (kill, "o| two-"), ("Ctrl-Y", "one| two-"),
+          (kill, "one|-"), ("Home", "|one-"), ("Alt-Backspace", "|one-"),
+          ("End", "one-|"), ("Ctrl-Y", "one- two|"))
+
+steps("Ctrl-U, Ctrl-K and Ctrl-Y", ":",
+      ("Ctrl-Y", "|"), ("Ctrl-U", "|"), ("Ctrl-K", "|"),
+      (Typed("one two"), "one two|"), ("Ctrl-K", "one two|"), ("Ctrl-Left", "one |two"),
+      ("Ctrl-K", "one |"), ("Home", "|one "), ("Ctrl-Y", "two|one "), ("Ctrl-U", "|one "),
+      ("Right", "o|ne "), ("Ctrl-Y", "otwo|ne "), ("Backspace", "otw|ne "), ("Ctrl-Y", "otwtwo|ne "))
+
+steps("consecutive cuts are pasted together", ":",
+      (Typed("one two three four"), "one two three four|"), ("Ctrl-W", "one two three |"),
+      ("Ctrl-W", "one two |"), ("Ctrl-Y", "one two three four|"), ("Ctrl-Left", "one two three |four"),
+      ("Ctrl-Left", "one two |three four"), ("Alt-D", "one two | four"), ("Alt-D", "one two |"),
+      ("Home", "|one two "), ("Ctrl-Y", "three four|one two "), ("Left", "three fou|rone two "),
+      ("Ctrl-K", "three fou|"), ("Ctrl-U", "|"), ("Ctrl-Y", "three fourone two |"))
+
+steps("wide characters", ":",
+      (Typed("a中文b"), "a中文b|"), ("Left", "a中文|b"), ("Left", "a中|文b"), ("Left", "a|中文b"),
+      ("Right", "a中|文b"), (Typed("字é"), "a中字é|文b"), ("Backspace", "a中字|文b"),
+      ("Backspace", "a中|文b"), ("Delete", "a中|b"), (Typed(" 漢字"), "a中 漢字|b"),
+      ("Ctrl-Left", "a中 |漢字b"), ("Ctrl-Left", "|a中 漢字b"), ("Ctrl-Right", "a中| 漢字b"),
+      ("Ctrl-K", "a中|"), ("Home", "|a中"), ("Ctrl-Y", " 漢字b|a中"), ("End", " 漢字ba中|"),
+      ("Ctrl-W", " |"))
+
+steps("wide characters in a search", "/",
+      (Typed("提交 abc"), "提交 abc|"), ("Ctrl-Left", "提交 |abc"), ("Ctrl-Left", "|提交 abc"),
+      ("Right", "提|交 abc"), ("End", "提交 abc|"))
+
+steps("backward search", "?",
+      (Typed("one two"), "one two|"), ("Ctrl-Left", "one |two"), ("Left", "one| two"),
+      ("Ctrl-Delete", "one|"), ("Home", "|one"), (Typed("x"), "x|one"))
+
+
+def moves_through_words(words):
+    """Presses that go through a line word by word, and edit it where it is scrolled."""
+    text = " ".join(words)
+    starts = [len(" ".join(words[:index] + [""])) for index in range(len(words))]
+    ends = [start + len(word) for start, word in zip(starts, words)]
+
+    def at(position):
+        return text[:position] + "|" + text[position:]
+
+    middle = starts[len(words) // 2]
+    return [
+        (Typed(text), at(len(text))), ("Home", at(0)), ("End", at(len(text))),
+        *(("Ctrl-Left", at(start)) for start in reversed(starts)),
+        *(("Ctrl-Right", at(end)) for end in ends[:len(words) // 2]),
+        ("Right", at(middle)),
+        (Typed("new "), text[:middle] + "new |" + text[middle:]), ("Ctrl-W", at(middle)),
+        ("Left", at(middle - 1)), ("Delete", text[:middle - 1] + "|" + text[middle:]),
+        ("Ctrl-Y", text[:middle - 1] + "new |" + text[middle:]),
+        ("Ctrl-K", text[:middle - 1] + "new |"),
+        # Without a move in between, both cuts would be pasted.
+        ("Home", "|" + text[:middle - 1] + "new "), ("End", text[:middle - 1] + "new |"), ("Ctrl-U", "|"),
+        ("Ctrl-Y", text[:middle - 1] + "new |"), ("Ctrl-A", "|" + text[:middle - 1] + "new "),
+    ]
+
+
+for prompt in ":/":
+    steps("overlong line at " + prompt, prompt, *moves_through_words(["w%03d" % index for index in range(40)]))
+# Every character is a different one, so that a part can only be from one place.
+steps("overlong line of wide characters", ":", *moves_through_words(
+    ["".join(chr(0x4E00 + 4 * index + offset) for offset in range(index % 3 + 1)) for index in range(30)]))
+
+
+def crossing_the_edge(characters):
+    line = ""
+    presses = []
+    for char in characters:
+        line += char
+        if width(line) >= COLUMNS - 6:
+            presses.append((Typed(line if not presses else char), line + "|"))
+    for index in range(len(line) - 1, len(line) - 8, -1):
+        presses.append(("Left", line[:index] + "|" + line[index:]))
+    for _ in range(8):
+        presses.append(("Backspace", line[:index - 1] + "|" + line[index:]))
+        line, index = line[:index - 1] + line[index:], index - 1
+    return presses
+
+
+steps("reaching the edge of the screen", ":", *crossing_the_edge(
+    "".join(chr(ord("a") + index % 26) for index in range(COLUMNS + 4))))
+steps("reaching the edge with wide characters", ":", *crossing_the_edge(
+    "".join(chr(0x4E00 + index) for index in range(COLUMNS // 2 + 3))))
+
+
+def cancelling(key):
+    @case("leaving with " + key)
+    def run(tig):
+        for number, prompt in enumerate(":/?"):
+            made = os.path.join(tig.directory, "made-%d" % number)
+            line = "!touch " + made
+            tig.open(prompt)
+            tig.press(Typed(line), line + "|")
+            tig.press("Ctrl-Left", "!touch " + made[:-1] + "|" + made[-1])
+            tig.cancel(key)
+            tig.open(prompt)
+            tig.cancel(key)
+            if os.path.exists(made):
+                raise Failure("the command was run although the prompt was left with " + key)
+
+
+for key in ("Esc", "Ctrl-C", "Ctrl-G"):
+    cancelling(key)
+
+
+def leaving_empty_line(key):
+    @case("leaving an empty line with " + key)
+    def run(tig):
+        for prompt in ":/?":
+            tig.open(prompt)
+            tig.cancel(key)
+
+            tig.open(prompt)
+            tig.press(Typed("ab"), "ab|")
+            if key == "Ctrl-D":
+                tig.press("Ctrl-D", "ab|")
+                tig.press("Home", "|ab")
+                tig.press("Ctrl-D", "|b")
+            else:
+                tig.press("Home", "|ab")
+                tig.press(key, "|ab")
+                tig.press("End", "ab|")
+                tig.press(key, "a|")
+            tig.press(key, "|")
+            tig.cancel(key)
+
+            tig.open(prompt)
+            tig.press(Typed("one two"), "one two|")
+            tig.press("Ctrl-U", "|")
+            tig.cancel(key)
+
+
+for key in ("Backspace", "Ctrl-H", "Ctrl-D"):
+    leaving_empty_line(key)
+
+
+@case("Enter runs the edited line")
+def run_edited(tig):
+    made = os.path.join(tig.directory, "made")
+    tig.open(":")
+    tig.press(Typed("!tuch " + made), "!tuch " + made + "|")
+    tig.press("Home", "|!tuch " + made)
+    tig.press("Right", "!|tuch " + made)
+    tig.press("Right", "!t|uch " + made)
+    tig.press(Typed("o"), "!to|uch " + made)
+    tig.send("Enter")
+    tig.wait(["expected:  " + made + " exists"], lambda screen: os.path.exists(made))
+
+
+def run_case(name, term, tig, repository, directory):
+    """Return what went wrong, or None."""
+    home = os.path.join(directory, "home")
+    os.makedirs(home)
+    environment = {
+        "HOME": home, "XDG_CONFIG_HOME": home + "/.config", "XDG_CACHE_HOME": home + "/.cache",
+        "XDG_STATE_HOME": home + "/.local/state", "XDG_DATA_HOME": home + "/.local/share",
+        "TIGRC_SYSTEM": "", "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0",
+        "PATH": os.environ["PATH"], "TZ": "UTC", "LC_ALL": "en_US.UTF-8", "TERM": term,
+        "TIG_TRACE": os.path.join(directory, "trace"),
+    }
+    command = ["timeout", "--foreground", str(LONGEST_CASE), "env", "-i", "-C", repository, *("%s=%s" % item for item in environment.items()), tig]
+    terminal = Terminal(directory, command)
+    prompt = Prompt(terminal, term, directory)
+    try:
+        prompt.wait(["expected:  the main view"], lambda screen: "commit 1 of %d " % COMMITS in screen.view[-1])
+        # In the middle, commands of the view that move or scroll it would be seen.
+        for _ in range(2):
+            prompt.send("PageDown")
+        prompt.wait(["expected:  another page of the main view"],
+                    lambda screen: "commit 1 of" not in screen.view[-1] and "commit" in screen.view[-1])
+        CASES[name](prompt)
+    except Failure as failure:
+        return str(failure)
+    finally:
+        terminal.close()
+    return None
+
+
+def create_repository(directory):
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    subprocess.run(["git", "init", "-q", directory], check=True, env=environment)
+    commits = "".join(
+        "commit HEAD\ncommitter A U Thor <author@example.com> %d +0000\ndata <<END\nCommit %d\nEND\n\n" % (
+            1577880000 + number * 60, number) for number in range(COMMITS))
+    subprocess.run(["git", "-C", directory, "fast-import", "--quiet"], input=commits.encode(), check=True, env=environment)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--jobs", type=int, default=min(12, 2 * (os.cpu_count() or 1)), help="cases at the same time")
+    parser.add_argument("word", nargs="*", help="run only cases with one of these words in their names")
+    arguments = parser.parse_args()
+
+    if shutil.which("tmux") is None:
+        print("SKIPPED test/terminal/run: tmux is not installed", file=sys.stderr)
+        return 1 if os.environ.get("CI") else 0
+    tig = os.path.abspath(os.environ.get("TIG_BIN") or os.path.join(ROOT, "target/release/tig-rs"))
+    if not os.access(tig, os.X_OK):
+        sys.exit("%s does not exist; run: just build" % tig)
+    selected = [(name, term) for name in CASES for term in TERMS
+                if not arguments.word or any(word in name for word in arguments.word)]
+    if not selected:
+        sys.exit("no such case; there are:\n" + "\n".join(CASES))
+
+    # Leave by an exception, so that everything is cleaned up.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda *_: sys.exit(1))
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix="tig-terminal-") as directory:
+        repository = os.path.join(directory, "repository")
+        create_repository(repository)
+        with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
+            running = {}
+            for index, (name, term) in enumerate(selected):
+                own = os.path.join(directory, str(index))
+                running[pool.submit(run_case, name, term, tig, repository, own)] = "%s (%s)" % (name, term)
+            try:
+                for done in concurrent.futures.as_completed(running):
+                    problem = done.result()
+                    if problem is not None:
+                        failed += 1
+                        details = "\n%s\n" % problem if failed <= DETAILED_FAILURES else ""
+                        print("FAILED %s%s" % (running[done], details), flush=True)
+            finally:
+                pool.shutdown(cancel_futures=True)
+    print("%d of %d prompt tests failed" % (failed, len(selected)) if failed
+          else "%d prompt tests passed" % len(selected))
+    return 1 if failed else 0
+
+
+sys.exit(main())

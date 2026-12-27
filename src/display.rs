@@ -917,7 +917,7 @@ pub fn init_display() {
     /* keyok() searches the whole key trie for every code (~7000 instructions each, 60 % of
      * a start-up for the full range).  Codes above KEY_MAX only exist for the extended
      * string capabilities of the terminal description, numbered consecutively from
-     * KEY_MAX, and tig never calls define_key() with a code: for the rest of the range the
+     * KEY_MAX, and tig only calls define_key() with a code in prompts: for the rest of the range the
      * call cannot find anything, so it is skipped.  The full loop remains the fallback. */
     let end = extended_key_code_end().map_or(MAX_KEYS, |end| end.min(MAX_KEYS));
     for code in KEY_MAX..end {
@@ -1197,7 +1197,8 @@ pub fn get_input(prompt_position: i32, key: &mut Key) -> i32 {
                 key_value |= 0x40;
             }
 
-            if (key_value >= KEY_MIN && key_value < KEY_MAX) || key_value <= 0x1F {
+            /* Codes above KEY_MAX are those that a prompt defines while it is open. */
+            if key_value >= KEY_MIN || key_value <= 0x1F {
                 key.value = key_value;
                 return key.value;
             }

@@ -79,6 +79,7 @@ pub mod options;
 pub mod curses;
 pub mod display;
 pub mod prompt;
+pub mod line_editor;
 pub mod search;
 pub mod ui;
 

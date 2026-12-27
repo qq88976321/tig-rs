@@ -27,6 +27,7 @@ less time and memory, clean code. Read [PORTING.md](PORTING.md) before changing 
 | `just lint` | shell scripts, Clippy, dependencies | seconds |
 | `just test-unit` | units, and tables and base modules against recorded C output | seconds |
 | `just test-screen [test/<dir>]` | screens, with a script of commands | 2 minutes |
+| `just test-terminal [word]` | keys, text and cursor at the prompts, in tmux | seconds |
 | `just test-history-reader` | the built-in history reader against git; `--full` after changes to it | 1 minute, `--full` 15 |
 | `just miri [test]` | undefined behaviour in the unit tests; after changes to `unsafe` code or `Global` | 4 minutes, one test: seconds |
 | `just fuzz [seconds]` | input that breaks the parsers, the graph or the display of text; after changes to them | 1 minute |

@@ -29,7 +29,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get -qq update
-          apt-get -qq install -y build-essential libncurses-dev ncurses-bin git python3 curl ca-certificates locales tzdata
+          apt-get -qq install -y build-essential libncurses-dev ncurses-bin git python3 tmux curl ca-certificates locales tzdata
           locale-gen en_US.UTF-8
           useradd -m builder
       - uses: actions/checkout@v7
@@ -44,6 +44,7 @@ jobs:
           cargo build --release --locked
           cargo test --release --locked
           ./run-tests.sh </dev/null
+          test/terminal/run
           test/history-reader/run
           EOF
 

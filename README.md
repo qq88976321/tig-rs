@@ -69,6 +69,7 @@ These environment variables matter at build time:
 
 - Side-by-side diffs with `set diff-layout = side-by-side`.
 - Syntax highlighting in diffs with `set syntax-highlight = yes`.
+- Line editing at the prompts, without readline.
 - Stage, unstage and revert single lines in the stage view with `wrap-lines` enabled.
 - Unstage empty and renamed files from the stage view.
 - SHA-256 repositories, and repositories without commits.

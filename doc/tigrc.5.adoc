@@ -728,9 +728,9 @@ built-in keybindings.
 Clear keybinding (unbind) from all keymaps at once with bind *generic* 'key'
 *none*.
 
-Keybindings at the line-entry prompt are typically governed by the readline
-library, and are configured separately in `~/.inputrc`.  See 'readline(1)'.
-Tig respects but does not require an `$if tig` section in `~/.inputrc`.
+The keys at the prompts for commands, searches and `%(prompt)` cannot be
+changed. They are a subset of the default ones of readline; `~/.inputrc` is not
+read. See "Prompt" in the manual.
 
 --
 

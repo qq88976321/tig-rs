@@ -6,9 +6,10 @@ description: Drive the real tig-rs in a terminal and look at its screens. Use af
 # Verify tig-rs in a terminal
 
 The screen tests (`./run-tests.sh`) run scripts of commands. They do not cover key input, prompts,
-colours, resizing, or what is shown while something loads. For those, use the helper next to this
-file. It runs tig-rs in a tmux server of its own, with an empty home directory, so neither the
-user's sessions nor their configuration are involved.
+colours, resizing, or what is shown while something loads. `just test-terminal` covers the keys and
+the cursor at the prompts; add a case to `test/terminal/run` for changes there. For the rest, use
+the helper next to this file. It runs tig-rs in a tmux server of its own, with an empty home
+directory, so neither the user's sessions nor their configuration are involved.
 
 ```sh
 t=.claude/skills/verify-tig-rs/tig-session

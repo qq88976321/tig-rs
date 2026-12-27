@@ -23,7 +23,7 @@ run *args:
     @'{{ justfile_directory() }}/target/release/tig-rs' "$@"
 
 # All tests.
-test: test-unit test-screen
+test: test-unit test-screen test-terminal
 
 # Unit tests and comparisons with recorded C output.
 test-unit:
@@ -33,6 +33,11 @@ test-unit:
 [positional-arguments]
 test-screen *tests: build
     ./run-tests.sh "$@"
+
+# Type at the prompts in a terminal and check the cursor (needs tmux); e.g. `just test-terminal history`.
+[positional-arguments]
+test-terminal *words: build
+    ./test/terminal/run "$@"
 
 # Compare the built-in history reader with git; e.g. `just test-history-reader --full`.
 [positional-arguments]

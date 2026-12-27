@@ -14,12 +14,17 @@
 //! prompt.c / prompt.h — status line prompts and the `:` command line.
 //!
 //! Only the non-readline code paths of prompt.c are ported (`HAVE_READLINE` is out of scope).
+//! Lines are edited by [`LineEditor`] instead.
+
+use std::ffi::CStr;
 
 use crate::argv::{
     argv_copy, argv_flag_file_filter, argv_flag_preserve_empty, argv_flag_rev_filter, argv_format, argv_free, argv_from_string,
     argv_from_string_no_quotes, argv_to_string, argv_to_string_quoted, Argv,
 };
-use crate::curses::{curs_set, wmove, COLS, KEY_BACKSPACE, KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_RIGHT, KEY_UP, OK};
+use crate::curses::{
+    curs_set, define_key, key_defined, wmove, COLS, KEY_BACKSPACE, KEY_DC, KEY_DOWN, KEY_END, KEY_ENTER, KEY_HOME, KEY_LEFT, KEY_RIGHT, KEY_UP, OK,
+};
 use crate::diff::{goto_file_line, shows_file_line_numbers};
 use crate::display::{
     display, enable_mouse, get_input, is_script_executing, open_external_viewer, open_script_opt, redraw_display, report_clear,
@@ -28,6 +33,7 @@ use crate::display::{
 use crate::draw::redraw_view;
 use crate::keys::{get_keybinding, key_to_control, key_to_unicode, key_to_value, parse_run_request_flags, Key, RunRequest, RunRequestFlags};
 use crate::line::init_colors;
+use crate::line_editor::{EditCommand, LineEditor};
 use crate::options::{
     find_column_option_info, find_option_info, opt, option_info_table, parse_int, parse_step, save_options, set_option, OptionInfo,
     OptionValue, OPTION_INFO_SIZE,
@@ -35,7 +41,7 @@ use crate::options::{
 use crate::pager::{open_pager_view, pager_view};
 use crate::repo::repo;
 use crate::request::{get_request, Request, REQ_FIND_NEXT, REQ_FIND_PREV, REQ_NONE, REQ_QUIT, REQ_REFRESH, REQ_UNKNOWN};
-use crate::string::{atoi, cstr, iscommit, strcmp, string_copy_rev, string_isnumber, string_ncopy, strstr, to_cstring, unicode_width, BString};
+use crate::string::{atoi, cstr, iscommit, strcmp, string_copy_rev, string_isnumber, string_ncopy, strstr, to_cstring, unicode_width, utf8_width, BString};
 use crate::tig::{KEY_ESC, KEY_RETURN, SIZEOF_MED_STR, SIZEOF_REF, SIZEOF_STR};
 use crate::types::{enum_equals_static, enum_name, enum_name_prefixed, find_enum_map};
 use crate::util::{get_status_message, Global, StatusCode, ERROR_CUSTOM_MESSAGE, ERROR_OUT_OF_MEMORY, SUCCESS};
@@ -259,8 +265,8 @@ pub fn prompt_yesno(prompt: &[u8]) -> bool {
 }
 
 /// C `read_prompt_handler()` + `struct incremental_input`: the handler of
-/// [`read_prompt_incremental`]; `handler` `None` is the C `NULL` handler.
-fn read_prompt_handler(edit_mode: bool, handler: &mut Option<InputHandler<'_>>, input: &mut Input, key: &Key) -> InputStatus {
+/// [`read_prompt_incremental`].
+fn read_prompt_handler(edit_mode: bool, handler: InputHandler<'_>, input: &mut Input, key: &Key) -> InputStatus {
     if edit_mode && !key.modifiers.multibytes {
         return prompt_default_handler(input, key);
     }
@@ -269,17 +275,14 @@ fn read_prompt_handler(edit_mode: bool, handler: &mut Option<InputHandler<'_>>, 
         return INPUT_SKIP;
     }
 
-    match handler {
-        None => INPUT_OK,
-        Some(handler) => handler(input, key),
-    }
+    handler(input, key)
 }
 
-/// C `read_prompt_incremental(prompt, edit_mode, allow_empty, handler, data)` with a
-/// nullable handler.
-fn read_prompt_incremental_do(prompt: &[u8], edit_mode: bool, allow_empty: bool, mut handler: Option<InputHandler<'_>>) -> Option<BString> {
+/// C `read_prompt_incremental(prompt, edit_mode, allow_empty, handler, data)`.  Returns the
+/// input (C: pointer to the static input buffer), `None` when cancelled.
+pub fn read_prompt_incremental(prompt: &[u8], edit_mode: bool, allow_empty: bool, handler: InputHandler<'_>) -> Option<BString> {
     let mut input = Input { allow_empty, buf: BString::new(), context: BString::new() };
-    let mut incremental = |input: &mut Input, key: &Key| read_prompt_handler(edit_mode, &mut handler, input, key);
+    let mut incremental = |input: &mut Input, key: &Key| read_prompt_handler(edit_mode, handler, input, key);
 
     if prompt_input(prompt, &mut input, &mut incremental) {
         Some(input.buf)
@@ -288,14 +291,180 @@ fn read_prompt_incremental_do(prompt: &[u8], edit_mode: bool, allow_empty: bool,
     }
 }
 
-/// C `read_prompt_incremental(prompt, edit_mode, allow_empty, handler, data)`.  Returns the
-/// input (C: pointer to the static input buffer), `None` when cancelled.
-pub fn read_prompt_incremental(prompt: &[u8], edit_mode: bool, allow_empty: bool, handler: InputHandler<'_>) -> Option<BString> {
-    read_prompt_incremental_do(prompt, edit_mode, allow_empty, Some(handler))
+/// What a key does at a prompt (not in upstream, where it depends on readline).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptKey {
+    Insert,
+    Edit(EditCommand),
+    Accept,
+    Cancel,
+    Ignore,
 }
 
+/// Values for keys that ncurses has no name for, above all that it uses itself.
+const KEY_WORD_LEFT: i32 = 0x1000;
+const KEY_WORD_RIGHT: i32 = 0x1001;
+const KEY_KILL_WORD_LEFT: i32 = 0x1002;
+const KEY_KILL_WORD_RIGHT: i32 = 0x1003;
+
+/// What terminals send for them.  Without a definition the escape character would cancel the
+/// prompt, and the rest be taken for keys of the view.
+static EDITING_KEYS: [(&CStr, i32); 27] = [
+    /* Ctrl and Alt with an arrow key: xterm and most others, then rxvt */
+    (c"\x1b[1;5D", KEY_WORD_LEFT),
+    (c"\x1b[1;5C", KEY_WORD_RIGHT),
+    (c"\x1b[1;3D", KEY_WORD_LEFT),
+    (c"\x1b[1;3C", KEY_WORD_RIGHT),
+    (c"\x1b[5D", KEY_WORD_LEFT),
+    (c"\x1b[5C", KEY_WORD_RIGHT),
+    (c"\x1bOd", KEY_WORD_LEFT),
+    (c"\x1bOc", KEY_WORD_RIGHT),
+    /* Ctrl and Alt with Delete */
+    (c"\x1b[3;5~", KEY_KILL_WORD_RIGHT),
+    (c"\x1b[3;3~", KEY_KILL_WORD_RIGHT),
+    /* All variants, as $TERM is not always right about them */
+    (c"\x1b[H", KEY_HOME),
+    (c"\x1bOH", KEY_HOME),
+    (c"\x1b[1~", KEY_HOME),
+    (c"\x1b[7~", KEY_HOME),
+    (c"\x1b[F", KEY_END),
+    (c"\x1bOF", KEY_END),
+    (c"\x1b[4~", KEY_END),
+    (c"\x1b[8~", KEY_END),
+    (c"\x1b[3~", KEY_DC),
+    /* Alt with a letter */
+    (c"\x1bb", KEY_WORD_LEFT),
+    (c"\x1bB", KEY_WORD_LEFT),
+    (c"\x1bf", KEY_WORD_RIGHT),
+    (c"\x1bF", KEY_WORD_RIGHT),
+    (c"\x1bd", KEY_KILL_WORD_RIGHT),
+    (c"\x1bD", KEY_KILL_WORD_RIGHT),
+    /* Alt with Backspace */
+    (c"\x1b\x7f", KEY_KILL_WORD_LEFT),
+    (c"\x1b\x08", KEY_KILL_WORD_LEFT),
+];
+
+/// Defines [`EDITING_KEYS`] as long as it exists: in the views these keys stay sequences that
+/// start with `<Esc>`, which can be bound in the tigrc (see `init_display()`).
+struct EditingKeys {
+    /// What the sequences meant before.  0 is for nothing, which also removes a definition.
+    previous: [i32; EDITING_KEYS.len()],
+}
+
+impl EditingKeys {
+    fn define() -> EditingKeys {
+        let previous = EDITING_KEYS.map(|(sequence, _)| key_defined(sequence));
+
+        for ((sequence, value), previous) in EDITING_KEYS.iter().zip(previous) {
+            /* A negative value: it is the start of another key. */
+            if previous >= 0 {
+                define_key(Some(sequence), *value);
+            }
+        }
+        EditingKeys { previous }
+    }
+}
+
+impl Drop for EditingKeys {
+    fn drop(&mut self) {
+        for ((sequence, _), previous) in EDITING_KEYS.iter().zip(self.previous) {
+            if previous >= 0 {
+                define_key(Some(sequence), previous);
+            }
+        }
+    }
+}
+
+fn prompt_key(key: &Key, is_empty: bool) -> PromptKey {
+    use EditCommand::*;
+    use PromptKey::*;
+
+    if key.modifiers.control {
+        return match key_to_control(key).to_ascii_uppercase() {
+            b'A' => Edit(MoveToStart),
+            b'B' => Edit(MoveLeft),
+            b'C' | b'G' => Cancel,
+            b'D' if is_empty => Cancel,
+            b'D' => Edit(DeleteRight),
+            b'E' => Edit(MoveToEnd),
+            b'F' => Edit(MoveRight),
+            b'H' if is_empty => Cancel,
+            b'H' => Edit(DeleteLeft),
+            b'J' => Accept,
+            b'K' => Edit(KillToEnd),
+            b'U' => Edit(KillToStart),
+            b'W' => Edit(KillArgumentLeft),
+            b'Y' => Edit(Yank),
+            _ => Ignore,
+        };
+    }
+    if key.modifiers.multibytes {
+        return if unicode_width(key_to_unicode(key), 8) == 0 { Ignore } else { Insert };
+    }
+
+    match key.value {
+        KEY_RETURN | KEY_ENTER => Accept,
+        KEY_ESC => Cancel,
+        KEY_BACKSPACE if is_empty => Cancel,
+        KEY_BACKSPACE => Edit(DeleteLeft),
+        KEY_DC => Edit(DeleteRight),
+        KEY_LEFT => Edit(MoveLeft),
+        KEY_RIGHT => Edit(MoveRight),
+        KEY_HOME => Edit(MoveToStart),
+        KEY_END => Edit(MoveToEnd),
+        KEY_WORD_LEFT => Edit(MoveWordLeft),
+        KEY_WORD_RIGHT => Edit(MoveWordRight),
+        KEY_KILL_WORD_LEFT => Edit(KillWordLeft),
+        KEY_KILL_WORD_RIGHT => Edit(KillWordRight),
+        _ => Ignore,
+    }
+}
+
+/// Show the line and return the column of the cursor.
+fn draw_prompt(prompt: &[u8], editor: &mut LineEditor) -> i32 {
+    /* The last column is for the cursor behind the text. */
+    let last_column = (COLS() - 1).max(1);
+    let prompt_width = utf8_width(prompt);
+    let (text, cursor_column) = editor.visible_text((last_column - prompt_width).max(1));
+
+    update_status!("%s%s", prompt, text);
+    /* `get_input()` takes 0 for no prompt. */
+    let cursor_column = (prompt_width + cursor_column).clamp(1, last_column);
+    /* wgetch() puts the cursor of the terminal where that of the window is. */
+    wmove(status_win(), 0, cursor_column);
+    cursor_column
+}
+
+/// Let the user enter a line; `None` when cancelled.
 pub fn read_prompt(prompt: &[u8]) -> Option<BString> {
-    read_prompt_incremental_do(prompt, true, true, None)
+    let prompt = cstr(prompt);
+    let mut editor = LineEditor::default();
+    let mut key = Key::default();
+    let editing_keys = EditingKeys::define();
+
+    curs_set(1);
+    let is_accepted = loop {
+        let cursor_column = draw_prompt(prompt, &mut editor);
+
+        get_input(cursor_column, &mut key);
+        match prompt_key(&key, editor.text().is_empty()) {
+            PromptKey::Insert if editor.text().len() + key.bytes().len() >= SIZEOF_STR => {
+                report!("Input string too long");
+                curs_set(0);
+                return None;
+            }
+            PromptKey::Insert => editor.insert(key.bytes()),
+            PromptKey::Edit(command) => editor.apply(command),
+            PromptKey::Accept => break true,
+            PromptKey::Cancel => break false,
+            PromptKey::Ignore => {}
+        }
+    };
+    drop(editing_keys);
+    curs_set(0);
+    report_clear();
+
+    is_accepted.then(|| editor.into_text())
 }
 
 pub fn prompt_init() {}
@@ -899,4 +1068,25 @@ pub fn open_prompt(view: V) -> Request {
     }
 
     run_prompt_command(Some(view), &argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_keys() {
+        use EditCommand::*;
+        let control = |letter: &[u8]| Key::from_bytes(letter, true);
+
+        assert_eq!(prompt_key(&control(b"W"), false), PromptKey::Edit(KillArgumentLeft));
+        /* As in a script: `<Ctrl-w>` */
+        assert_eq!(prompt_key(&control(b"w"), false), PromptKey::Edit(KillArgumentLeft));
+        assert_eq!(prompt_key(&control(b"X"), false), PromptKey::Ignore);
+        assert_eq!(prompt_key(&control(b"D"), false), PromptKey::Edit(DeleteRight));
+        assert_eq!(prompt_key(&control(b"D"), true), PromptKey::Cancel);
+        assert_eq!(prompt_key(&Key::from_value(KEY_BACKSPACE), true), PromptKey::Cancel);
+        assert_eq!(prompt_key(&Key::from_value(KEY_WORD_LEFT), false), PromptKey::Edit(MoveWordLeft));
+        assert_eq!(prompt_key(&Key::from_bytes("字".as_bytes(), false), false), PromptKey::Insert);
+    }
 }

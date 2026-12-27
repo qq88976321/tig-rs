@@ -5,6 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use tig::argv::{argv_from_string, argv_from_string_no_quotes, Argv};
 use tig::highlight::ChangedLines;
 use tig::line::{LINE_DEFAULT, LINE_DIFF_ADD, LINE_DIFF_DEL};
+use tig::line_editor::{EditCommand::*, LineEditor};
 use tig::string::{string_expand, string_expand_at, utf8_length};
 use tig::syntax::SyntaxHighlighter;
 
@@ -48,6 +49,21 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         collected.clear();
+    }
+
+    let commands = [
+        MoveLeft, MoveRight, MoveWordLeft, MoveWordRight, MoveToStart, MoveToEnd, DeleteLeft, DeleteRight, KillArgumentLeft,
+        KillWordLeft, KillWordRight, KillToStart, KillToEnd, Yank,
+    ];
+    let mut editor = LineEditor::default();
+    editor.set_text(text.to_vec());
+    for &c in text.iter().take(32) {
+        match commands.get(c as usize % (commands.len() + 1)) {
+            Some(command) => editor.apply(*command),
+            None => editor.insert(&[c]),
+        }
+        let (_, column) = editor.visible_text(max_width as i32);
+        assert!((0..=max_width as i32).contains(&column));
     }
 
     for extension in ["rs", "c", "py", "ts", "sh", "yml"] {
