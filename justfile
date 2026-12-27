@@ -43,7 +43,7 @@ test-history-reader *args: build
 lint: lint-shell lint-rust lint-dependencies
 
 lint-shell:
-    shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh
+    shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh .claude/skills/verify-tig-rs/tig-session
 
 lint-rust:
     cargo clippy --locked --all-targets -- -D warnings

@@ -1,0 +1,184 @@
+#!/bin/sh
+# Drive the working tree's tig-rs in a terminal of its own, without the user's configuration.
+#
+#   tig-session start [-C <repository>] [-s <columns>x<rows>] [-c <tigrc line>]... [-- <tig arguments>]
+#   tig-session keys <tmux key>...      # e.g. j Enter C-d; other words are typed; a final ; needs a \
+#   tig-session wait <text>             # until the screen contains the text, at most 10 seconds
+#   tig-session show [-e]               # print the screen when it is stable; -e with colours
+#   tig-session save <name>             # keep the screen as evidence, with and without colours
+#   tig-session doctor                  # bring the program up to date, and tell what is running
+#   tig-session stop                    # end the program, keep the evidence
+#   tig-session demo-repo <directory>   # a small repository with a merge and all kinds of changes
+#
+# Set TIG_SESSION to a name to have several at once, and TIG_BIN to compare with another program.
+set -eu
+
+# What git and tig would take from the caller, such as the repository in GIT_DIR.
+for variable in $(env | sed -n 's/^\(GIT_[A-Z0-9_]*\|TIG_[A-Z0-9_]*\|TIGRC_[A-Z0-9_]*\)=.*/\1/p'); do
+	case "$variable" in
+	TIG_SESSION | TIG_BIN) ;;
+	*) unset "$variable" ;;
+	esac
+done
+unset EDITOR VISUAL
+
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+name=${TIG_SESSION:-default}
+state=$root/target/verify/$name
+tig=${TIG_BIN:-$root/target/release/tig-rs}
+case "$tig" in
+/*) ;;
+*) tig=$PWD/$tig ;;
+esac
+
+die()
+{
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+# A server of its own: the user's sessions and settings are neither used nor touched.
+in_tmux()
+{
+	command tmux -L "tig-verify-$name" -f /dev/null "$@"
+}
+
+is_running()
+{
+	in_tmux has-session -t tig 2>/dev/null
+}
+
+need_running()
+{
+	is_running || die "no session \"$name\"; run: tig-session start"
+}
+
+screen()
+{
+	in_tmux capture-pane -p "$@" -t tig
+}
+
+stable_screen()
+{
+	before=
+	for _ in $(seq 50); do
+		now=$(screen "$@")
+		if [ -n "$now" ] && [ "$now" = "$before" ]; then break; fi
+		before=$now
+		sleep 0.2
+	done
+	printf '%s\n' "$now"
+}
+
+start()
+{
+	repository=$PWD
+	size=100x30
+	settings=
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		-C) repository=$2; shift 2 ;;
+		-s) size=$2; shift 2 ;;
+		-c) settings="$settings$2
+"; shift 2 ;;
+		--) shift; break ;;
+		*) die "unknown argument: $1" ;;
+		esac
+	done
+	[ -x "$tig" ] || die "$tig does not exist; run: just build"
+	is_running && die "session \"$name\" is still running; run: tig-session stop"
+	repository=$(cd "$repository" && pwd -P)
+	mkdir -p "$state/home"
+	printf '%s' "$settings" > "$state/home/.tigrc"
+	printf '%s\n' "$tig" > "$state/program"
+	rm -f "$state/exit-status" "$state/trace"
+	# The shell outlives tig-rs, so that its last words and its exit status can be seen.
+	in_tmux new-session -d -s tig -x "${size%x*}" -y "${size#*x}" -c "$repository" \
+		env HOME="$state/home" XDG_CONFIG_HOME="$state/home/.config" XDG_CACHE_HOME="$state/home/.cache" \
+		TIGRC_SYSTEM= GIT_CONFIG_NOSYSTEM=1 TZ=UTC LC_ALL=en_US.UTF-8 TERM=screen-256color TIG_TRACE="$state/trace" \
+		sh -c 'status=$1; shift; "$@"; echo $? > "$status"; printf "\n[tig-rs has ended with %s]\n" "$(cat "$status")"; exec sleep 86400' \
+		sh "$state/exit-status" "$tig" "$@"
+	stable_screen
+}
+
+doctor()
+{
+	[ -x "$tig" ] || die "$tig does not exist; run: just build"
+	printf 'program:  %s\n' "$tig"
+	"$tig" --version
+	# Cargo rebuilds what it considers out of date, which the times of the files do not tell.
+	if [ -z "${TIG_BIN:-}" ]; then
+		before=$(cksum < "$tig")
+		(cd "$root" && SYSCONFDIR=${SYSCONFDIR:-/etc} cargo build --release --locked --quiet --bin tig-rs) || die 'the source does not compile'
+		[ "$before" = "$(cksum < "$tig")" ] || echo 'it was out of date and has been built again; restart running sessions'
+	fi
+	if ! is_running; then
+		echo 'session:  none'
+	elif [ -e "$state/exit-status" ]; then
+		printf 'session:  "%s", ended with %s\n' "$name" "$(cat "$state/exit-status")"
+	else
+		printf 'session:  "%s", running %s\n' "$name" "$(cat "$state/program")"
+	fi
+	printf 'evidence: %s\n' "$state"
+}
+
+demo_repo()
+{
+	[ ! -e "$1" ] || die "$1 exists"
+	mkdir -p "$1"
+	cd "$1"
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+	export GIT_AUTHOR_NAME='A U Thor' GIT_AUTHOR_EMAIL=author@example.com GIT_AUTHOR_DATE='2020-01-01T12:00:00+0000'
+	export GIT_COMMITTER_NAME='C O Mitter' GIT_COMMITTER_EMAIL=committer@example.com GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
+	git init -q -b main
+	seq 40 > numbers.txt
+	mkdir dir
+	printf 'one\ntwo\n' > dir/words.txt
+	git add .
+	git commit -q -m 'Add numbers and words'
+	git checkout -q -b topic
+	echo three >> dir/words.txt
+	git commit -q -a -m 'Add a word on a branch'
+	git checkout -q main
+	sed 's/^20$/twenty/' numbers.txt > new && mv new numbers.txt
+	git commit -q -a -m 'Spell out a number'
+	git merge -q --no-edit topic
+	git tag v1.0
+	sed 's/^5$/five/' numbers.txt > new && mv new numbers.txt
+	git add numbers.txt
+	sed 's/^35$/thirty-five/' numbers.txt > new && mv new numbers.txt
+	echo untracked > untracked.txt
+}
+
+[ "$#" -gt 0 ] || die "$(sed -n '2,/^set -eu/{/^#/s/^# \{0,1\}//p;}' "$0")"
+command=$1
+shift
+case "$command" in
+start) start "$@" ;;
+keys) need_running; in_tmux send-keys -t tig -- "$@" ;;
+wait)
+	[ "$#" -eq 1 ] || die 'usage: tig-session wait <text>'
+	need_running
+	for _ in $(seq 100); do
+		if screen | grep -qF -- "$1"; then exit 0; fi
+		sleep 0.1
+	done
+	screen >&2
+	die "not on the screen after 10 seconds: $1"
+	;;
+show) need_running; stable_screen "$@" ;;
+save)
+	[ "$#" -eq 1 ] || die 'usage: tig-session save <name>'
+	need_running
+	stable_screen > "$state/$1.txt"
+	stable_screen -e > "$state/$1.ansi"
+	printf '%s\n' "$state/$1.txt"
+	;;
+doctor) doctor ;;
+stop) if is_running; then in_tmux kill-server; fi ;;
+demo-repo)
+	[ "$#" -eq 1 ] || die 'usage: tig-session demo-repo <directory>'
+	demo_repo "$1"
+	;;
+*) die "unknown command: $command" ;;
+esac
