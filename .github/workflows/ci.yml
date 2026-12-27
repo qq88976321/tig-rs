@@ -19,7 +19,11 @@ jobs:
       - run: just lint
 
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     # The distribution's git: the expected screens depend on the git version.
     container: ubuntu:24.04
     timeout-minutes: 30
@@ -48,19 +52,79 @@ jobs:
           test/history-reader/run
           EOF
 
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  test-musl:
     strategy:
       fail-fast: false
       matrix:
-        variant: [glibc2.28, glibc2.36]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: docker run --rm -v "$PWD:/src" -w /src almalinux:8 tools/build-release.sh ${{ matrix.variant }}
+      # Not as the container of the job: actions do not run in Alpine on arm.
+      - name: Build and test on Alpine as an ordinary user
+        run: |
+          docker run --rm -i --init -v "$PWD:/src" -w /src alpine:3.22 sh -eu <<'EOF'
+          apk add -q build-base ncurses-dev ncurses-static ncurses git python3 perl tmux curl bash coreutils util-linux-misc tzdata
+          adduser -D -u "$(stat -c %u /src)" builder
+          su builder -c 'sh -eu' <<'EOT'
+          curl --retry 5 --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          PATH=$HOME/.cargo/bin:$PATH
+          rustup toolchain install
+          cargo build --release --locked
+          cargo test --release --locked
+          ./run-tests.sh </dev/null
+          test/terminal/run
+          EOT
+          EOF
+      # The programs are static. The git of Alpine takes too long for some of the damaged objects.
+      - name: Compare the history reader with the git of Ubuntu
+        run: test/history-reader/run
+
+  test-macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: |
+          brew install ncurses coreutils gnu-sed tmux
+          # The tests use the options of the GNU tools.
+          for formula in coreutils gnu-sed; do echo "$(brew --prefix "$formula")/libexec/gnubin" >> "$GITHUB_PATH"; done
+          rustup toolchain install
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - if: ${{ !cancelled() }}
+        run: ./run-tests.sh </dev/null
+      - if: ${{ !cancelled() }}
+        run: test/terminal/run
+      - if: ${{ !cancelled() }}
+        run: test/history-reader/run
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, image: "almalinux:8", system: linux-glibc2.28 }
+          - { runner: ubuntu-24.04, image: "almalinux:8", system: linux-glibc2.36 }
+          - { runner: ubuntu-24.04, image: "alpine:3.22", system: linux-musl }
+          - { runner: ubuntu-24.04-arm, image: "almalinux:8", system: linux-glibc2.28 }
+          - { runner: ubuntu-24.04-arm, image: "alpine:3.22", system: linux-musl }
+          - { runner: macos-15, system: macos }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.image
+        run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.image }} tools/build-release.sh ${{ matrix.system }}
+      - if: ${{ !matrix.image }}
+        run: rustup toolchain install && tools/build-release.sh ${{ matrix.system }}
       - uses: actions/upload-artifact@v7
         with:
-          name: tig-rs-${{ matrix.variant }}
+          name: tig-rs-${{ matrix.runner }}-${{ matrix.system }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
@@ -82,11 +146,10 @@ jobs:
 
   install:
     needs: package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        runner: [ubuntu-24.04]
         image:
           - "ubuntu:20.04"
           - "ubuntu:22.04"
@@ -97,10 +160,23 @@ jobs:
           - "almalinux:9"
           - "fedora:latest"
           - "archlinux:latest"
+          - "alpine:latest"
+        include:
+          - { runner: ubuntu-24.04-arm, image: "ubuntu:20.04" }
+          - { runner: ubuntu-24.04-arm, image: "debian:13" }
+          - { runner: ubuntu-24.04-arm, image: "almalinux:8" }
+          - { runner: ubuntu-24.04-arm, image: "fedora:latest" }
+          - { runner: ubuntu-24.04-arm, image: "alpine:latest" }
+          - { runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist
-      - run: docker run --rm -v "$PWD:/src:ro" ${{ matrix.image }} /src/tools/smoke-test-install.sh
+      - if: matrix.image
+        run: docker run --rm -v "$PWD:/src:ro" ${{ matrix.image }} /src/tools/smoke-test-install.sh
+      - if: ${{ !matrix.image }}
+        run: tools/smoke-test-install.sh
