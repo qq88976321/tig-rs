@@ -33,7 +33,7 @@ use crate::io::{io_done, io_exec, io_run_buf, Io, IO_BG};
 use crate::options::opt;
 use crate::string::{getenv, BString};
 use crate::tig::SIZEOF_STR;
-use crate::util::Global;
+use crate::util::{xdg_directory, Global};
 
 /// Below this git walks the history so fast that a cache is not worth its space.
 const MIN_COMMITS: usize = 10_000;
@@ -72,15 +72,6 @@ struct Cache {
     objects: PathBuf,
 }
 
-fn absolute_path(value: Option<&[u8]>) -> Option<PathBuf> {
-    value.map(|value| PathBuf::from(OsStr::from_bytes(value))).filter(|path| path.is_absolute())
-}
-
-/// The XDG base directory specification asks to ignore relative paths.
-fn cache_root(xdg_cache_home: Option<&[u8]>, home: Option<&[u8]>) -> Option<PathBuf> {
-    absolute_path(xdg_cache_home).or_else(|| Some(absolute_path(home)?.join(".cache"))).map(|base| base.join("tig-rs"))
-}
-
 fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ byte as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
@@ -113,7 +104,7 @@ fn find_cache() -> Option<Cache> {
     }
 
     let repo_objects = Path::new(OsStr::from_bytes(&repo_objects)).canonicalize().ok()?;
-    let root = cache_root(getenv("XDG_CACHE_HOME"), getenv("HOME"))?;
+    let root = xdg_directory(getenv("XDG_CACHE_HOME"), getenv("HOME"), ".cache")?;
     let objects = root.join("commit-graphs").join(cache_name(&repo_objects)).join("objects");
 
     (!has_commit_graph(&repo_objects) && is_plain_list_item(&objects)).then_some(Cache { root, objects })
@@ -188,17 +179,6 @@ pub fn update_commit_graph_cache(commits: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cache_root_follows_xdg() {
-        let root = |xdg: Option<&str>, home: Option<&str>| cache_root(xdg.map(str::as_bytes), home.map(str::as_bytes));
-
-        assert_eq!(root(Some("/xdg"), Some("/home/me")), Some("/xdg/tig-rs".into()));
-        for unusable in [None, Some(""), Some("relative")] {
-            assert_eq!(root(unusable, Some("/home/me")), Some("/home/me/.cache/tig-rs".into()));
-            assert_eq!(root(unusable, unusable), None);
-        }
-    }
 
     #[test]
     fn cache_names_are_readable_and_unique() {

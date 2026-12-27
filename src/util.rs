@@ -14,10 +14,23 @@
 //! util.c / util.h — global-state cell, error handling, git data formatters.
 
 use std::cell::UnsafeCell;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 use crate::string::{atoi, cstr, format_buffer, getenv, ispunct, isspace, strchr, strcmp, strstr, utf8_char_length, BString};
 use crate::tig::SIZEOF_STR;
 use crate::types::{Author, Date, FileSize, StatusLabel};
+
+/// The directory of tig-rs below an XDG base directory, given the value of its variable and
+/// where it is in the home directory by default.  The specification asks to ignore relative
+/// paths.
+pub fn xdg_directory(xdg_value: Option<&[u8]>, home: Option<&[u8]>, default: &str) -> Option<PathBuf> {
+    let absolute_path = |value: &[u8]| Some(PathBuf::from(OsStr::from_bytes(value))).filter(|path| path.is_absolute());
+    let base = xdg_value.and_then(absolute_path).or_else(|| Some(home.and_then(absolute_path)?.join(default)))?;
+
+    Some(base.join("tig-rs"))
+}
 
 /*
  * Global state.
@@ -829,6 +842,22 @@ mod count_digits_tests {
                 }
             }
             assert_eq!(count_digits(value), digits, "{value}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_directories() {
+        let directory = |xdg: Option<&str>, home: Option<&str>| xdg_directory(xdg.map(str::as_bytes), home.map(str::as_bytes), ".cache");
+
+        assert_eq!(directory(Some("/xdg"), Some("/home/me")), Some("/xdg/tig-rs".into()));
+        for unusable in [None, Some(""), Some("relative")] {
+            assert_eq!(directory(unusable, Some("/home/me")), Some("/home/me/.cache/tig-rs".into()));
+            assert_eq!(directory(unusable, unusable), None);
         }
     }
 }
