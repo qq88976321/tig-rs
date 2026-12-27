@@ -20,27 +20,39 @@ fetch() {
 	fi || die "cannot download $1"
 }
 
+is_checksum_right() {
+	if has sha256sum; then sha256sum -c - >/dev/null
+	else shasum -a 256 -c - >/dev/null
+	fi
+}
+
 glibc_version() {
 	getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p'
 }
 
-# Prints the newest prebuilt variant that runs on glibc $1.
+# Prints the newest prebuilt variant that runs on glibc $1; there is only one for aarch64.
 variant_for_glibc() {
 	major=${1%%.*}
 	minor=${1#*.}
 	if [ "$major" -ne 2 ] || [ "$minor" -lt 28 ]; then
 		die "glibc $1 is too old, 2.28 or newer is required; build from source instead: $repo_url#build-from-source"
-	elif [ "$minor" -ge 36 ]; then echo glibc2.36
+	elif [ "$minor" -ge 36 ] && [ "$architecture" = x86_64 ]; then echo glibc2.36
 	else echo glibc2.28
 	fi
 }
 
 main() {
-	platform="$(uname -s) $(uname -m)"
-	[ "$platform" = "Linux x86_64" ] || die "no prebuilt binary for $platform, only for Linux x86_64"
-	glibc=$(glibc_version)
-	[ -n "$glibc" ] || die "glibc not found; musl based systems such as Alpine are not supported"
-	variant=$(variant_for_glibc "$glibc")
+	architecture=$(uname -m)
+	case $architecture in arm64) architecture=aarch64 ;; esac
+	case "$(uname -s) $architecture" in
+	"Linux x86_64" | "Linux aarch64")
+		glibc=$(glibc_version)
+		# The one for musl is linked statically.
+		if [ -n "$glibc" ]; then variant=$(variant_for_glibc "$glibc"); else variant=musl; fi
+		system=linux-$variant ;;
+	"Darwin aarch64") system=macos ;;
+	*) die "no prebuilt binary for $(uname -s) $(uname -m); build from source instead: $repo_url#build-from-source" ;;
+	esac
 
 	version=${TIG_RS_VERSION:-latest}
 	if [ "$version" = latest ]; then release_url=$repo_url/releases/latest/download
@@ -48,17 +60,17 @@ main() {
 	fi
 	base_url=${TIG_RS_BASE_URL:-$release_url}
 	install_dir=${TIG_RS_INSTALL_DIR:-${HOME:?}/.local/bin}
-	archive=tig-rs-x86_64-linux-$variant.tar.gz
+	archive=tig-rs-$architecture-$system.tar.gz
 
-	has sha256sum || die "sha256sum is required"
+	has sha256sum || has shasum || die "sha256sum or shasum is required"
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	trap 'exit 1' HUP INT TERM
 
-	printf 'Downloading %s (%s, for glibc %s)\n' "$archive" "$version" "$glibc"
+	printf 'Downloading %s (%s)\n' "$archive" "$version"
 	fetch "$base_url/$archive" "$tmp/$archive"
 	fetch "$base_url/SHA256SUMS" "$tmp/SHA256SUMS"
-	(cd "$tmp" && grep "  $archive\$" SHA256SUMS | sha256sum -c - >/dev/null) || die "checksum mismatch for $archive"
+	(cd "$tmp" && grep "  $archive\$" SHA256SUMS | is_checksum_right) || die "checksum mismatch for $archive"
 	tar -xzf "$tmp/$archive" -C "$tmp" --strip-components=1
 
 	if ! installed_version=$("$tmp/tig-rs" --version 2>&1); then

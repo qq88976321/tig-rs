@@ -1,5 +1,9 @@
 # tig-rs news
 
+## Unreleased
+
+- tig-rs runs on Linux on 64-bit ARM, on Linux with musl, such as Alpine, and on macOS with Apple silicon. There are prebuilt binaries for all of them, which `install.sh` chooses from.
+
 ## 0.2.0
 
 Issue and pull request numbers are those of [jonas/tig](https://github.com/jonas/tig).

@@ -15,22 +15,27 @@ an official tig release.
 
 ## Install
 
-Linux x86_64 with glibc 2.28 or newer:
+Linux on x86_64 and aarch64, and macOS on Apple silicon:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh | sh
 ```
 
-The script picks the build for your glibc, verifies its checksum and installs `tig-rs` to
+The script picks the build for your system, verifies its checksum and installs `tig-rs` to
 `~/.local/bin`. No root access or Rust toolchain is needed.
 
-| Build | For glibc | Examples |
+| Build | For | Examples |
 |---|---|---|
-| `glibc2.36` | 2.36 and newer | Debian 12+, Ubuntu 24.04+, Fedora, Arch Linux |
-| `glibc2.28` | 2.28 to 2.35 | Ubuntu 20.04 and 22.04, RHEL 8 and 9 and their rebuilds |
+| `x86_64-linux-glibc2.36` | glibc 2.36 and newer | Debian 12+, Ubuntu 24.04+, Fedora, Arch Linux |
+| `x86_64-linux-glibc2.28` | glibc 2.28 to 2.35 | Ubuntu 20.04 and 22.04, RHEL 8 and 9 and their rebuilds |
+| `aarch64-linux-glibc2.28` | glibc 2.28 and newer | the same distributions on 64-bit ARM |
+| `x86_64-linux-musl`, `aarch64-linux-musl` | systems without glibc | Alpine |
+| `aarch64-macos` | macOS 11 and newer | Macs with Apple silicon |
 
-At run time tig-rs needs `git` and the ncurses 6 wide character library (`libncursesw6` on
-Debian and Ubuntu, `ncurses-libs` on Fedora and RHEL), which most systems already have.
+At run time tig-rs needs `git`. The builds for glibc also need the ncurses 6 wide character
+library (`libncursesw6` on Debian and Ubuntu, `ncurses-libs` on Fedora and RHEL), which most
+systems already have. The others contain it, and need only the description of the terminal
+(`ncurses-terminfo-base` on Alpine).
 
 Options are passed as environment variables to `sh`:
 
@@ -50,12 +55,17 @@ The program is called `tig-rs`, so it does not get in the way of an installed `t
 file, the history of the prompts in `~/.local/state/tig-rs`, and
 [the cache](#clearing-the-cache), if you turned it on.
 
-macOS, other CPU architectures and musl-based systems such as Alpine are not supported.
+Regular expressions, dates and the conversion of encodings come from the C library of the system,
+as in upstream, so there are small differences between the systems. With musl, `history-reader =
+builtin` gains less than with glibc.
+
+Other systems, such as Macs with Intel processors and FreeBSD, are not supported.
 
 ## Build from source
 
 You need Rust 1.95 or newer, a C compiler and the ncurses headers
-(`apt install build-essential libncurses-dev git` on Debian and Ubuntu):
+(`apt install build-essential libncurses-dev git` on Debian and Ubuntu,
+`apk add build-base ncurses-dev ncurses-static git` on Alpine, `brew install ncurses` on macOS):
 
 ```sh
 SYSCONFDIR=/etc cargo install --git https://github.com/qq88976321/tig-rs --locked --bin tig-rs tig-rs
@@ -66,7 +76,8 @@ These environment variables matter at build time:
 | Variable | Effect |
 |---|---|
 | `SYSCONFDIR` | Directory of the system-wide `tigrc`. Defaults to `$HOME/etc` of the building user, as in upstream's Makefile. |
-| `TIG_NO_RELR=1` | Required if the binary is to run on glibc older than 2.36. |
+| `TIG_NO_RELR=1` | Required on x86_64 if the binary is to run on glibc older than 2.36. |
+| `TIG_NCURSES_DIR` | Prefix of the ncurses to link. Defaults to the one of Homebrew on macOS, and to that of the system elsewhere. |
 
 ## Differences from upstream
 

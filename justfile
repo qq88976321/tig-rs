@@ -151,9 +151,9 @@ uninstall:
     rm -f '{{ installed_tig_rs }}'
     if [ "$(readlink '{{ tig_alias }}')" = tig-rs ]; then rm '{{ tig_alias }}'; fi
 
-# Build a release archive in dist/ (needs docker); variant: glibc2.36 or glibc2.28.
-dist variant="glibc2.36":
-    docker run --rm -v "$PWD:/src" -w /src almalinux:8 tools/build-release.sh {{ variant }}
+# Build a release archive in dist/ (needs docker); system: linux-glibc2.36, linux-glibc2.28 or linux-musl.
+dist system="linux-glibc2.36":
+    docker run --rm -v "$PWD:/src" -w /src {{ if system == "linux-musl" { "alpine:3.22" } else { "almalinux:8" } }} tools/build-release.sh {{ system }}
     docker run --rm -v "$PWD/dist:/dist" -w /dist almalinux:8 sh -c 'sha256sum -- *.tar.gz > SHA256SUMS'
 
 # Install the archives in dist/ on a pristine distribution and try them (needs docker).

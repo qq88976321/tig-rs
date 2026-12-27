@@ -1,14 +1,15 @@
 # Install
 
-On Linux x86_64 with glibc 2.28 or newer:
+On Linux (x86_64 and aarch64) and on macOS with Apple silicon:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh | sh
 ```
 
-The script picks the build for your glibc, verifies its checksum and installs `tig-rs` to
-`~/.local/bin`. It needs neither root access nor a Rust toolchain. At run time tig-rs needs `git` and
-the ncurses 6 wide character library, which most systems already have.
+The script picks the build for your system, verifies its checksum and installs `tig-rs` to
+`~/.local/bin`. It needs neither root access nor a Rust toolchain. At run time tig-rs needs `git` and,
+on systems with glibc 2.28 or newer, the ncurses 6 wide character library, which most of them already
+have. On Alpine it needs the package `ncurses-terminfo-base`.
 
 To install a certain version, or to another directory:
 
@@ -17,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh
   TIG_RS_VERSION=v0.2.0 TIG_RS_INSTALL_DIR="$HOME/bin" sh
 ```
 
-macOS, other CPU architectures and systems with musl, such as Alpine, are not supported.
+Macs with Intel processors and other systems, such as FreeBSD, are not supported.
 
 ## Next to tig
 
