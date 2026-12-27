@@ -127,6 +127,7 @@ Benchmarks: `bench/` (`bench/measure` reports wall/CPU/peak-RSS of the tig proce
 | maingraph | main_view (main.c), graph, graph_v1, graph_v2, bin/test-graph |
 | difflike | diff, stage, status |
 | misc | blame, tree, grep |
+| new in tig-rs | highlight (built-in `diff-highlight`), wrap, side_by_side, syntax, line_editor, prompt_history, commit_graph_cache, history_reader/, bin/history-reader |
 
 ## API notes
 

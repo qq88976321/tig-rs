@@ -43,7 +43,8 @@ curl -fsSL https://raw.githubusercontent.com/qq88976321/tig-rs/master/install.sh
 The program is called `tig-rs`, so it does not get in the way of an installed `tig`. Both read
 `~/.tigrc`, and tig-rs also has [a file of its own](#configuration). To run it as `tig`, add
 `alias tig=tig-rs` to your shell's configuration. To uninstall, delete the installed `tig-rs`
-file and [the cache](#clearing-the-cache), if you turned it on.
+file, the history of the prompts in `~/.local/state/tig-rs`, and
+[the cache](#clearing-the-cache), if you turned it on.
 
 macOS, other CPU architectures and musl-based systems such as Alpine are not supported.
 
@@ -198,7 +199,8 @@ cargo build --release
 cargo test --release
 ```
 
-With [just](https://just.systems), `just test` does all of this, and `just install` builds the
+With [just](https://just.systems), `just test` does all of this and tests the prompts in tmux,
+`just check` runs what CI checks except for the release archives, and `just install` builds the
 working tree and installs it to `~/.local/bin`; `just install-alias` also links `tig` to it.
 `just lint` runs the static checks; [mise](https://mise.jdx.dev) installs the tools for it with
 `mise install`. `just` alone lists the other recipes.
@@ -211,8 +213,8 @@ UIs for Git.
 `rust-toolchain.toml` sets the version of Rust for development, CI and the releases; `rustup`
 installs it by itself.
 
-To release, set the version in `Cargo.toml` and `Cargo.lock`, wait for CI to pass on
-`master`, then push a matching `vX.Y.Z` tag. The tag builds and publishes the archives.
+To release, set the version in `Cargo.toml`, `Cargo.lock` and `fuzz/Cargo.lock`, wait for CI to
+pass on `master`, then push a matching `vX.Y.Z` tag. The tag builds and publishes the archives.
 
 ## License and credits
 
