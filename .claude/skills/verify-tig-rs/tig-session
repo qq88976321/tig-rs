@@ -10,13 +10,14 @@
 #   tig-session stop                    # end the program, keep the evidence
 #   tig-session demo-repo <directory>   # a small repository with a merge and all kinds of changes
 #
-# Set TIG_SESSION to a name to have several at once, and TIG_BIN to compare with another program.
+# Set TIG_SESSION to a name to have several at once, TIG_BIN to compare with another program, and
+# TIG_SESSION_TERM for another TERM than screen-256color, which has italics for standout.
 set -eu
 
 # What git and tig would take from the caller, such as the repository in GIT_DIR.
 for variable in $(env | sed -n 's/^\(GIT_[A-Z0-9_]*\|TIG_[A-Z0-9_]*\|TIGRC_[A-Z0-9_]*\)=.*/\1/p'); do
 	case "$variable" in
-	TIG_SESSION | TIG_BIN) ;;
+	TIG_SESSION | TIG_SESSION_TERM | TIG_BIN) ;;
 	*) unset "$variable" ;;
 	esac
 done
@@ -95,7 +96,7 @@ start()
 	# The shell outlives tig-rs, so that its last words and its exit status can be seen.
 	in_tmux new-session -d -s tig -x "${size%x*}" -y "${size#*x}" -c "$repository" \
 		env HOME="$state/home" XDG_CONFIG_HOME="$state/home/.config" XDG_CACHE_HOME="$state/home/.cache" XDG_STATE_HOME="$state/home/.local/state" \
-		TIGRC_SYSTEM= GIT_CONFIG_NOSYSTEM=1 TZ=UTC LC_ALL=en_US.UTF-8 TERM=screen-256color TIG_TRACE="$state/trace" \
+		TIGRC_SYSTEM= GIT_CONFIG_NOSYSTEM=1 TZ=UTC LC_ALL=en_US.UTF-8 TERM="${TIG_SESSION_TERM:-screen-256color}" TIG_TRACE="$state/trace" \
 		sh -c 'status=$1; shift; "$@"; echo $? > "$status"; printf "\n[tig-rs has ended with %s]\n" "$(cat "$status")"; exec sleep 86400' \
 		sh "$state/exit-status" "$tig" "$@"
 	stable_screen
