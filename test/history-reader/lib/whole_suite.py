@@ -82,6 +82,14 @@ def compare(suite, only=()):
         raise Failure(f"{len(worse)} of {len(finished)} tests fail only with the option:\n" + "\n".join(f"{name}:\n{result[:1500]}" for name, result in sorted(worse.items())))
 
 
+def create_shared_repository(suite):
+    """libtest.sh creates this repository if it is missing, which fails if several tests do so at once."""
+    directory = os.path.join(ROOT, "test/tmp")
+    if not os.path.isdir(os.path.join(directory, ".git")):
+        os.makedirs(directory, exist_ok=True)
+        suite.git(["init", "-q"], directory)
+
+
 def screen_tests(suite):
     """The screen tests in this directory, with the reader and the git under test."""
     def run(name):
@@ -99,6 +107,7 @@ def screen_tests(suite):
         if "[OK]" not in result or "[FAIL]" in result:
             failures = [line for line in result.splitlines() if "[OK]" not in line]
             raise Failure("\n".join(failures[:80]) or f"no results, see {directory}")
+    create_shared_repository(suite)
     for name in sorted(os.listdir(os.path.join(ROOT, "test/history-reader"))):
         if name.endswith("-test"):
             yield Case("screens/" + name, lambda name=name: run(name))
