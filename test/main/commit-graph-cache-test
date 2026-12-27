@@ -133,7 +133,7 @@ assert_equals 'left-running' < /dev/null
 run_tig after-hanging
 sleep 0.5
 echo started | assert_equals 'hanging-writes'
-rm -f -- "$HOME/git-hangs"
+rm -f -- "$HOME/git-hangs" "$BIN_DIR/timeout"
 touch -d '2 days ago' "$cache/unfinished"
 run_tig retry
 wait_for_cache "$chain"
