@@ -314,7 +314,8 @@ The following variables can be set:
 	on the left and the new lines on the right, each with the line numbers
 	of its file if the line number column is enabled. Commands such as edit
 	and blame use the new line, or the old one if there is no new line next
-	to it. Merges, word diffs, views that are less than 100 columns wide
+	to it. With `wrap-lines` enabled each side is wrapped in its own
+	column. Merges, word diffs, views that are less than 100 columns wide
 	and an external `diff-highlight` program always get the unified layout,
 	as do all other views. Defaults to "unified".
 

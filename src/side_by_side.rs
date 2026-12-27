@@ -21,14 +21,15 @@
 
 use crate::curses;
 use crate::diff::{diff_hidden_indicator, diff_highlight_cells, diff_line_type, diff_view, DiffState};
-use crate::draw::{draw_box_cells, draw_column_separator, draw_lineno, draw_space, lineno_column_width, view_column_draw, view_max_len};
+use crate::draw::{draw_box_cells, draw_column_separator, draw_lineno, draw_space, draw_text, lineno_column_width, view_column_draw, view_max_len};
 use crate::highlight::{self, HighlightedLine};
-use crate::line::{LineType, LINE_DEFAULT};
+use crate::line::{LineType, LINE_DEFAULT, LINE_DELIMITER};
 use crate::options::opt;
 use crate::search::grep_text;
 use crate::string::cstr;
 use crate::types::{DiffLayout, ViewColumnType};
 use crate::view::*;
+use crate::wrap::{add_wrapped_row, has_continuation_marker};
 use std::ops::Range;
 
 /// The narrowest view that is divided into two columns.
@@ -104,6 +105,9 @@ fn store_line(mut view: V, data: &[u8], highlight: Option<Range<usize>>, lineno:
 
 fn add_row(mut view: V, line: StoredLine, sides: RowSides) -> bool {
     view.boxes.set_row_sides(line.id, sides);
+    if opt().wrap_lines {
+        return add_wrapped_row(view, Line::new(line.type_, line.id));
+    }
     add_line_at(view, view.lines(), line.id, line.type_, false).is_some()
 }
 
@@ -200,6 +204,7 @@ fn draw_in_column(mut view: V, width: i32, scroll: usize, draw: impl FnOnce()) {
 /// Draw one side of a row: the box and the line number `line`, or nothing.  Only the text is
 /// scrolled.
 fn draw_side(view: V, line: Option<(u32, u32)>, width: i32) {
+    let is_continuation = view.line[view.curline].wrapped() && has_continuation_marker(view);
     let start = curses::getyx(view.win).1;
     let used = || curses::getyx(view.win).1 - start;
 
@@ -214,10 +219,12 @@ fn draw_side(view: V, line: Option<(u32, u32)>, width: i32) {
     let Some((id, _)) = line else {
         return;
     };
+    let box_ = view.get().boxes.get(id);
+    let has_marker = is_continuation && !box_.text.is_empty();
     if used() < width {
         draw_in_column(view, width - used(), view.pos.col, || {
-            if view_max_len(view) > 0 {
-                draw_box_cells(view, &view.get().boxes.get(id), 0);
+            if view_max_len(view) > 0 && !(has_marker && draw_text(view, LINE_DELIMITER, b"+")) {
+                draw_box_cells(view, &box_, 0);
             }
         });
     }

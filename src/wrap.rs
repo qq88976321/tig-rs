@@ -24,6 +24,7 @@ use crate::draw::lineno_column_width;
 use crate::line::LineType;
 use crate::options::opt;
 use crate::search::reset_search;
+use crate::side_by_side::{scrolled_width, RowSides};
 use crate::string::{utf8_length, utf8proc_iterate};
 use crate::types::ViewColumnType;
 use crate::view::*;
@@ -37,6 +38,17 @@ const CONTINUATION_MARKER_WIDTH: usize = 1;
 pub struct WrapWidth {
     first: usize,
     continuation: usize,
+    /// The columns for the text on each side of a side-by-side diff; 0 in other views.
+    side: usize,
+}
+
+impl WrapWidth {
+    /// The width for the text on one side of a side-by-side diff.
+    fn of_side(self) -> WrapWidth {
+        let marker = self.first - self.continuation;
+
+        WrapWidth { first: self.side, continuation: self.side.saturating_sub(marker), side: self.side }
+    }
 }
 
 /// Whether continuation lines are drawn with a `+`.  They need none when every other line
@@ -61,7 +73,9 @@ fn text_width(view: V) -> WrapWidth {
     let first = width.max(1) as usize;
     let marker = if has_continuation_marker(view) { CONTINUATION_MARKER_WIDTH } else { 0 };
 
-    WrapWidth { first, continuation: first.saturating_sub(marker) }
+    let side = if view.side_by_side { scrolled_width(view) as usize } else { 0 };
+
+    WrapWidth { first, continuation: first.saturating_sub(marker), side }
 }
 
 /// How many bytes of `text` fit into `width` columns; at least one character, so that
@@ -240,6 +254,110 @@ fn split_line_again(boxes: &mut BoxStore, lines: &[Line], width: WrapWidth) -> O
     Some(split)
 }
 
+/// Whether the row `line` of a side-by-side diff needs only one view line.
+fn row_fits(boxes: &BoxStore, line: &Line, width: WrapWidth) -> bool {
+    let fits = |id: u32| {
+        let text = boxes.text(id);
+
+        fitting_length(text, width.of_side().first, opt().tab_size) == text.len()
+    };
+
+    fits(line.data)
+        && match boxes.row_sides(line.data) {
+            RowSides::Changed { old } => fits(old),
+            _ => true,
+        }
+}
+
+/// The boxes of the pieces that the text of `lines` is split into.
+fn split_boxes(boxes: &mut BoxStore, lines: &[Line], width: WrapWidth) -> Option<Vec<u32>> {
+    let (text, cells) = join_lines(boxes, lines);
+    let mut cells = CellSplitter { cells: &cells, used: 0 };
+
+    split_text(&text, width, opt().tab_size)
+        .map(|piece| {
+            let piece_cells = cells.take(piece.len(), piece.end == text.len());
+
+            boxes.add_cells(&text[piece], &piece_cells)
+        })
+        .collect()
+}
+
+/// `split_line_again()` for a row of a side-by-side diff: both sides are split, and the
+/// shorter one is filled up with empty pieces.
+fn split_row_again(boxes: &mut BoxStore, lines: &[Line], width: WrapWidth) -> Option<Vec<Line>> {
+    let first = lines[0];
+    let sides = boxes.row_sides(first.data);
+    let old_lines: Vec<Line> = lines
+        .iter()
+        .filter_map(|line| match boxes.row_sides(line.data) {
+            RowSides::Changed { old } => Some(Line::new(first.type_, old)),
+            _ => None,
+        })
+        .collect();
+    let pieces = split_boxes(boxes, lines, width.of_side())?;
+    let old_pieces = if old_lines.is_empty() { Vec::new() } else { split_boxes(boxes, &old_lines, width.of_side())? };
+
+    boxes.set_file_lineno(pieces[0], boxes.file_lineno(first.data));
+    if let (Some(old), Some(piece)) = (old_lines.first(), old_pieces.first()) {
+        boxes.set_file_lineno(*piece, boxes.file_lineno(old.data));
+    }
+
+    (0..pieces.len().max(old_pieces.len()))
+        .map(|index| {
+            let data = match pieces.get(index) {
+                Some(piece) => *piece,
+                None => boxes.add(b"", first.type_)?,
+            };
+            let mut line = if index == 0 { first } else { Line::new(first.type_, data) };
+
+            line.data = data;
+            line.wrappable = true;
+            if index > 0 {
+                line.set_lineno(first.lineno());
+                line.set_wrapped(true);
+            }
+            boxes.set_row_sides(
+                data,
+                match (sides, old_pieces.get(index)) {
+                    (RowSides::Changed { .. }, Some(old)) => RowSides::Changed { old: *old },
+                    (RowSides::Changed { .. }, None) => RowSides::OnlyNew,
+                    (RowSides::Unchanged { .. }, _) if index > 0 => RowSides::Unchanged { old_lineno: 0 },
+                    _ => sides,
+                },
+            );
+            Some(line)
+        })
+        .collect()
+}
+
+/// Append the row `line` of a side-by-side diff, split over as many view lines as it needs.
+pub fn add_wrapped_row(mut view: V, line: Line) -> bool {
+    let width = view.wrap_width.unwrap_or_else(|| text_width(view));
+
+    view.wrap_width = Some(width);
+    let rows = if row_fits(&view.boxes, &line, width) { vec![line] } else { split_row_again(&mut view.boxes, &[line], width).unwrap_or_default() };
+    let mut first_lineno = None;
+
+    for row in &rows {
+        let Some(added) = add_line_at(view, view.lines(), row.data, row.type_, first_lineno.is_some()) else {
+            return false;
+        };
+        let added = &mut view.line[added];
+
+        added.wrappable = true;
+        match first_lineno {
+            None => first_lineno = Some(added.lineno()),
+            Some(lineno) => {
+                added.set_wrapped(true);
+                added.set_lineno(lineno);
+            }
+        }
+    }
+
+    !rows.is_empty()
+}
+
 /// The index in `new` of the piece showing the start of piece `index` of `old`; both are
 /// the pieces of the same text.
 fn find_same_text(boxes: &BoxStore, old: &[Line], index: usize, new: &[Line]) -> usize {
@@ -268,12 +386,16 @@ fn split_lines_again(mut view: V, width: WrapWidth) {
     for lines in old.chunk_by(|_, next| next.wrapped()) {
         let new_start = new.len();
         let is_split = lines.len() > 1;
-        let split = (lines[0].wrappable && (is_split || {
+        let is_row = view.boxes.row_sides(lines[0].data) != RowSides::FullWidth;
+        let fits = |view: V| {
+            if is_row {
+                return row_fits(&view.boxes, &lines[0], width);
+            }
             let text = view.boxes.text(lines[0].data);
-            fitting_length(text, width.first, tab_size) < text.len()
-        }))
-        .then(|| split_line_again(&mut view.boxes, lines, width))
-        .flatten();
+            fitting_length(text, width.first, tab_size) == text.len()
+        };
+        let split_again = if is_row { split_row_again } else { split_line_again };
+        let split = (lines[0].wrappable && (is_split || !fits(view))).then(|| split_again(&mut view.boxes, lines, width)).flatten();
 
         new.extend_from_slice(split.as_deref().unwrap_or(lines));
 
@@ -323,7 +445,7 @@ mod tests {
     use super::*;
 
     fn with_marker(first: usize) -> WrapWidth {
-        WrapWidth { first, continuation: first.saturating_sub(CONTINUATION_MARKER_WIDTH) }
+        WrapWidth { first, continuation: first.saturating_sub(CONTINUATION_MARKER_WIDTH), side: first }
     }
 
     fn pieces(text: &str, width: usize) -> Vec<&str> {
@@ -380,5 +502,41 @@ mod tests {
         assert_eq!(whole.len(), 1);
         assert_eq!(boxes.get(whole[0].data).cells(), cells);
         assert!(whole[0].commit_title() && !whole[0].wrapped());
+    }
+
+    #[test]
+    fn rows_are_split_on_both_sides() {
+        let mut boxes = BoxStore::new();
+        let (removed, added) = (LineType(1), LineType(2));
+        let old = boxes.add(b"-abcdefgh", removed).unwrap();
+        let mut row = Line::new(added, boxes.add(b"+xyz", added).unwrap());
+        let texts = |boxes: &BoxStore, rows: &[Line]| -> Vec<(Option<Vec<u8>>, Vec<u8>)> {
+            rows.iter()
+                .map(|row| match boxes.row_sides(row.data) {
+                    RowSides::Changed { old } => (Some(boxes.text(old).to_vec()), boxes.text(row.data).to_vec()),
+                    _ => (None, boxes.text(row.data).to_vec()),
+                })
+                .collect()
+        };
+
+        boxes.set_file_lineno(old, 5);
+        boxes.set_file_lineno(row.data, 6);
+        boxes.set_row_sides(row.data, RowSides::Changed { old });
+        row.wrappable = true;
+        assert!(!row_fits(&boxes, &row, with_marker(4)));
+        assert!(row_fits(&boxes, &row, with_marker(9)));
+
+        let narrow = split_row_again(&mut boxes, &[row], with_marker(4)).unwrap();
+        assert_eq!(
+            texts(&boxes, &narrow),
+            [(Some(b"-abc".to_vec()), b"+xyz".to_vec()), (Some(b"def".to_vec()), b"".to_vec()), (Some(b"gh".to_vec()), b"".to_vec())]
+        );
+        assert!(!narrow[0].wrapped() && narrow[1].wrapped() && narrow[2].wrapped());
+
+        let whole = split_row_again(&mut boxes, &narrow, with_marker(80)).unwrap();
+        assert_eq!(texts(&boxes, &whole), [(Some(b"-abcdefgh".to_vec()), b"+xyz".to_vec())]);
+        assert_eq!(boxes.file_lineno(whole[0].data), 6);
+        let RowSides::Changed { old } = boxes.row_sides(whole[0].data) else { panic!("the old line is lost") };
+        assert_eq!(boxes.file_lineno(old), 5);
     }
 }
