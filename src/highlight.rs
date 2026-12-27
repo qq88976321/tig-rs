@@ -88,7 +88,8 @@ fn find_change(old: &[u8], new: &[u8]) -> Option<(Range<usize>, Range<usize>)> {
     let (old_text, new_text) = (&old[SIGN_LENGTH..], &new[SIGN_LENGTH..]);
 
     let mut prefix = old_text.iter().zip(new_text).take_while(|(a, b)| a == b).count();
-    while !is_char_boundary(old_text, prefix) || !is_char_boundary(new_text, prefix) {
+    /* Text that is not UTF-8 can start with what looks like the middle of a character. */
+    while prefix > 0 && (!is_char_boundary(old_text, prefix) || !is_char_boundary(new_text, prefix)) {
         prefix -= 1;
     }
 
@@ -164,6 +165,17 @@ mod tests {
         ] {
             assert_eq!(highlight(hunk), hunk);
         }
+    }
+
+    #[test]
+    fn takes_text_that_is_not_utf8() {
+        let mut changed = ChangedLines::default();
+
+        assert!(changed.collect(b"-\xa7 1 alt") && changed.collect(b"+\xb6 2 alt"));
+        assert_eq!(changed.take(), [(b"-\xa7 1 alt".to_vec(), Some(1..4)), (b"+\xb6 2 alt".to_vec(), Some(1..4))]);
+
+        assert!(changed.collect(b"-\xa7 alt") && changed.collect(b"+a alt"));
+        assert_eq!(changed.take(), [(b"-\xa7 alt".to_vec(), Some(1..2)), (b"+a alt".to_vec(), Some(1..2))]);
     }
 
     #[test]

@@ -1,0 +1,38 @@
+#!/bin/sh
+#
+# Lines of a file that is not UTF-8 can start with a byte that UTF-8 only has in the middle of a
+# character. This made the built-in diff-highlight crash.
+
+. libtest.sh
+. libgit.sh
+
+export LINES=22
+
+steps '
+	:save-display latin1.screen
+'
+
+tigrc <<EOF
+set diff-highlight = yes
+EOF
+
+test_setup_work_dir()
+{
+	printf '\247 1 old\n' > latin1.txt
+	git add latin1.txt
+	git_commit --author="$IDENT_A" --message="Initial commit"
+	printf '\266 2 new\n' > latin1.txt
+	git_commit --author="$IDENT_A" --message="Change" -a
+}
+
+git_init
+
+test_tig show
+
+# Curses shows such bytes as M-' and M-6.
+grep '^[-+]M' < latin1.screen > changes
+
+assert_equals 'changes' <<EOF
+-M-' 1 old
++M-6 2 new
+EOF
