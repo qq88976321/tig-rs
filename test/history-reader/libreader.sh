@@ -70,12 +70,14 @@ use_reader()
 	[ -z "$1" ] || printf 'set history-reader = %s\n' "$1" >> "$HOME/.tigrc"
 }
 
-# What is not committed has the time at which tig was started.
+# What is not committed has the time at which tig was started.  Next to another view its title can be
+# cut off, but then the author still tells what it is.
 without_time_of_changes()
 {
 	for screen in "$@"; do
 		[ -e "$screen" ] || continue
-		sed '/ \(Untracked\|Unstaged\|Staged\) changes/ { s/[0-9][0-9]*//g; s/seconds/second/g; s/   */ /g; }' < "$screen" > screen-without-time
+		sed 's/^[0-9-]* [0-9:]* +0000 \(Not Committed Yet \)/\1/
+			/ \(Untracked\|Unstaged\|Staged\) changes/ { s/[0-9][0-9]*//g; s/seconds/second/g; s/   */ /g; }' < "$screen" > screen-without-time
 		mv -- screen-without-time "$screen"
 	done
 }
