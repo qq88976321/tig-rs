@@ -21,6 +21,7 @@ use crate::line::{LINE_DEFAULT, LINE_DELIMITER, LINE_FILE};
 use crate::options::{opt_cmdline_args, ViewColumnOptions};
 use crate::parse::get_path;
 use crate::prompt::read_prompt;
+use crate::prompt_history::HistoryKind;
 use crate::repo::repo;
 use crate::request::*;
 use crate::string::{atoi, cstr, strchr, strcmp, string_copy_rev, string_ncopy, BString};
@@ -179,7 +180,7 @@ static GREP_ARGV: Global<Argv> = Global::new(Argv::new());
 #[inline(never)]
 fn grep_prompt() -> bool {
     let mut argv = Argv::new();
-    let grep = read_prompt(b"grep: ");
+    let grep = read_prompt(b"grep: ", HistoryKind::Search);
 
     report_clear();
 

@@ -37,6 +37,7 @@ use std::ops::{Deref, DerefMut};
 
 use crate::options::{opt, opt_cmdline_args};
 use crate::prompt::read_prompt;
+use crate::prompt_history::HistoryKind;
 use crate::repo::{repo, RepoObjectFormat};
 use crate::string::{cstr, isspace, memchr, prefixcmp, string_ncopy, string_nformat, BString, Rev};
 use crate::tig::{SIZEOF_MED_STR, SIZEOF_STR};
@@ -747,7 +748,7 @@ fn format_expand_arg(format: &mut FormatContext, name: &[u8], end: usize) -> boo
             }
         }
 
-        let value = match read_prompt(prompt) {
+        let value = match read_prompt(prompt, HistoryKind::Argument) {
             Some(value) => value,
             None => return false,
         };

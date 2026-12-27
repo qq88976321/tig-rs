@@ -39,6 +39,7 @@ use crate::options::{
     OptionValue, OPTION_INFO_SIZE,
 };
 use crate::pager::{open_pager_view, pager_view};
+use crate::prompt_history::{add_to_history, HistoryKind, HistoryPosition};
 use crate::repo::repo;
 use crate::request::{get_request, Request, REQ_FIND_NEXT, REQ_FIND_PREV, REQ_NONE, REQ_QUIT, REQ_REFRESH, REQ_UNKNOWN};
 use crate::string::{atoi, cstr, iscommit, strcmp, string_copy_rev, string_isnumber, string_ncopy, strstr, to_cstring, unicode_width, utf8_width, BString};
@@ -296,6 +297,8 @@ pub fn read_prompt_incremental(prompt: &[u8], edit_mode: bool, allow_empty: bool
 enum PromptKey {
     Insert,
     Edit(EditCommand),
+    OlderEntry,
+    NewerEntry,
     Accept,
     Cancel,
     Ignore,
@@ -392,6 +395,8 @@ fn prompt_key(key: &Key, is_empty: bool) -> PromptKey {
             b'H' => Edit(DeleteLeft),
             b'J' => Accept,
             b'K' => Edit(KillToEnd),
+            b'N' => NewerEntry,
+            b'P' => OlderEntry,
             b'U' => Edit(KillToStart),
             b'W' => Edit(KillArgumentLeft),
             b'Y' => Edit(Yank),
@@ -412,6 +417,8 @@ fn prompt_key(key: &Key, is_empty: bool) -> PromptKey {
         KEY_RIGHT => Edit(MoveRight),
         KEY_HOME => Edit(MoveToStart),
         KEY_END => Edit(MoveToEnd),
+        KEY_UP => OlderEntry,
+        KEY_DOWN => NewerEntry,
         KEY_WORD_LEFT => Edit(MoveWordLeft),
         KEY_WORD_RIGHT => Edit(MoveWordRight),
         KEY_KILL_WORD_LEFT => Edit(KillWordLeft),
@@ -436,9 +443,10 @@ fn draw_prompt(prompt: &[u8], editor: &mut LineEditor) -> i32 {
 }
 
 /// Let the user enter a line; `None` when cancelled.
-pub fn read_prompt(prompt: &[u8]) -> Option<BString> {
+pub fn read_prompt(prompt: &[u8], kind: HistoryKind) -> Option<BString> {
     let prompt = cstr(prompt);
     let mut editor = LineEditor::default();
+    let mut history = HistoryPosition::new(kind);
     let mut key = Key::default();
     let editing_keys = EditingKeys::define();
 
@@ -455,6 +463,16 @@ pub fn read_prompt(prompt: &[u8]) -> Option<BString> {
             }
             PromptKey::Insert => editor.insert(key.bytes()),
             PromptKey::Edit(command) => editor.apply(command),
+            PromptKey::OlderEntry => {
+                if let Some(entry) = history.older(editor.text()) {
+                    editor.set_text(entry);
+                }
+            }
+            PromptKey::NewerEntry => {
+                if let Some(entry) = history.newer() {
+                    editor.set_text(entry);
+                }
+            }
             PromptKey::Accept => break true,
             PromptKey::Cancel => break false,
             PromptKey::Ignore => {}
@@ -464,7 +482,11 @@ pub fn read_prompt(prompt: &[u8]) -> Option<BString> {
     curs_set(0);
     report_clear();
 
-    is_accepted.then(|| editor.into_text())
+    if !is_accepted {
+        return None;
+    }
+    add_to_history(kind, editor.text());
+    Some(editor.into_text())
 }
 
 pub fn prompt_init() {}
@@ -1049,7 +1071,7 @@ pub fn open_prompt(view: V) -> Request {
     let cmd = if is_script_executing() {
         read_prompt_incremental(b" ", false, true, &mut prompt_script_handler)
     } else {
-        read_prompt(b":")
+        read_prompt(b":", HistoryKind::Command)
     };
 
     if let Some(cmd) = &cmd {
@@ -1087,6 +1109,7 @@ mod tests {
         assert_eq!(prompt_key(&control(b"D"), true), PromptKey::Cancel);
         assert_eq!(prompt_key(&Key::from_value(KEY_BACKSPACE), true), PromptKey::Cancel);
         assert_eq!(prompt_key(&Key::from_value(KEY_WORD_LEFT), false), PromptKey::Edit(MoveWordLeft));
+        assert_eq!(prompt_key(&Key::from_value(KEY_UP), false), PromptKey::OlderEntry);
         assert_eq!(prompt_key(&Key::from_bytes("字".as_bytes(), false), false), PromptKey::Insert);
     }
 }

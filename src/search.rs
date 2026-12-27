@@ -18,6 +18,7 @@ use crate::display::report_clear;
 use crate::draw::redraw_view_from;
 use crate::options::opt;
 use crate::prompt::read_prompt;
+use crate::prompt_history::HistoryKind;
 use crate::request::{Request, REQ_FIND_NEXT, REQ_FIND_PREV, REQ_MOVE_NEXT_MERGE, REQ_MOVE_PREV_MERGE, REQ_SEARCH, REQ_SEARCH_BACK};
 use crate::string::{cstr, strcmp, string_ncopy, to_cstring, utf8_string_contains_uppercase, BString};
 use crate::tig::SIZEOF_STR;
@@ -280,7 +281,7 @@ pub fn reset_search(mut view: V) {
 #[inline(never)]
 pub fn search_view(view: V, request: Request) {
     let prompt: &[u8] = if request == REQ_SEARCH { b"/" } else { b"?" };
-    let search = read_prompt(prompt);
+    let search = read_prompt(prompt, HistoryKind::Search);
 
     match search {
         Some(search) if !cstr(&search).is_empty() => {

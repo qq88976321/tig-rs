@@ -2,7 +2,7 @@
 """Type at the prompts of tig-rs in a real terminal, and check the text and the cursor.
 
     test/terminal/run                   # all cases
-    test/terminal/run words wide        # the cases with one of these words in their names
+    test/terminal/run history wide      # the cases with one of these words in their names
     TIG_BIN=/path/to/tig-rs test/terminal/run
 
 The screen tests cannot see the cursor, and their keys do not come from a terminal. Here every case
@@ -279,6 +279,11 @@ class Prompt:
             raise Failure(self.report(["expected:  nothing was run by leaving with " + key], self.terminal.screen()))
         self.leave("Ctrl-G")
 
+    def enter(self, line, prompt=":"):
+        self.open(prompt)
+        self.press(Typed(line), line + "|")
+        self.leave("Enter")
+
 
 CASES = {}
 
@@ -431,6 +436,38 @@ steps("reaching the edge of the screen", ":", *crossing_the_edge(
     "".join(chr(ord("a") + index % 26) for index in range(COLUMNS + 4))))
 steps("reaching the edge with wide characters", ":", *crossing_the_edge(
     "".join(chr(0x4E00 + index) for index in range(COLUMNS // 2 + 3))))
+
+
+def history(prompt, up, down, entries):
+    @case("history at %s with %s and %s" % (prompt, up, down))
+    def run(tig):
+        first, second, third = entries
+        tig.open(prompt)
+        tig.press(up, "|")
+        tig.press(down, "|")
+        tig.leave("Ctrl-G")
+        for entry in entries:
+            tig.enter(entry, prompt)
+        tig.open(prompt)
+        tig.press(Typed("unfinished"), "unfinished|")
+        tig.press("Left", "unfinishe|d")
+        tig.press(up, third + "|")
+        tig.press("Home", "|" + third)
+        tig.press(up, second + "|")
+        tig.press(up, first + "|")
+        tig.press(up, first + "|")
+        tig.press(down, second + "|")
+        tig.press("Ctrl-Left", second[:-len(second.split()[-1])] + "|" + second.split()[-1])
+        tig.press(down, third + "|")
+        tig.press(down, "unfinished|")
+        tig.press(down, "unfinished|")
+
+
+COMMANDS = ("echo first", "echo 第二 中文", "echo " + " ".join("n%03d" % index for index in range(25)))
+history(":", "Up", "Down", COMMANDS)
+history(":", "Ctrl-P", "Ctrl-N", COMMANDS)
+history("/", "Up", "Down", ("Commit 1", "no 中文", "Commit 2"))
+history("/", "Ctrl-P", "Ctrl-N", ("Commit 1", "no 中文", "Commit 2"))
 
 
 def cancelling(key):

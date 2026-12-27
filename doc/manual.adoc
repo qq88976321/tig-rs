@@ -521,7 +521,7 @@ Misc
 Prompt
 ~~~~~~
 
-The line can be edited with these keys, as well as Left, Right, Home, End,
+The line can be edited with these keys, as well as the arrow keys, Home, End,
 Backspace and Delete:
 
 [frame="none",grid="none",cols="2<,8<",options="header"]
@@ -537,6 +537,8 @@ Backspace and Delete:
 |Ctrl-Delete, Alt-D	|Cut the word behind the cursor.
 |Ctrl-U, Ctrl-K		|Cut the text before or behind the cursor.
 |Ctrl-Y			|Paste what was cut last.
+|Up, Ctrl-P		|Show the previous command or search.
+|Down, Ctrl-N		|Show the next one, or the line you were typing.
 |Esc, Ctrl-C, Ctrl-G	|Leave the prompt.
 |Backspace, Ctrl-H, Ctrl-D	|Leave the prompt if the line is empty.
 |=============================================================================

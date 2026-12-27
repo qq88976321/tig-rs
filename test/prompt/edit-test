@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Editing at a prompt.
+# Editing at a prompt, and its history.
 
 . libtest.sh
 . libgit.sh
@@ -14,7 +14,10 @@ steps '
 	:save-display edited.screen
 	/7 word<Ctrl-w><Ctrl-b><Ctrl-k><Ctrl-a><Ctrl-k>Commit <Ctrl-y><Enter>
 	:save-display yanked.screen
-	/draft<Ctrl-c>
+	/<Up><Up><Up><Down><Enter>
+	/<Up><Up> A<Enter>
+	:save-display recalled.screen
+	/draft<Up><Down><Ctrl-c>
 	:save-display cancelled.screen
 '
 test_tig
@@ -31,8 +34,14 @@ assert_equals 'yanked.screen' <<EOF
 [main] aabf230cd51e4e3cf46ea131353aeafffe80a941 - commit 16 of 50            32%
 EOF
 
+assert_equals 'recalled.screen' <<EOF
+2010-01-29 02:40 +0000 René Lévesque         ~ Commit 9 B
+2010-01-20 14:18 +0000 A. U. Thor            ~ Commit 9 A
+[main] a3f25ca556c1cef1ef3a0704f5deaec8687c84b9 - commit 10 of 50            20%
+EOF
+
 assert_equals 'cancelled.screen' <<EOF
-2009-12-09 00:27 +0000 A. U. Thor            ~ Commit 8 A
-2009-11-30 12:05 +0000 Max Power             ~ Commit 7 E
-[main] aabf230cd51e4e3cf46ea131353aeafffe80a941 - commit 16 of 50            32%
+2010-01-29 02:40 +0000 René Lévesque         ~ Commit 9 B
+2010-01-20 14:18 +0000 A. U. Thor            ~ Commit 9 A
+[main] a3f25ca556c1cef1ef3a0704f5deaec8687c84b9 - commit 10 of 50            20%
 EOF

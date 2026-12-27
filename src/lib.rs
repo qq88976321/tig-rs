@@ -80,6 +80,7 @@ pub mod curses;
 pub mod display;
 pub mod prompt;
 pub mod line_editor;
+pub mod prompt_history;
 pub mod search;
 pub mod ui;
 
