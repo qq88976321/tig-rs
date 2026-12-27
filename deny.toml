@@ -1,0 +1,20 @@
+# Checked by `just lint`; see https://embarkstudios.github.io/cargo-deny/.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Apache-2.0 is left out on purpose: it is not compatible with version 2 of the GPL, and
+# tools/build-release.sh does not ship its text.  Crates that offer another license, too, pass.
+allow = ["MIT", "Zlib", "Unicode-3.0", "GPL-2.0-or-later"]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

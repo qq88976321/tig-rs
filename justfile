@@ -40,13 +40,17 @@ test-history-reader *args: build
     ./test/history-reader/run "$@"
 
 # Static checks (`mise install` provides the tools).
-lint: lint-shell lint-rust
+lint: lint-shell lint-rust lint-dependencies
 
 lint-shell:
     shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh
 
 lint-rust:
     cargo clippy --locked --all-targets -- -D warnings
+
+# Known vulnerabilities, licenses and sources of the crates; downloads the advisory database.
+lint-dependencies:
+    cargo deny --locked check
 
 # What CI checks on every push, except for the release archives.
 check: lint test

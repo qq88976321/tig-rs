@@ -1,3 +1,4 @@
 [tools]
+cargo-deny = "0.22.3"
 just = "1.59.0"
 shellcheck = "0.12.0"
