@@ -36,8 +36,9 @@ jobs:
           chown -R builder: .
           su builder -c 'sh -eu' <<'EOF'
           export HOME=/home/builder
-          curl --retry 5 --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.96.0
+          curl --retry 5 --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           PATH=$HOME/.cargo/bin:$PATH
+          rustup toolchain install
           cargo build --release --locked
           cargo test --release --locked
           ./run-tests.sh </dev/null

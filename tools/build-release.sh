@@ -9,7 +9,7 @@
 set -eu
 
 variant=$1
-rust_version=1.96.0
+rust_version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 
 case $variant in
 glibc2.28) export TIG_NO_RELR=1 ;;

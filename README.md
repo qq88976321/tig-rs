@@ -204,6 +204,9 @@ The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`).
 speed and memory use with those of the C version, `bench/compare-tuis.py` with other terminal
 UIs for Git.
 
+`rust-toolchain.toml` sets the version of Rust for development, CI and the releases; `rustup`
+installs it by itself.
+
 To release, set the version in `Cargo.toml` and `Cargo.lock`, wait for CI to pass on
 `master`, then push a matching `vX.Y.Z` tag. The tag builds and publishes the archives.
 
