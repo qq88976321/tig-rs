@@ -10,7 +10,10 @@ set -u
 root="$(cd "$(dirname "$0")" && pwd -P)"
 if ! (: </dev/tty) 2>/dev/null; then
 	q=""; for a in "$@"; do q="$q '$a'"; done
-	exec script -qfec "TIG_BIN_DIR='${TIG_BIN_DIR:-}' '$0' $q" /dev/null
+	command="TIG_BIN_DIR='${TIG_BIN_DIR:-}' '$0' $q"
+	# The one of the BSDs and macOS has other arguments than the one of util-linux.
+	if script --version >/dev/null 2>&1; then exec script -qfec "$command" /dev/null; fi
+	exec script -q /dev/null sh -c "$command"
 fi
 bin="${TIG_BIN_DIR:-$root/target/release}"
 # The tests call `tig`, also to run them against upstream's.

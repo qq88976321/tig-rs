@@ -79,8 +79,9 @@ assert_equals 'second.screen' < disabled.screen
 assert_equals 'first.screen' < disabled.screen
 head -n 1 "$HOME/.cache/tig-rs/CACHEDIR.TAG" > tag
 echo 'Signature: 8a477f597d28d172789f06886806bc55' | assert_equals 'tag'
-stat -c %a "$HOME/.cache/tig-rs" > mode
-echo 700 | assert_equals 'mode'
+# Not with stat: a directory can inherit the setgid bit.
+ls -ld "$HOME/.cache/tig-rs" | cut -c 1-10 | tr S - > mode
+echo drwx------ | assert_equals 'mode'
 assert_not_exists "$work_dir/.git/objects/info/commit-graphs"
 assert_not_exists "$work_dir/.git/objects/info/commit-graph"
 
@@ -107,7 +108,11 @@ sleep 1
 exec "\$@"
 EOF
 tig_script hangup ''
-(cd "$work_dir" && script -qec 'tig HEAD' /dev/null < /dev/null > /dev/null 2>&1)
+if script --version > /dev/null 2>&1; then
+	(cd "$work_dir" && script -qec 'tig HEAD' /dev/null < /dev/null > /dev/null 2>&1)
+else
+	(cd "$work_dir" && script -q /dev/null tig HEAD < /dev/null > /dev/null 2>&1)
+fi
 wait_for_cache "$chain"
 rm -f -- "$BIN_DIR/nice"
 
