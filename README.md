@@ -49,7 +49,7 @@ macOS, other CPU architectures and musl-based systems such as Alpine are not sup
 
 ## Build from source
 
-You need Rust 1.90 or newer, a C compiler and the ncurses headers
+You need Rust 1.95 or newer, a C compiler and the ncurses headers
 (`apt install build-essential libncurses-dev git` on Debian and Ubuntu):
 
 ```sh

@@ -2,6 +2,7 @@
 name = "tig-rs"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.95"
 build = "build.rs"
 description = "Rust port of tig, the text-mode interface for Git"
 license = "GPL-2.0-or-later"
