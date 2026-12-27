@@ -1,0 +1,89 @@
+[project]
+site_name = "tig-rs"
+site_description = "What tig-rs adds to tig, the text-mode interface for Git, and how to use it"
+site_url = "https://qq88976321.github.io/tig-rs/"
+repo_url = "https://github.com/qq88976321/tig-rs"
+repo_name = "qq88976321/tig-rs"
+edit_uri = "edit/master/wiki/docs/"
+copyright = "tig-rs is free software under the GNU General Public License, version 2 or later."
+extra_css = ["stylesheets/screenshots.css"]
+
+nav = [
+  { "Overview" = "index.md" },
+  { "Getting started" = [
+    { "Install" = "install.md" },
+    { "Configuration" = "configuration.md" },
+  ] },
+  { "Diffs" = [
+    { "Side-by-side diffs" = "features/side-by-side.md" },
+    { "Syntax highlighting" = "features/syntax-highlighting.md" },
+    { "Changed parts of lines" = "features/diff-highlight.md" },
+    { "Line numbers of the files" = "features/file-line-numbers.md" },
+    { "Wrapped lines" = "features/wrapped-lines.md" },
+  ] },
+  { "Changes and commits" = [
+    { "Staging" = "features/staging.md" },
+    { "Rewording commits" = "features/reword.md" },
+    { "Choosing the tags in Refs" = "features/describe.md" },
+  ] },
+  { "Interface" = [
+    { "Prompts and their history" = "features/prompts.md" },
+    { "Keys and menus" = "features/keys.md" },
+    { "Commit graph" = "features/graph.md" },
+    { "Loading and window title" = "features/loading.md" },
+  ] },
+  { "Repositories" = [
+    { "Built-in history reader" = "features/history-reader.md" },
+    { "Commit-graph cache" = "features/commit-graph-cache.md" },
+    { "SHA-256 and empty repositories" = "features/repositories.md" },
+  ] },
+  { "Reference" = [
+    { "New options" = "reference/options.md" },
+    { "Fixed bugs" = "reference/fixes.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.sections",
+  "navigation.top",
+  "search.highlight",
+]
+
+[project.theme.icon]
+logo = "lucide/git-branch"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true

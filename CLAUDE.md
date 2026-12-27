@@ -10,6 +10,8 @@ less time and memory, clean code. Read [PORTING.md](PORTING.md) before changing 
   `src/history_reader/` is new code without a C counterpart; ordinary Rust style applies.
 - Behaviour changes only on purpose, with a test in `test/` and an entry in `NEWS-rs.md`. Messages,
   exit codes and the git commands in `TIG_TRACE` are behaviour, too.
+- What users see of a new feature gets a page in `wiki/docs/`. After a change to what tig-rs draws, run
+  `just wiki-screens`: only screenshots that really changed differ.
 - Text is bytes (`&[u8]`), never `str`: what git prints does not have to be UTF-8.
 - Never keep a reference from `Global::get()` or a view handle across a call that may reach the same
   data. The compiler does not notice it; `just miri` does,

@@ -1,0 +1,9 @@
+.md-typeset img[src*="/screens/"] {
+  height: auto;
+  border-radius: 0.3rem;
+}
+
+/* Room for screenshots of 120 columns. */
+.md-grid {
+  max-width: 76rem;
+}

@@ -101,6 +101,21 @@ miri filter="":
     rustup toolchain install {{ nightly }} --profile minimal --no-self-update -c miri -c rust-src
     MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-permissive-provenance -Zmiri-ignore-leaks" cargo +{{ nightly }} miri test --locked --lib {{ filter }}
 
+zensical := "uvx zensical@0.1.7"
+
+# Build the wiki in wiki/site (needs uv).
+wiki:
+    cd wiki && {{ zensical }} build --strict
+
+# Show the wiki at http://localhost:8000 and update it while its pages are edited (needs uv).
+wiki-serve:
+    cd wiki && {{ zensical }} serve
+
+# Take the screenshots in the wiki again (needs xterm, Xvfb, ffmpeg, tmux and Git 2.54); optionally only some, e.g. `just wiki-screens confirm`.
+[positional-arguments]
+wiki-screens *names: build
+    ./wiki/make-screens "$@"
+
 # What CI checks on every push, except for the release archives.
 check: lint test test-history-reader
 
@@ -150,3 +165,4 @@ clean:
     cargo clean
     rm -rf fuzz/target fuzz/corpus fuzz/artifacts
     rm -rf test/tmp
+    rm -rf wiki/.cache wiki/site

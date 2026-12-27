@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Take the screenshots that the wiki shows, with the tig-rs of the working tree.
+
+    wiki/make-screens              all of them
+    wiki/make-screens <name>...    only some, such as `diff-side-by-side`
+
+For each one a demo repository is created and tig-rs runs in an xterm on a virtual display (Xvfb),
+of which ffmpeg takes a picture. The helper of the verify-tig-rs skill presses the keys. Run it after
+a change to what tig-rs draws, and look at the pictures in `docs/screens/`. Without such a change they
+stay the same, byte by byte, as long as the versions of xterm, ffmpeg, git and the font do.
+"""
+
+import argparse
+import itertools
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+WIKI = Path(__file__).resolve().parent
+ROOT = WIKI.parent
+SCREENS = WIKI / "docs/screens"
+TIG_RS = ROOT / "target/release/tig-rs"
+TIG_SESSION = ROOT / ".claude/skills/verify-tig-rs/tig-session"
+
+UTF8 = "set line-graphics = utf-8"
+NUMBERS = "set diff-view = line-number:yes,interval=1 text"
+
+
+# The demo repository
+
+GREET_OLD = """\
+use std::env;
+
+/// Who is greeted without an argument.
+const DEFAULT_NAME: &str = "world";
+
+fn greeting(name: &str) -> String {
+    format!("Hello, {}!", name)
+}
+
+fn main() {
+    let name = env::args().nth(1).unwrap_or(DEFAULT_NAME.to_string());
+    println!("{}", greeting(&name));
+}
+"""
+
+GREET_NEW = """\
+use std::env;
+
+/// Who is greeted without an argument.
+const DEFAULT_NAME: &str = "everybody";
+
+fn greeting(name: &str, times: usize) -> String {
+    // One line for each time.
+    vec![format!("Hello, {name}!"); times].join("\\n")
+}
+
+fn main() {
+    let name = env::args().nth(1).unwrap_or(DEFAULT_NAME.to_string());
+    println!("{}", greeting(&name, 2));
+}
+"""
+
+NOTES_OLD = """\
+# Notes
+
+The greeting is printed once, to the standard output, and the program ends with the exit status 0 whatever happens.
+
+See also: hello(1)
+"""
+
+NOTES_NEW = NOTES_OLD.replace("printed once,", "printed twice, each time on a line of its own,")
+
+SETTINGS = "".join(f"option_{number} = {number}\n" for number in range(1, 31))
+
+
+class Repository:
+    def __init__(self, path, *init_options):
+        self.path = path
+        self.commits = 0
+        path.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main", *init_options)
+
+    def git(self, *arguments):
+        date = f"2026-01-{1 + self.commits:02}T12:00:00+0000"
+        environment = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.path),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Ada Example",
+            "GIT_AUTHOR_EMAIL": "ada@example.com",
+            "GIT_AUTHOR_DATE": date,
+            "GIT_COMMITTER_NAME": "Ada Example",
+            "GIT_COMMITTER_EMAIL": "ada@example.com",
+            "GIT_COMMITTER_DATE": date,
+        }
+        subprocess.run(["git", *arguments], cwd=self.path, env=environment, check=True, stdout=subprocess.DEVNULL)
+
+    def write(self, name, content):
+        path = self.path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content)
+
+    def commit(self, message, files=None):
+        for name, content in (files or {}).items():
+            self.write(name, content)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        self.commits += 1
+
+
+def demo(path):
+    repository = Repository(path)
+    repository.commit("Greet the world", {"src/greet.rs": GREET_OLD, "NOTES.md": NOTES_OLD, "settings.toml": SETTINGS})
+    repository.git("tag", "-a", "-m", "First release", "v1.0")
+    repository.git("tag", "-a", "-m", "Tonight's build", "nightly-7")
+    repository.git("checkout", "-q", "-b", "topic")
+    repository.commit("Add a license", {"LICENSE": "Do what you like.\n"})
+    repository.git("checkout", "-q", "main")
+    repository.commit("Greet everybody twice", {"src/greet.rs": GREET_NEW, "NOTES.md": NOTES_NEW})
+    repository.git("merge", "-q", "--no-edit", "topic")
+    repository.commits += 1
+    repository.commit("Tune two setings", {
+        "settings.toml": SETTINGS.replace("option_4 = 4", "option_4 = 40").replace("option_25 = 25", "option_25 = 250"),
+    })
+    return repository
+
+
+def demo_with_changes(path):
+    repository = demo(path)
+    repository.write("NOTES.md", NOTES_NEW.replace("the exit status 0 whatever happens", "an exit status that tells whether it worked")
+                     .replace("See also: hello(1)", "See also: hello(1), greet(1)"))
+    repository.write("empty.txt", "")
+    repository.git("add", "--intent-to-add", "empty.txt")
+    (repository.path / "latest").symlink_to("src/greet.rs")
+    return repository
+
+
+def crossing_branches(path):
+    repository = Repository(path)
+    repository.commit("Start")
+    for name in ("one", "two", "three"):
+        repository.git("branch", name)
+    for name in ("one", "two", "three", "one"):
+        repository.git("checkout", "-q", name)
+        repository.commit(f"Work on {name}")
+    repository.git("checkout", "-q", "main")
+    repository.commit("Work on main")
+    for name in ("three", "one", "two"):
+        repository.git("merge", "-q", "--no-ff", "-m", f"Merge {name}", name)
+        repository.commits += 1
+    return repository
+
+
+def without_commits(path):
+    repository = Repository(path)
+    repository.write("first.txt", "Not committed yet\n")
+    return repository
+
+
+def sha256(path):
+    repository = Repository(path, "--object-format=sha256")
+    repository.commit("Use longer ids", {"file.txt": "text\n"})
+    return repository
+
+
+# The screens: settings, arguments and keys. A step is a key or text, several keys at once, or `wait:` and
+# the text to wait for.
+
+class Screen:
+    def __init__(self, repository=demo, settings=(), arguments=(), steps=(), size="100x24", environment=None):
+        self.repository = repository
+        self.settings = [UTF8, *settings]
+        self.arguments = arguments
+        self.steps = steps
+        self.size = size
+        self.environment = environment or {}
+
+
+CHANGE = ("show", "main^^")
+SIDE_BY_SIDE = "set diff-layout = side-by-side"
+SYNTAX = "set syntax-highlight = yes"
+HIGHLIGHT = "set diff-highlight = yes"
+WRAP = "set wrap-lines = yes"
+# Past the header of the commit.
+TO_DIFF = [["C-e"] * 12]
+AUTHOR_DATE = "set main-view-date-use-author = yes"
+
+ALL_SCREENS = {
+    "overview": Screen(settings=[SIDE_BY_SIDE, SYNTAX, HIGHLIGHT, NUMBERS], size="120x32", steps=[["j"] * 3, "Enter", "wait:[diff]", ["C-e"] * 23]),
+    "diff-unified": Screen(settings=[NUMBERS], arguments=(*CHANGE, "--", "src"), size="120x25", steps=TO_DIFF),
+    "diff-side-by-side": Screen(settings=[NUMBERS, SIDE_BY_SIDE], arguments=(*CHANGE, "--", "src"), size="120x21", steps=TO_DIFF),
+    "diff-side-by-side-wrap": Screen(settings=[NUMBERS, SIDE_BY_SIDE, WRAP], arguments=(*CHANGE, "--", "NOTES.md"), size="110x15", steps=TO_DIFF),
+    "syntax-off": Screen(arguments=(*CHANGE, "--", "src"), size="90x25", steps=TO_DIFF),
+    "syntax-on": Screen(settings=[SYNTAX], arguments=(*CHANGE, "--", "src"), size="90x25", steps=TO_DIFF),
+    "syntax-highlight": Screen(settings=[SYNTAX, HIGHLIGHT], arguments=(*CHANGE, "--", "src"), size="90x25", steps=TO_DIFF),
+    "syntax-side-by-side": Screen(settings=[SYNTAX, HIGHLIGHT, SIDE_BY_SIDE, NUMBERS], arguments=(*CHANGE, "--", "src"), size="120x21", steps=TO_DIFF),
+    "highlight-off": Screen(arguments=(*CHANGE, "--", "src"), size="90x25", steps=TO_DIFF),
+    "highlight-on": Screen(settings=[HIGHLIGHT], arguments=(*CHANGE, "--", "src"), size="90x25", steps=TO_DIFF),
+    "numbers-view": Screen(settings=[NUMBERS], arguments=("show", "main"), size="80x24", steps=TO_DIFF),
+    "numbers-file": Screen(settings=[NUMBERS, "set diff-file-line-number = yes"], arguments=("show", "main"), size="80x24", steps=TO_DIFF),
+    "numbers-goto": Screen(settings=[NUMBERS, "set diff-file-line-number = yes"], arguments=("show", "main"), size="80x24",
+                           steps=[*TO_DIFF, ":", "25", "Enter"]),
+    "wrap-off": Screen(arguments=(*CHANGE, "--", "NOTES.md"), size="70x13", steps=TO_DIFF),
+    "wrap-on": Screen(settings=[WRAP], arguments=(*CHANGE, "--", "NOTES.md"), size="70x15", steps=TO_DIFF),
+    "wrap-numbers": Screen(settings=[WRAP, NUMBERS], arguments=(*CHANGE, "--", "NOTES.md"), size="70x15", steps=TO_DIFF),
+    "prompt-long": Screen(size="60x8", steps=[":", "!git log --oneline --decorate --graph --all -- src NOTES.md"]),
+    "prompt-history": Screen(size="60x8", steps=[":", "toggle author", "Enter", ":", "toggle id", "Enter", ":", "Up", "Up"]),
+    "stage-before": Screen(repository=demo_with_changes, settings=[WRAP], arguments=("status",), size="80x24",
+                           steps=["/", "NOTES", "Enter", "Enter", "wait:[stage]", "/", "whether it worked", "Enter"]),
+    "stage-after": Screen(repository=demo_with_changes, settings=[WRAP], arguments=("status",), size="80x24",
+                          steps=["/", "NOTES", "Enter", "Enter", "wait:[stage]", "/", "whether it worked", "Enter", "1"]),
+    "status": Screen(repository=demo_with_changes, arguments=("status",), size="80x14"),
+    "symlink": Screen(repository=demo_with_changes, arguments=("status",), size="80x20", steps=["/", "latest", "Enter", "Enter", "wait:[stage]"]),
+    "reword-before": Screen(settings=[AUTHOR_DATE], size="80x22", steps=["Enter", "wait:[diff]"]),
+    "reword-after": Screen(settings=[AUTHOR_DATE], size="80x22", steps=["Enter", "wait:[diff]", "e", "wait:Reworded commit"],
+                           environment={"GIT_EDITOR": "sed -i s/setings/settings/", "GIT_COMMITTER_DATE": "2026-01-06T12:00:00+0000",
+                                        "GIT_COMMITTER_NAME": "Ada Example", "GIT_COMMITTER_EMAIL": "ada@example.com"}),
+    "describe-default": Screen(arguments=("show",), size="80x14"),
+    "describe-option": Screen(arguments=("show", "--describe=--exclude 'nightly-*'"), size="80x14"),
+    "options-menu": Screen(size="80x12", steps=["o", "j", "j", "j"]),
+    "confirm": Screen(settings=["bind generic x ?:toggle date"], size="80x9", steps=["x"]),
+    "help-comments": Screen(settings=["bind main U !git push origin HEAD\t\t# Publish this branch", "bind main B ?git checkout -b \"%(prompt Name: )\"\t# New branch"],
+                            size="100x24", steps=["h", "/", "Publish", "Enter"]),
+    "graph-default": Screen(settings=["set line-graphics = default"], repository=crossing_branches, arguments=("--all",), size="80x14"),
+    "graph-v2": Screen(repository=crossing_branches, arguments=("--all",), size="80x14"),
+    "graph-crossover": Screen(repository=crossing_branches, settings=["set main-view-commit-title-graph = v2-horizontal-crossover"],
+                              arguments=("--all",), size="80x14"),
+    "no-commits": Screen(repository=without_commits, size="80x7"),
+    "sha256": Screen(repository=sha256, settings=["set main-view-id = yes"], size="110x5"),
+}
+
+
+# Two pixels of the picture are one on the page, for displays with a high resolution.
+XTERM = ["xterm", "-tn", "xterm-256color", "-fa", "DejaVu Sans Mono", "-fs", "16", "-b", "16", "+sb", "-bg", "#1c1c1c", "-fg", "#d4d4d4", "-cr", "#d4d4d4"]
+COLORS = ["#1c1c1c", "#d0525c", "#4c9141", "#c49a3a", "#4a86c5", "#b068c4", "#3a9ea8", "#d4d4d4",
+          "#767676", "#ff7b86", "#a5e075", "#f0c674", "#7cc3ff", "#de8ff0", "#6fd3df", "#ffffff"]
+RESOURCES = ["dpi: 96", "alwaysHighlight: true", "boldColors: false", "cursorBlink: false",
+             *(f"color{number}: {color}" for number, color in enumerate(COLORS))]
+SECONDS_TO_WAIT = 10
+# Shared by the threads, so that none takes the display of another.
+DISPLAY_NUMBERS = itertools.count(100)
+
+
+def wait_for(condition, what):
+    deadline = time.monotonic() + SECONDS_TO_WAIT
+    while not (result := condition()):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"no {what} after {SECONDS_TO_WAIT} seconds")
+        time.sleep(0.1)
+    return result
+
+
+@contextmanager
+def running(command, **options):
+    process = subprocess.Popen(command, stderr=subprocess.DEVNULL, **options)
+    try:
+        yield process
+    finally:
+        process.terminate()
+        process.wait()
+
+
+def accepts_connections(port):
+    with socket.socket() as client:
+        # WSL does not refuse a connection to an unused port, but lets it wait.
+        client.settimeout(0.3)
+        return client.connect_ex(("localhost", port)) == 0
+
+
+def is_free(port):
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            server.bind(("", port))
+        except OSError:
+            return False
+    return True
+
+
+@contextmanager
+def virtual_display():
+    # Through TCP, as WSL does not let other servers create a socket in /tmp/.X11-unix. Without -ac, Xvfb
+    # only accepts programs on this computer.
+    number = next(number for number in DISPLAY_NUMBERS if is_free(6000 + number))
+    with running(["Xvfb", f":{number}", "-screen", "0", "2400x1400x24", "-listen", "tcp"]):
+        wait_for(lambda: accepts_connections(6000 + number), "virtual display")
+        yield f"localhost:{number}"
+
+
+def picture_of(window, display):
+    return subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0", "-window_id", window, "-i", display,
+                           "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-pred", "mixed", "-"],
+                          capture_output=True, check=True).stdout
+
+
+def stable_picture_of(window, display):
+    previous = None
+
+    def unchanged():
+        nonlocal previous
+        picture = picture_of(window, display)
+        previous, is_unchanged = picture, picture == previous
+        return is_unchanged and picture
+
+    return wait_for(unchanged, "stable picture")
+
+
+def run_helper(session, *arguments, **environment):
+    result = subprocess.run([TIG_SESSION, *arguments], env={**os.environ, "TIG_SESSION": session, "TIG_SESSION_TERM": "tmux-256color", **environment},
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f"{session}: tig-session {' '.join(arguments)}: {result.stderr}")
+
+
+def start(session, program, *arguments):
+    try:
+        run_helper(session, "start", *arguments, TIG_BIN=str(program))
+    except RuntimeError as error:
+        # tmux itself fails to start once in a while.
+        if "server exited unexpectedly" not in str(error):
+            raise
+        run_helper(session, "start", *arguments, TIG_BIN=str(program))
+
+
+def program_with(environment, script):
+    """tig-rs with these variables, which the helper would remove."""
+    if not environment:
+        return TIG_RS
+    variables = [f"export {name}={shlex.quote(value)}\n" for name, value in environment.items()]
+    script.write_text(f"#!/bin/sh\n{''.join(variables)}exec {shlex.quote(str(TIG_RS))} \"$@\"\n")
+    script.chmod(0o755)
+    return script
+
+
+def record(name, screen, directory):
+    session = f"wiki-{name}"
+    repository = screen.repository(directory / name)
+    settings = [argument for line in screen.settings for argument in ("-c", line)]
+    start(session, program_with(screen.environment, directory / f"{name}.sh"), "-C", str(repository.path), "-s", screen.size, *settings, "--", *screen.arguments)
+    tmux = ["tmux", "-L", f"tig-verify-{session}"]
+    window_file = directory / f"{name}.window"
+    show = ["sh", "-c", 'echo "$WINDOWID" > "$1"; shift; exec "$@"', "sh", str(window_file), *tmux, "-u", "attach", "-t", "tig"]
+    try:
+        subprocess.run([*tmux, "set", "-g", "status", "off"], check=True)
+        resources = [argument for resource in RESOURCES for argument in ("-xrm", f"XTerm*{resource}")]
+        with virtual_display() as display, \
+                running([*XTERM, *resources, "-geometry", f"{screen.size}+0+0", "-e", *show],
+                        env={**os.environ, "DISPLAY": display, "LC_ALL": "en_US.UTF-8"}):
+            wait_for(lambda: subprocess.run([*tmux, "list-clients"], capture_output=True, text=True).stdout, "xterm")
+            for step in screen.steps:
+                if isinstance(step, str) and step.startswith("wait:"):
+                    run_helper(session, "wait", step[5:])
+                else:
+                    run_helper(session, "keys", *([step] if isinstance(step, str) else step))
+                    run_helper(session, "show")
+            run_helper(session, "show")
+            (SCREENS / f"{name}.png").write_bytes(stable_picture_of(window_file.read_text().strip(), display))
+    finally:
+        run_helper(session, "stop")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("names", nargs="*", metavar="name")
+    options = parser.parse_args()
+    unknown = set(options.names) - set(ALL_SCREENS)
+    if unknown:
+        sys.exit(f"unknown screens: {', '.join(sorted(unknown))}; there are: {', '.join(ALL_SCREENS)}")
+
+    missing = [program for program in ("xterm", "Xvfb", "ffmpeg", "tmux") if not shutil.which(program)]
+    if missing:
+        sys.exit(f"not installed: {', '.join(missing)}")
+
+    SCREENS.mkdir(exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="tig-rs-wiki-"))
+    try:
+        names = options.names or list(ALL_SCREENS)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for name, _ in zip(names, pool.map(lambda name: record(name, ALL_SCREENS[name], directory), names)):
+                print(name)
+    finally:
+        shutil.rmtree(directory)
+
+
+if __name__ == "__main__":
+    main()

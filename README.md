@@ -210,6 +210,10 @@ The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`).
 speed and memory use with those of the C version, `bench/compare-tuis.py` with other terminal
 UIs for Git.
 
+The pages in `wiki/` show how to use each new feature. `just wiki-serve` shows them at <http://localhost:8000>, built with [Zensical](https://zensical.org) by [uv](https://docs.astral.sh/uv/).
+`just wiki-screens` takes their screenshots again, after a change to what tig-rs draws; it needs
+`apt install xterm xvfb ffmpeg tmux`.
+
 `rust-toolchain.toml` sets the version of Rust for development, CI and the releases; `rustup`
 installs it by itself.
 
