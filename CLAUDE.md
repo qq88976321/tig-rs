@@ -12,7 +12,8 @@ less time and memory, clean code. Read [PORTING.md](PORTING.md) before changing 
   exit codes and the git commands in `TIG_TRACE` are behaviour, too.
 - Text is bytes (`&[u8]`), never `str`: what git prints does not have to be UTF-8.
 - Never keep a reference from `Global::get()` or a view handle across a call that may reach the same
-  data. The compiler does not notice it.
+  data. The compiler does not notice it; `just miri` does,
+  in what the unit tests reach.
 - `src/history_reader/` must print what `git log` prints, byte by byte, or leave the work to git;
   `test/history-reader/SPEC.md` decides. Do not adapt its tests to the implementation.
 - Files in `test/`, `doc/` and `contrib/`, and `tigrc`, come from upstream if they are in
@@ -27,6 +28,7 @@ less time and memory, clean code. Read [PORTING.md](PORTING.md) before changing 
 | `just test-unit` | units, and tables and base modules against recorded C output | seconds |
 | `just test-screen [test/<dir>]` | screens, with a script of commands | 2 minutes |
 | `just test-history-reader` | the built-in history reader against git; `--full` after changes to it | 1 minute, `--full` 15 |
+| `just miri [test]` | undefined behaviour in the unit tests; after changes to `unsafe` code or `Global` | 4 minutes, one test: seconds |
 
 `just test-screen` without arguments deletes `test/tmp`, so do not run it twice at once in the same checkout.
 For keys, prompts, colours and anything that a user sees, also use the `verify-tig-rs` skill.

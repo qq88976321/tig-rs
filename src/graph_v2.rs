@@ -1877,15 +1877,17 @@ mod tests {
     /// nonsense (unknown parents, repeated commits, parents shown before their children).
     #[test]
     fn fast_path_matches_reference() {
-        for seed in 1..40u64 {
+        const SEEDS: u64 = if cfg!(miri) { 5 } else { 40 };
+        const COMMITS: u64 = if cfg!(miri) { 25 } else { 400 };
+
+        for seed in 1..SEEDS {
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
             let mut graph = init_graph(GraphDisplay::V2).unwrap();
-            let commits = 400;
             let chaos = seed % 4 == 0;
             let wide = seed % 3 == 0;
             let mut canvases = Vec::new();
 
-            for n in 0..commits {
+            for n in 0..COMMITS {
                 let id = format!("{:040x}", n);
                 let mut line = id.clone();
                 let nparents = match rng.below(20) {
@@ -1899,7 +1901,7 @@ mod tests {
                     let distance = if wide { 1 + rng.below(60) } else { 1 + rng.below(6) };
                     let mut parent = n + distance;
                     if chaos && rng.below(10) == 0 {
-                        parent = rng.below(commits + 20);
+                        parent = rng.below(COMMITS + 20);
                     }
                     line.push_str(&format!(" {:040x}", parent));
                 }
@@ -1913,8 +1915,8 @@ mod tests {
             }
 
             /* The canvases decode to the same symbols in any order. */
-            for _ in 0..2000 {
-                let (canvas, symbols) = &canvases[rng.below(commits) as usize];
+            for _ in 0..5 * COMMITS {
+                let (canvas, symbols) = &canvases[rng.below(COMMITS) as usize];
                 assert_eq!(graph.symbols(canvas), &symbols[..]);
             }
             for (canvas, symbols) in canvases.iter().rev() {
@@ -1942,7 +1944,7 @@ mod tests {
     #[test]
     fn glyph_table_matches_classification() {
         let mut rng = Rng(42);
-        for _ in 0..200_000 {
+        for _ in 0..if cfg!(miri) { 1000 } else { 200_000 } {
             let symbol = Symbol(rng.next() as u32 & 0x0fff_ffff & !SYMBOL_COMMIT);
             assert_eq!(graph_symbol_glyph(symbol), graph_symbol_classify(symbol));
             assert_eq!(graph_symbol_glyph(symbol), graph_symbol_classify(symbol));
@@ -1955,7 +1957,7 @@ mod tests {
             let mut rng = Rng(7);
             let mut graph = init_graph(GraphDisplay::V2).unwrap();
             let mut rows = Vec::new();
-            for n in 0..3000u64 {
+            for n in 0..if cfg!(miri) { 25 } else { 3000u64 } {
                 if compact_every != 0 && (n as usize).is_multiple_of(compact_every) {
                     let (state, core) = v2(&mut graph);
                     graph_compact_ids(state, core);

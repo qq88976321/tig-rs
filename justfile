@@ -52,6 +52,14 @@ lint-rust:
 lint-dependencies:
     cargo deny --locked check
 
+# The compiler that `just miri` needs; it is not used for anything else.
+nightly := "nightly-2026-12-27"
+
+# Run the unit tests in an interpreter that finds undefined behaviour; takes some minutes.
+miri filter="":
+    rustup toolchain install {{ nightly }} --profile minimal --no-self-update -c miri -c rust-src
+    MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-permissive-provenance -Zmiri-ignore-leaks" cargo +{{ nightly }} miri test --locked --lib {{ filter }}
+
 # What CI checks on every push, except for the release archives.
 check: lint test
 

@@ -1069,6 +1069,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "compares with a function of libc")]
     fn lineno_format() {
         for digits in 3..=9usize {
             for &lineno in &[0u32, 1, 5, 9, 10, 99, 100, 999, 1000, 12345, 999999, 16777215, 123456789, 1234567890, u32::MAX] {

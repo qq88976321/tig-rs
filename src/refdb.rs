@@ -1078,6 +1078,7 @@ mod tests {
     /// verified against C): same contents and, what `foreach_ref()` shows, same order.
     #[test]
     fn name_table() {
+        const ROUNDS: usize = if cfg!(miri) { 300 } else { 5000 };
         use crate::map::{string_map_foreach, string_map_get, string_map_put_to, StringMap};
 
         let mut table = NameTable::new();
@@ -1086,7 +1087,7 @@ mod tests {
         let mut names: Vec<&'static [u8]> = Vec::new();
 
         assert!(table.get(b"nothing").is_null());
-        for round in 0..5000usize {
+        for round in 0..ROUNDS {
             state = state.wrapping_mul(1103515245).wrapping_add(12345);
             let name: &'static [u8] = Box::leak(format!("refs/x/{}-v{}.{}", (state >> 4) % 7, (state >> 8) % 60, (state >> 16) % 40).into_bytes().into_boxed_slice());
             let slot = table.put_to(name);
@@ -1101,7 +1102,7 @@ mod tests {
             }
             assert_eq!(*value, *slot as usize);
 
-            if round % 97 == 0 || round == 4999 {
+            if round % 97 == 0 || round == ROUNDS - 1 {
                 let mut in_table: Vec<usize> = Vec::new();
                 let mut in_map: Vec<usize> = Vec::new();
 
@@ -1121,7 +1122,7 @@ mod tests {
                 assert!(table.get(b"refs/x/none").is_null());
             }
         }
-        assert!(names.len() > 2500);
+        assert!(names.len() > ROUNDS / 2);
     }
 
     /// The id table against a model (`HashMap`), with enough churn to exercise growth and
@@ -1148,7 +1149,7 @@ mod tests {
         };
 
         assert!(table.get(b"0123").is_null());
-        for round in 0..6000 {
+        for round in 0..if cfg!(miri) { 600 } else { 6000 } {
             state = state.wrapping_mul(1103515245).wrapping_add(12345);
             let ptr = ptrs[(state >> 8) as usize % ptrs.len()];
             let id = unsafe { (*ptr).id };

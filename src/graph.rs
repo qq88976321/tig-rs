@@ -855,6 +855,8 @@ mod tests {
 
     #[test]
     fn intern_ids() {
+        const IDS: u32 = if cfg!(miri) { 600 } else { 5000 };
+
         let mut ids = GraphIds::new();
         let a = ids.intern(b"0123456789abcdef0123456789abcdef01234567");
         let b = ids.intern(b"1123456789abcdef0123456789abcdef01234567");
@@ -864,7 +866,7 @@ mod tests {
         assert_eq!(ids.get(GraphId::NONE), b"");
         assert!(ids.find(b"nope").is_none());
         let mut all = Vec::new();
-        for i in 0..5000u32 {
+        for i in 0..IDS {
             all.push(ids.intern(format!("{:040x}", i.wrapping_mul(2654435761)).as_bytes()));
         }
         for (i, id) in all.iter().enumerate() {
@@ -872,7 +874,7 @@ mod tests {
             assert_eq!(ids.get(*id), text.as_bytes());
             assert_eq!(ids.find(text.as_bytes()), Some(*id));
         }
-        assert_eq!(ids.len(), 5002);
+        assert_eq!(ids.len(), IDS as usize + 2);
         assert_eq!(all[10].index(), 12);
     }
 

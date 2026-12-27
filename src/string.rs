@@ -1663,6 +1663,7 @@ mod tests {
 
     /// Differential test of the printf engine against libc's `snprintf`.
     #[test]
+    #[cfg_attr(miri, ignore = "compares with a function of libc")]
     fn printf_matches_libc() {
         fn c_fmt(fmt: &str, call: impl Fn(*mut libc::c_char, usize, *const libc::c_char) -> i32) -> Vec<u8> {
             let cfmt = std::ffi::CString::new(fmt).unwrap();
@@ -1759,6 +1760,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "compares with a function of libc")]
     fn expand_and_numeric_compare() {
         extern "C" {
             fn atoi(s: *const libc::c_char) -> libc::c_int;
@@ -1843,7 +1845,7 @@ mod tests {
         assert_ne!(Rev::from_bytes(&sha256[..40]), rev);
 
         let mut ids = Vec::new();
-        for n in 0..5000u32 {
+        for n in 0..if cfg!(miri) { 300 } else { 5000u32 } {
             ids.push(Rev::from_bytes(format!("{:064x}", n).as_bytes()));
         }
         for (n, id) in ids.iter().enumerate() {
