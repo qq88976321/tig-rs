@@ -7,16 +7,19 @@
 . libgit.sh
 . "$source_dir/libreader.sh"
 
-export LINES=3100
+# ncurses 6.5 does not take more from the environment.
+export LINES=512
 test_timeout 60
 
-everything=':save-display @.screen
+pages=6
+everything=":save-display @.screen
 	:save-view @.view
+$(for page in $(seq 2 $pages); do printf '\t:move-page-down\n\t:save-display @-page-%s.screen\n' "$page"; done)
 	:move-last-line
 	:save-display @-last.screen
 	:refresh
 	:save-display @-refreshed.screen
-	:save-view @-refreshed.view'
+	:save-view @-refreshed.view"
 
 # Take the commits $1... away from everybody but git, which finds them with this variable.
 hide_objects()
@@ -43,8 +46,11 @@ create_loose_history()
 assert_complete()
 {
 	in_work_dir git log --format=%s | sort > all-commits
-	sed -n 's/.*\(commit [0-9]*\)$/\1/p' < "$scenario-on.screen" | sort > "$scenario-commits"
-	assert_equals "$scenario-commits" strict 'commits are missing or there twice' < all-commits
+	# The last pages overlap, so what is there twice shows in the number of lines.
+	cat -- "$scenario-on.screen" "$scenario"-on-page-*.screen | sed -n 's/.*\(commit [0-9]*\)$/\1/p' | sort -u > "$scenario-commits"
+	assert_equals "$scenario-commits" strict 'commits are missing' < all-commits
+	grep -c 'type=main-commit' < "$scenario-on.view" > "$scenario-count"
+	grep -c . < all-commits | assert_equals "$scenario-count" strict 'commits are missing or there twice'
 }
 
 executable 'git' <<END
