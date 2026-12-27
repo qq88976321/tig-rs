@@ -39,9 +39,14 @@ test-screen *tests: build
 test-history-reader *args: build
     ./test/history-reader/run "$@"
 
-# Check the shell scripts (needs shellcheck).
-lint:
+# Static checks (`mise install` provides the tools).
+lint: lint-shell lint-rust
+
+lint-shell:
     shellcheck install.sh tools/build-release.sh tools/smoke-test-install.sh
+
+lint-rust:
+    cargo clippy --locked --all-targets -- -D warnings
 
 # What CI checks on every push, except for the release archives.
 check: lint test

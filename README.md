@@ -197,7 +197,8 @@ cargo test --release
 
 With [just](https://just.systems), `just test` does all of this, and `just install` builds the
 working tree and installs it to `~/.local/bin`; `just install-alias` also links `tig` to it.
-`just` alone lists the other recipes.
+`just lint` runs the static checks; [mise](https://mise.jdx.dev) installs the tools for it with
+`mise install`. `just` alone lists the other recipes.
 
 The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`).
 [PORTING.md](PORTING.md) describes how the port is organised. `bench/run-bench.sh` compares its
