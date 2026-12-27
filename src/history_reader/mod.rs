@@ -26,10 +26,10 @@
 //! It is a process of its own, which tig-rs starts instead of git and reads in the same way.  So
 //! whatever happens to it, tig-rs is still there to load the history with git.
 
-mod commit;
+pub mod commit;
 mod commit_graph;
 mod history;
-mod mailmap;
+pub mod mailmap;
 mod objects;
 mod repository;
 

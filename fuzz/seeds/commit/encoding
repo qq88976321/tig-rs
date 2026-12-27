@@ -1,0 +1,6 @@
+tree 0123456789012345678901234567890123456789
+author A <a@b> 1 +0000
+committer C <c@d> 2 -0130
+encoding latin1
+
+x

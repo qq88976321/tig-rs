@@ -1,0 +1,7 @@
+H	tab "quoted arg" 中文 �
+-old text
+-second
++new text
++second!
+\ No newline at end of file
+ x

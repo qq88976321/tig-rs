@@ -1,0 +1,45 @@
+[package]
+name = "tig-rs-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-2.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+gix-hash = { version = "0.29", features = ["sha1"] }
+libfuzzer-sys = "0.4"
+tig-rs = { path = ".." }
+
+[[bin]]
+name = "commit"
+path = "fuzz_targets/commit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_output"
+path = "fuzz_targets/git_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph"
+path = "fuzz_targets/graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the package in the directory above, so that its dependencies stay out of the releases.
+[workspace]

@@ -89,7 +89,7 @@ impl Mailmap {
         Ok(mailmap)
     }
 
-    fn add(&mut self, text: &[u8]) {
+    pub fn add(&mut self, text: &[u8]) {
         for line in lines(text).filter(|line| !line.starts_with(b"#")) {
             let Some((name, email, rest)) = parse_identity(line, false) else { continue };
             let (old_name, old_email) = match parse_identity(rest, true) {

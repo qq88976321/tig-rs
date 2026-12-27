@@ -47,13 +47,49 @@ lint-shell:
 
 lint-rust:
     cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
 
 # Known vulnerabilities, licenses and sources of the crates; downloads the advisory database.
 lint-dependencies:
     cargo deny --locked check
 
-# The compiler that `just miri` needs; it is not used for anything else.
+# The compiler that `just fuzz` and `just miri` need; it is not used for anything else.
 nightly := "nightly-2026-12-27"
+
+# Look for input that breaks the parsers, in all targets at once (needs cargo-fuzz).
+fuzz seconds="60":
+    #!/bin/sh
+    set -u
+    # libFuzzer would take 0, or what is not a number, for no limit.
+    case "{{ seconds }}" in
+    '' | 0* | *[!0-9]*) echo 'usage: just fuzz [seconds]' >&2; exit 2 ;;
+    esac
+    rustup toolchain install {{ nightly }} --profile minimal --no-self-update >/dev/null || exit 1
+    cd fuzz || exit 1
+    # The prebuilt cargo-fuzz would build for musl, for which there is no ncurses.
+    host=x86_64-unknown-linux-gnu
+    cargo +{{ nightly }} fuzz build --target "$host" || exit 1
+    running=
+    trap 'for entry in $running; do kill "${entry%%:*}"; done 2>/dev/null; exit 1' HUP INT TERM
+    for target in $(cargo +{{ nightly }} fuzz list); do
+        mkdir -p "corpus/$target" "artifacts/$target"
+        # Names and ids are kept for the rest of the program on purpose, so there are always leaks.
+        ASAN_OPTIONS=detect_leaks=0:detect_odr_violation=0 "target/$host/release/$target" "corpus/$target" "seeds/$target" \
+            -artifact_prefix="artifacts/$target/" -max_total_time={{ seconds }} -max_len=600 -timeout=10 >"artifacts/$target.log" 2>&1 &
+        running="$running $!:$target"
+    done
+    status=0
+    for entry in $running; do
+        if wait "${entry%%:*}"; then
+            echo "${entry#*:}: nothing found"
+        else
+            status=1
+            echo "${entry#*:}: FAILED"
+            grep -a -A 3 'panicked\|ERROR' "artifacts/${entry#*:}.log" | head -n 12
+            grep -a 'Test unit' "artifacts/${entry#*:}.log"
+        fi
+    done
+    exit "$status"
 
 # Run the unit tests in an interpreter that finds undefined behaviour; takes some minutes.
 miri filter="":
@@ -107,4 +143,5 @@ smoke-test image="debian:12":
 # Remove build and test output.
 clean:
     cargo clean
+    rm -rf fuzz/target fuzz/corpus fuzz/artifacts
     rm -rf test/tmp
