@@ -494,21 +494,22 @@ fn line_has_prefix(line: &[u8], prefix: &[u8]) -> bool {
 /// C `get_line_type(line)`: classify a line of pager/diff output.
 #[inline]
 pub fn get_line_type(line: &[u8]) -> LineType {
-    let matcher = LINE_MATCHER.get();
-    if matcher.stale {
+    if LINE_MATCHER.get().stale {
         rebuild_line_matcher();
     }
-    let candidates: &[LineCandidate] = match line.first() {
+    let matcher = LINE_MATCHER.get();
+    let candidates = match line.first() {
         Some(&c) => {
             let (start, count) = matcher.first[c as usize];
-            &matcher.cand[start as usize..start as usize + count as usize]
+            start as usize..start as usize + count as usize
         }
-        None => &[],
+        None => 0..0,
     };
 
     if !matcher.regex.is_empty() {
-        return get_line_type_regex(line, candidates);
+        return get_line_type_regex(matcher, line, candidates);
     }
+    let candidates = &matcher.cand[candidates];
 
     if candidates.is_empty() {
         return LINE_DEFAULT;
@@ -535,8 +536,7 @@ pub fn get_line_type(line: &[u8]) -> LineType {
 /// The general form of [`get_line_type`] used when regex rules exist: walk the prefix
 /// candidates and the regex rules together in rule order.
 #[inline(never)]
-fn get_line_type_regex(line: &[u8], candidates: &[LineCandidate]) -> LineType {
-    let matcher = LINE_MATCHER.get();
+fn get_line_type_regex(matcher: &mut LineMatcher, line: &[u8], candidates: std::ops::Range<usize>) -> LineType {
     let rules = LINE_RULE.get();
     let mut candidate_pos = 0;
     let mut regex_pos = 0;
@@ -547,6 +547,7 @@ fn get_line_type_regex(line: &[u8], candidates: &[LineCandidate]) -> LineType {
     scratch.extend_from_slice(line);
     scratch.push(0);
 
+    let candidates = &matcher.cand[candidates];
     let mut result = LINE_DEFAULT;
     loop {
         let candidate = candidates.get(candidate_pos);

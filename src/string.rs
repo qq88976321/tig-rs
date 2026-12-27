@@ -597,6 +597,10 @@ macro_rules! string_format_from {
 /// strings that most calls are made with.
 #[inline]
 pub fn memchr(haystack: &[u8], needle: u8) -> Option<usize> {
+    /* An empty slice may point nowhere, which C does not allow even for a length of 0. */
+    if haystack.is_empty() {
+        return None;
+    }
     // SAFETY: the pointer and the length describe `haystack`.
     let found = unsafe { libc::memchr(haystack.as_ptr() as *const libc::c_void, needle as libc::c_int, haystack.len()) };
 
