@@ -9,6 +9,10 @@ bindings and `~/.tigrc`. On top of that it fixes a number of upstream bugs and i
 several pull requests that upstream has not merged. This is an independent project, not
 an official tig release.
 
+**[The wiki](https://qq88976321.github.io/tig-rs/) shows how to use each new feature, with screenshots.**
+
+[![The commit graph, and below it a side-by-side diff with syntax highlighting](wiki/docs/screens/overview.png)](https://qq88976321.github.io/tig-rs/)
+
 ## Install
 
 Linux x86_64 with glibc 2.28 or newer:
@@ -66,7 +70,8 @@ These environment variables matter at build time:
 
 ## Differences from upstream
 
-[NEWS-rs.md](NEWS-rs.md) has the full list. Some highlights:
+[NEWS-rs.md](NEWS-rs.md) has the full list, and [the wiki](https://qq88976321.github.io/tig-rs/) shows how to
+use what is new. Some highlights:
 
 - Side-by-side diffs with `set diff-layout = side-by-side`.
 - Syntax highlighting in diffs with `set syntax-highlight = yes`.
@@ -210,7 +215,8 @@ The tests need the `en_US.UTF-8` locale and the time zone database (`tzdata`).
 speed and memory use with those of the C version, `bench/compare-tuis.py` with other terminal
 UIs for Git.
 
-The pages in `wiki/` show how to use each new feature. `just wiki-serve` shows them at <http://localhost:8000>, built with [Zensical](https://zensical.org) by [uv](https://docs.astral.sh/uv/).
+The pages of [the wiki](https://qq88976321.github.io/tig-rs/) are in `wiki/`; a push to `master` publishes them.
+`just wiki-serve` shows them at <http://localhost:8000>, built with [Zensical](https://zensical.org) by [uv](https://docs.astral.sh/uv/).
 `just wiki-screens` takes their screenshots again, after a change to what tig-rs draws; it needs
 `apt install xterm xvfb ffmpeg tmux`.
 

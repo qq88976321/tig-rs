@@ -1,0 +1,43 @@
+name: Wiki
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - "wiki/**"
+      - justfile
+      - mise.toml
+      - .github/workflows/wiki.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      - run: just wiki
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: wiki/site
+
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    # Do not cancel a deployment halfway.
+    concurrency: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment
