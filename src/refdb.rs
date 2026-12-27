@@ -773,7 +773,8 @@ fn add_to_refs(id: &[u8], name: &[u8], opt: &mut RefOpt<'_>) -> StatusCode {
     unsafe {
         if strncmp(&(*ref_).id, id, id.len()) != 0 || (*ref_).type_ != type_ {
             opt.changed |= WATCH_REFS;
-            if !(&(*ref_).id).is_empty() {
+            let old_id = &(*ref_).id;
+            if !old_id.is_empty() {
                 remove_ref_from_id_map(ref_);
             }
         }
@@ -1152,7 +1153,7 @@ mod tests {
             let ptr = ptrs[(state >> 8) as usize % ptrs.len()];
             let id = unsafe { (*ptr).id };
 
-            if (state >> 5) % 3 == 0 {
+            if (state >> 5).is_multiple_of(3) {
                 assert_eq!(table.remove(&id), model.remove(&id[..]).unwrap_or(std::ptr::null_mut()));
             } else {
                 table.set(ptr);

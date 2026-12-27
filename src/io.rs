@@ -103,7 +103,7 @@ static ENCODING_ARG_VALUE: Global<&'static str> = Global::new(ENCODING_ARG);
 /// `"--encoding=UTF-8"`, or `""` once [`encoding_arg_clear`] was called.
 #[inline]
 pub fn encoding_arg() -> &'static str {
-    *ENCODING_ARG_VALUE.get()
+    ENCODING_ARG_VALUE.get()
 }
 
 /// C `encoding_arg[0] = 0` (options.c `set_encoding()`: a commit encoding is configured, so
@@ -252,7 +252,7 @@ pub fn encoding_convert(encoding: &Encoding, buf: &[u8]) -> Option<&'static mut 
 /// C `encoding_iconv(iconv_out, string, length)`: convert `string` with an arbitrary iconv
 /// descriptor (used for output conversion, `opt_iconv_out`).  Returns the input unchanged on
 /// failure.  The result may point into the shared static conversion buffer.
-pub fn encoding_iconv<'a>(iconv_out: libc::iconv_t, string: &'a [u8]) -> &'a [u8] {
+pub fn encoding_iconv(iconv_out: libc::iconv_t, string: &[u8]) -> &[u8] {
     /* C works on a strndup() copy, i.e. on the text before the first NUL. */
     match encoding_convert_string(iconv_out, cstr(string)) {
         Some(converted) => converted,
@@ -1478,7 +1478,7 @@ pub fn io_memchr(buf: &[u8], data: Option<usize>, c: u8) -> Option<usize> {
 pub fn get_temp_dir() -> &'static [u8] {
     static TMP: Global<Option<&'static [u8]>> = Global::new(None);
 
-    *TMP.get().get_or_insert_with(|| getenv("TMPDIR").or_else(|| getenv("TEMP")).or_else(|| getenv("TMP")).unwrap_or(b"/tmp"))
+    TMP.get().get_or_insert_with(|| getenv("TMPDIR").or_else(|| getenv("TEMP")).or_else(|| getenv("TMP")).unwrap_or(b"/tmp"))
 }
 
 /// C `io_fprintf(file, fmt, ...)` with the text already formatted (see `io_fprintf!`):

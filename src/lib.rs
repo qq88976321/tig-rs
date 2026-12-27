@@ -36,6 +36,15 @@
     clippy::not_unsafe_ptr_arg_deref,
     clippy::type_complexity
 )]
+/* Rewriting these would move the control flow away from the C code it is compared with. */
+#![allow(
+    clippy::implicit_saturating_sub,
+    clippy::manual_range_contains,
+    clippy::needless_late_init,
+    clippy::nonminimal_bool,
+    clippy::while_immutable_condition,
+    clippy::while_let_loop
+)]
 
 /* printf-like macros, `argv!`, `c_flags!`.  Must come first. */
 #[macro_use]

@@ -2204,7 +2204,7 @@ fn compare_view_column(
             apply_comparator(|a, b| ident_compare(Some(a), Some(b)), column_data1.committer, column_data2.committer)
         }
 
-        ViewColumnType::DATE => apply_comparator(|a, b| timecmp(a, b), column_data1.date.as_ref(), column_data2.date.as_ref()),
+        ViewColumnType::DATE => apply_comparator(timecmp, column_data1.date.as_ref(), column_data2.date.as_ref()),
 
         ViewColumnType::ID => apply_comparator(strcmp, column_data1.id, column_data2.id),
 
@@ -2811,7 +2811,7 @@ fn maxwidth(view: V, width: i32, maxwidth: i32) -> i32 {
 #[inline]
 fn fixed_date_width(date: &Time, display: Date, local: bool) -> Option<i32> {
     /* 250e9: a bit before the year 9999, with room for any time zone offset. */
-    if display == Date::DEFAULT && date.sec > 0 && (date.sec as i64) < 250_000_000_000 {
+    if display == Date::DEFAULT && date.sec > 0 && date.sec < 250_000_000_000 {
         Some(if local { 16 } else { 22 })
     } else {
         None

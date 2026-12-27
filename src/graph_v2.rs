@@ -1956,7 +1956,7 @@ mod tests {
             let mut graph = init_graph(GraphDisplay::V2).unwrap();
             let mut rows = Vec::new();
             for n in 0..3000u64 {
-                if compact_every != 0 && n as usize % compact_every == 0 {
+                if compact_every != 0 && (n as usize).is_multiple_of(compact_every) {
                     let (state, core) = v2(&mut graph);
                     graph_compact_ids(state, core);
                 }

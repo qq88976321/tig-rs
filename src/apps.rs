@@ -87,7 +87,7 @@ fn app_diff_highlight_path_search(dest: &mut BString, destlen: usize, query: &[u
         return true;
     }
 
-    if env_path.map_or(true, |env_path| env_path.is_empty()) {
+    if env_path.is_none_or(|env_path| env_path.is_empty()) {
         env_path = Some(_PATH_DEFPATH.as_bytes());
     }
     let env_path = env_path.unwrap_or(b"");

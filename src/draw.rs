@@ -197,7 +197,7 @@ fn draw_chars(mut view: V, type_: LineType, string: &[u8], max_width: i32, use_t
     if len > 0 {
         let text = &string[start..];
 
-        write_guard_view_attr(view, &text[..(len as usize).min(text.len())]);
+        write_guard_view_attr(view, &text[..len.min(text.len())]);
         curses::waddnstr(view.win, text, len as i32);
     }
 
@@ -576,7 +576,7 @@ fn draw_lineno(view: V, column: &ViewColumn, lineno: u32) -> bool {
         return false;
     }
 
-    if lineno == 1 || (lineno != 0 && lineno % interval as u32 == 0) {
+    if lineno == 1 || (lineno != 0 && lineno.is_multiple_of(interval as u32)) {
         let len = format_lineno(&mut number, digits3, lineno);
 
         draw_chars(view, LINE_LINE_NUMBER, &number[..len], max, true);

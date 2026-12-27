@@ -327,7 +327,7 @@ pub fn time_now(timeval: &mut libc::timeval, tz: Option<&mut Timezone>) -> i32 {
 }
 
 pub fn timecmp(t1: &Time, t2: &Time) -> i32 {
-    ((t1.sec as i64).wrapping_add(t1.tz as i64)).wrapping_sub((t2.sec as i64).wrapping_add(t2.tz as i64)) as i32
+    (t1.sec.wrapping_add(t1.tz as i64)).wrapping_sub(t2.sec.wrapping_add(t2.tz as i64)) as i32
 }
 
 struct Reldate {
@@ -430,7 +430,7 @@ const MKDATE_FAST_MAX: i64 = 253402300799;
 /// `mkdate()` (see the unit test) at a fraction of the cost; this runs for every loaded
 /// commit (`view_column_info_update`).
 fn mkdate_default_utc(time: &Time, buf: &mut [u8; SIZEOF_STR]) -> usize {
-    let sec = time.sec as i64;
+    let sec = time.sec;
     let days = sec / 86400;
     let rem = (sec % 86400) as u32;
 
@@ -484,7 +484,7 @@ pub fn mkdate(time: Option<&Time>, date: Date, local: bool, custom_format: Optio
     let state = DATE_BUF.get();
     let custom_format = if date == Date::CUSTOM { custom_format } else { None };
 
-    if custom_format.is_none() && !local && (0..=MKDATE_FAST_MAX).contains(&(time.sec as i64)) {
+    if custom_format.is_none() && !local && (0..=MKDATE_FAST_MAX).contains(&time.sec) {
         let len = mkdate_default_utc(time, &mut state.buf);
         return detach(&state.buf[..len]);
     }
@@ -615,7 +615,7 @@ pub fn mkfilesize(size: u64, format: FileSize) -> &'static [u8] {
             }
 
             size = (rsize * 10.0) as u64;
-            if size % 10 > 0 {
+            if !size.is_multiple_of(10) {
                 fmt = c"%.1f%c";
             }
 

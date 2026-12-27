@@ -200,6 +200,7 @@ fn htab_empty<T>(htab: &mut StringMap<T>) {
 ///  - Does not call htab->eq_f when it finds an existing entry.
 ///  - Does not change the count of elements/searches/collisions in the
 ///    hash table.
+///
 /// This function also assumes there are no deleted entries in the table.
 /// HASH is the hash value for the element to be inserted.
 fn find_empty_slot_for_expand<T>(htab: &StringMap<T>, hash: u32) -> usize {

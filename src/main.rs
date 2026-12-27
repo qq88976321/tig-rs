@@ -26,6 +26,7 @@
 /* `cargo test` builds this file with the libtest harness, which brings its own `main`. */
 #[cfg(not(test))]
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn main(argc: std::os::raw::c_int, argv: *const *const std::os::raw::c_char) -> std::os::raw::c_int {
     use std::ffi::{CStr, OsString};
     use std::os::unix::ffi::OsStringExt;

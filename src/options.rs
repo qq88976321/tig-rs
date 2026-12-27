@@ -2641,13 +2641,13 @@ mod tests {
 
         /* plain first: it applies until local is seen. */
         set_git_color_option(b"branch.plain", b"red");
-        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_RED as i32);
+        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_RED);
         set_git_color_option(b"branch.local", b"green");
-        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_GREEN as i32);
+        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_GREEN);
         /* plain after local: ignored for the colours local was mapped to. */
         set_git_color_option(b"branch.plain", b"blue");
-        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_GREEN as i32);
+        assert_eq!(get_line_info(None, LineType::MAIN_REF).fg, crate::curses::COLOR_GREEN);
         set_git_color_option(b"branch.remote", b"yellow");
-        assert_eq!(get_line_info(None, LineType::MAIN_REMOTE).fg, crate::curses::COLOR_YELLOW as i32);
+        assert_eq!(get_line_info(None, LineType::MAIN_REMOTE).fg, crate::curses::COLOR_YELLOW);
     }
 }

@@ -155,7 +155,7 @@ fn trim_in_place(buf: &mut [u8], mut start: usize) -> usize {
 }
 
 /// Parse author lines where the name may be empty:
-///	author  <email@address.tld> 1138474660 +0100
+/// `author  <email@address.tld> 1138474660 +0100`
 ///
 /// C modifies `ident` in place; here it is only read.  `author`/`time` `None` are C `NULL`.
 pub fn parse_author_line(ident: &[u8], author: Option<&mut Option<&'static Ident>>, time: Option<&mut Time>) {

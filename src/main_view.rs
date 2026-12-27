@@ -195,8 +195,8 @@ impl CommitRow {
     fn pack(commit: &Commit, store: &mut RowStore<CommitRow>) -> CommitRow {
         debug_assert!(commit.title.len <= u16::MAX as u32);
         CommitRow {
-            author_sec: commit.author_time.sec as i64,
-            commit_sec: commit.commit_time.sec as i64,
+            author_sec: commit.author_time.sec,
+            commit_sec: commit.commit_time.sec,
             author_tz: commit.author_time.tz,
             commit_tz: commit.commit_time.tz,
             author: ident_ref(commit.author),
@@ -618,7 +618,7 @@ fn main_open(view: V, flags: OpenFlags) -> StatusCode {
     let mut changes_triggers = WATCH_NONE;
 
     if opt().show_changes && (repo().is_inside_work_tree || !repo().worktree.is_empty()) {
-        changes_triggers = changes_triggers | WATCH_INDEX;
+        changes_triggers |= WATCH_INDEX;
     }
 
     view.private::<MainState>().with_graph = graph_display != GraphDisplay::NO;
@@ -872,7 +872,7 @@ pub fn main_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool 
     }
 
     /* Empty line separates the commit header from the log itself. */
-    if buf.first().map_or(true, |&c| c == 0) {
+    if buf.first().is_none_or(|&c| c == 0) {
         state.in_header = false;
     }
 
@@ -932,7 +932,7 @@ pub fn main_read(mut view: V, buf: Option<&mut [u8]>, force_stop: bool) -> bool 
                 }
                 line = rest;
             }
-            if line.first().map_or(true, |&c| c == 0) {
+            if line.first().is_none_or(|&c| c == 0) {
                 return true;
             }
             let mut commit = state.current;

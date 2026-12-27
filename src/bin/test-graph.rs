@@ -71,7 +71,7 @@ fn print_commit(out: &mut Output, graph: &Graph, commit: &Commit, title: &[u8], 
 }
 
 /// Read stdin into `buf[len..]`; returns the number of bytes read (0 at end of file).
-fn read_stdin(buf: &mut Vec<u8>, len: usize) -> usize {
+fn read_stdin(buf: &mut [u8], len: usize) -> usize {
     loop {
         let n = unsafe { libc::read(libc::STDIN_FILENO, buf[len..].as_mut_ptr().cast(), buf.len() - len) };
         if n < 0 {

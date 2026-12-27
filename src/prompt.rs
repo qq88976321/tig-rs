@@ -562,7 +562,7 @@ fn prompt_toggle(view: V, argv: &[&[u8]], flags: &mut ViewFlag) -> StatusCode {
 fn prompt_option_flags(view: V, option: &[u8]) -> ViewFlag {
     let mut toggle: Option<OptionInfo> = find_option_info(option_toggles(), b"", option).map(|toggle| *toggle);
 
-    if toggle.map_or(true, |toggle| toggle.flags.is_empty()) {
+    if toggle.is_none_or(|toggle| toggle.flags.is_empty()) {
         if let Some(prefixed) = strstr(option, b"-view-") {
             let option = &cstr(option)[prefixed + "-view-".len()..];
 

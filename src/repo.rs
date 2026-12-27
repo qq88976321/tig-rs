@@ -266,7 +266,7 @@ pub fn index_diff(diff: &mut IndexDiff, untracked: bool, count_all: bool, files:
      * arguments resolve like they do for the views, which do not use
      * repo.exec_dir either (e.g. the main view). */
     if !argv_append_array(&mut argv, &status_argv)
-        || files.map_or(false, |files| !argv_append_array(&mut argv, files))
+        || files.is_some_and(|files| !argv_append_array(&mut argv, files))
         || !io_run(&mut io, IO_RD, None, &[], &argv)
     {
         return false;

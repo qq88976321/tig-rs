@@ -81,6 +81,8 @@ impl Objects {
         let is_loose = || self.loose_paths(id).any(|path| path.exists());
         let is_packed = || self.packs.iter().any(|store| store.contains(&id));
 
+        // Both branches give the same answer; the likelier place is searched first.
+        #[allow(clippy::if_same_then_else)]
         if self.last_was_loose.get() { is_loose() || is_packed() } else { is_packed() || is_loose() }
     }
 

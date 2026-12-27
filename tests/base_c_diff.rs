@@ -612,7 +612,7 @@ fn test_map(d: &mut Driver) {
     for i in 0..40000i64 {
         let r = d.rnd_n(10);
         let id = d.rnd_n(1 + (i / 4) as u32);
-        let key = bformat!("%s%x", if id % 3 != 0 { "refs/heads/topic-" } else { "" }, id.wrapping_mul(2654435761));
+        let key = bformat!("%s%x", if !id.is_multiple_of(3) { "refs/heads/topic-" } else { "" }, id.wrapping_mul(2654435761));
 
         if r < 6 {
             let slot = string_map_put_to(&mut ops_map, &key).unwrap();
