@@ -102,7 +102,7 @@ miri filter="":
     MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-permissive-provenance -Zmiri-ignore-leaks" cargo +{{ nightly }} miri test --locked --lib {{ filter }}
 
 # What CI checks on every push, except for the release archives.
-check: lint test
+check: lint test test-history-reader
 
 # Build and install tig-rs to ~/.local/bin (or $TIG_RS_INSTALL_DIR).
 install:
