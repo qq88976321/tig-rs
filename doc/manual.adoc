@@ -205,6 +205,8 @@ following variables.
 |%(repo:is-inside-work-tree)
 			|Whether Tig is running inside a work tree,
 			 either `true` or `false`.
+|%(repo:object-format)	|The hash algorithm used for the repository, e.g. `sha1`
+			 or `sha256`.
 |=============================================================================
 
 Example user-defined commands:
@@ -516,7 +518,9 @@ Misc
 |H	|Go to the HEAD commit.
 |:	|Open prompt. This allows you to specify what command to run and also to
 	 jump to a specific line, e.g. `:23`
-|e	|Open file in editor.
+|e	|Open file in editor. On the header or message of a commit in the diff
+	 and log views, reword the commit with `git history reword` (needs
+	 git 2.54 or newer).
 |=============================================================================
 
 [[prompt]]

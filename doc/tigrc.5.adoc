@@ -28,7 +28,8 @@ terminated by a backslash ('\') character.
 
 The hash mark ('#') is used as a 'comment' character. All text after the
 comment character to the end of the line is ignored. You can use comments to
-annotate your initialization file.
+annotate your initialization file. The help view shows the comment behind a
+'bind' command for a user-defined command.
 
 Certain options can be manipulated at runtime via the option menu. In
 addition, options can also be toggled with the `:toggle` prompt command
@@ -967,6 +968,9 @@ bind generic V :toggle split-view-height -10%	# Decrease split height
 
 Similar to external commands, pager view commands can contain variable names
 that will be substituted before the command is run.
+
+With a '?' in front of the ':', e.g. `?:toggle date`, Tig asks before it runs
+the command.
 
 Action names
 ~~~~~~~~~~~~
