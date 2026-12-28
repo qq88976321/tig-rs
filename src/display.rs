@@ -839,7 +839,7 @@ pub fn init_tty() {
     let tty = OPT_TTY.get();
 
     /* open */
-    tty.file = unsafe { libc::fopen(c"/dev/tty".as_ptr(), c"r+".as_ptr()) };
+    tty.file = crate::platform::open_terminal();
     if tty.file.is_null() {
         die!("Failed to open tty for input");
     }
@@ -1039,7 +1039,7 @@ fn is_tty_gone() -> bool {
     let mut attr = std::mem::MaybeUninit::<libc::termios>::uninit();
 
     if unsafe { libc::tcgetattr(OPT_TTY.get().fd, attr.as_mut_ptr()) } == 0 {
-        return false;
+        return crate::platform::is_terminal_at_end(OPT_TTY.get().fd);
     }
 
     std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)

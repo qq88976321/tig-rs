@@ -99,6 +99,52 @@ pub fn poll_readable(fd: c_int, can_block: bool) -> bool {
     ready > 0
 }
 
+/// `fopen("/dev/tty", "r+")`.
+#[cfg(target_os = "linux")]
+#[inline]
+pub fn open_terminal() -> *mut libc::FILE {
+    unsafe { libc::fopen(c"/dev/tty".as_ptr(), c"r+".as_ptr()) }
+}
+
+/// `fopen("/dev/tty", "r+")`, which would never return if the terminal was closed just after tig
+/// has been started.
+#[cfg(target_os = "macos")]
+pub fn open_terminal() -> *mut libc::FILE {
+    unsafe {
+        let fd = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NONBLOCK);
+
+        if fd < 0 {
+            return std::ptr::null_mut();
+        }
+        libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) & !libc::O_NONBLOCK);
+        libc::fdopen(fd, c"r+".as_ptr())
+    }
+}
+
+/// Whether a terminal that still accepts `tcgetattr()` has been closed.
+#[cfg(target_os = "linux")]
+#[inline]
+pub fn is_terminal_at_end(_fd: c_int) -> bool {
+    false
+}
+
+/// Whether a terminal that still accepts `tcgetattr()` has been closed, as macOS allows if that
+/// happened before tig has opened it: there is something to read, but nothing in it.
+#[cfg(target_os = "macos")]
+pub fn is_terminal_at_end(fd: c_int) -> bool {
+    unsafe {
+        let mut fds: libc::fd_set = std::mem::zeroed();
+        let mut timeout = libc::timeval { tv_sec: 0, tv_usec: 0 };
+        let mut available: c_int = 0;
+
+        libc::FD_ZERO(&mut fds);
+        libc::FD_SET(fd, &mut fds);
+        libc::select(fd + 1, &mut fds, std::ptr::null_mut(), std::ptr::null_mut(), &mut timeout) == 1
+            && libc::ioctl(fd, libc::FIONREAD, &mut available) == 0
+            && available == 0
+    }
+}
+
 /// `regexec(regex, text, 0, NULL, 0) == 0` for a text that is not NUL terminated: the
 /// range is passed through `REG_STARTEND` instead of `strlen()` (same matching, no copy).
 #[cfg(not(target_env = "musl"))]

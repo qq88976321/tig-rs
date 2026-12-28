@@ -377,6 +377,9 @@ below. What the systems have different functions for is in `src/platform.rs`:
 - musl has no `REG_STARTEND`, so the text for `regexec()` is copied.
 - `wordexp()` starts a program at every call outside of glibc; `~` is expanded without it there.
 - macOS has no `timerfd`: `io_can_read()` waits with `select()`, like in C.
+- `open()` of `/dev/tty` never returns on macOS if the terminal was closed just before, and then
+  `tcgetattr()` still succeeds; the C tig runs in circles there.
+- `mode_t` has 16 bits on macOS: calculate with `i32`, as C does.
 
 Where the C libraries differ (`strftime()` with unknown conversions and years above 9999,
 `regcomp()`, `iconv()`), tig-rs does what the C tig does on the same system. `tests/curses_abi.rs`
