@@ -11,7 +11,8 @@ export LINES=20
 list_files()
 {
 	# The time of a directory changes with the locks that git uses for the index, option or not.
-	find "$work_dir" "$HOME/.cache" "$HOME/.config" "$HOME/.local" \( -type d -printf '%p %m\n' \) -o -printf '%p %y %m %s %T@\n' 2> /dev/null | sort
+	# Not all of them exist, which may not end the test where sh is a bash with pipefail.
+	{ find "$work_dir" "$HOME/.cache" "$HOME/.config" "$HOME/.local" \( -type d -printf '%p %m\n' \) -o -printf '%p %y %m %s %T@\n' 2> /dev/null || :; } | sort
 }
 
 create_history "$work_dir" 500
@@ -39,7 +40,14 @@ for state in ordinary notes; do
 
 	# The timeout of test_tig needs a second to notice that tig has ended.
 	sleep 1.5
-	grep -lsa "HISTORY_READER_TEST_RUN=$HISTORY_READER_TEST_RUN" /proc/[0-9]*/environ > "left-$state.all" || :
+	if [ "$(uname -s)" = Darwin ]; then
+		ps -axwwE -o pid=,command= | grep -a "HISTORY_READER_TEST_RUN=$HISTORY_READER_TEST_RUN" |
+			grep -aE '^ *[0-9]+ [^ ]*(tig|tig-rs|git|history-reader) ' > "left-$state" || :
+		assert_equals "left-$state" < /dev/null
+		: > "left-$state.all"
+	else
+		grep -lsa "HISTORY_READER_TEST_RUN=$HISTORY_READER_TEST_RUN" /proc/[0-9]*/environ > "left-$state.all" || :
+	fi
 	for environ in $(cat "left-$state.all"); do
 		process="$(basename "$(dirname "$environ")")"
 		[ "$process" = "$$" ] || ! kill -0 "$process" 2> /dev/null || tr '\0' ' ' < "/proc/$process/cmdline"
