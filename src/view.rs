@@ -2247,7 +2247,8 @@ fn compare_view_column(
         ViewColumnType::LINE_NUMBER => line1.lineno() as i32 - line2.lineno() as i32,
 
         ViewColumnType::MODE => {
-            apply_comparator(|a: libc::mode_t, b: libc::mode_t| a.wrapping_sub(b) as i32, column_data1.mode, column_data2.mode)
+            /* As `int`, like in C: `mode_t` has only 16 bits on macOS. */
+            apply_comparator(|a: libc::mode_t, b: libc::mode_t| (a as i32).wrapping_sub(b as i32), column_data1.mode, column_data2.mode)
         }
 
         ViewColumnType::REF => apply_comparator(ref_compare, column_data1.ref_, column_data2.ref_),
