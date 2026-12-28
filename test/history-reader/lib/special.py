@@ -1306,7 +1306,7 @@ def rewrite_loose(repo, revision, change):
 CONTENT_DAMAGE = {
     "wrong-content": lambda data: data.replace(b"commit ", b"COMMIT ", 2).replace(b"COMMIT ", b"commit ", 1), "wrong-type": lambda data: data.replace(b"commit", b"blob", 1), "unknown-type": lambda data: data.replace(b"commit", b"thing", 1),
     "size-too-small": lambda data: b"commit 100\0" + data.partition(b"\0")[2], "size-too-large": lambda data: b"commit 9999\0" + data.partition(b"\0")[2], "size-with-leading-zero": lambda data: data.replace(b"commit ", b"commit 0", 1),
-    "no-size": lambda data: b"commit \0" + data.partition(b"\0")[2], "no-header": lambda data: data.partition(b"\0")[2], "size-too-large-for-memory": lambda data: b"commit 99999999999999\0" + data.partition(b"\0")[2], "overflowing-size": lambda data: b"commit " + b"9" * 40 + b"\0" + data.partition(b"\0")[2],
+    "no-size": lambda data: b"commit \0" + data.partition(b"\0")[2], "no-header": lambda data: data.partition(b"\0")[2], "size-too-large-for-memory": lambda data: b"commit 9999999999999999\0" + data.partition(b"\0")[2], "overflowing-size": lambda data: b"commit " + b"9" * 40 + b"\0" + data.partition(b"\0")[2],
 }
 
 for graph in (False, True):
