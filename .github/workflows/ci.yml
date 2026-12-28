@@ -90,9 +90,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install dependencies
         run: |
-          brew install ncurses coreutils gnu-sed tmux
+          brew install ncurses coreutils findutils gnu-sed tmux
           # The tests use the options of the GNU tools.
-          for formula in coreutils gnu-sed; do echo "$(brew --prefix "$formula")/libexec/gnubin" >> "$GITHUB_PATH"; done
+          for formula in coreutils findutils gnu-sed; do echo "$(brew --prefix "$formula")/libexec/gnubin" >> "$GITHUB_PATH"; done
           rustup toolchain install
       - run: cargo build --release --locked
       - run: cargo test --release --locked
