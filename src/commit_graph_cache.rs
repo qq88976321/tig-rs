@@ -64,10 +64,11 @@ const WRITE_COMMAND: &str = "{ : > \"$1/unfinished\"; objects=$1; \
     nice \"$@\" git commit-graph write --reachable --split --no-progress --object-dir=\"$objects\"; \
     case $? in 124 | 142 | 143) ;; *) rm -f \"$objects/unfinished\" ;; esac; } >/dev/null 2>&1 &";
 
-/// Runs `$1` with the argument `$2` in a session of its own, where there is a setsid command,
-/// so that closing the terminal does not end it.  This comes before `$1` goes to the
+/// Runs `$1` with the argument `$2` in a session of its own, so that closing the terminal does not
+/// end it.  macOS has no setsid command, but perl.  This comes before `$1` goes to the
 /// background: tig may exit, and the terminal close, as soon as that has happened.
-const DETACH_COMMAND: &str = "$(command -v setsid) sh -c \"$1\" sh \"$2\"";
+const DETACH_COMMAND: &str = "if command -v setsid; then setsid sh -c \"$1\" sh \"$2\"; \
+    else perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c \"$1\" sh \"$2\"; fi >/dev/null";
 
 struct Cache {
     /// `$XDG_CACHE_HOME/tig-rs`
